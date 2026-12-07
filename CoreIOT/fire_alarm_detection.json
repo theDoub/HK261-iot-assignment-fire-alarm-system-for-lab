@@ -1,0 +1,396 @@
+{
+  "ruleChain": {
+    "name": "Fire Alarm Detection",
+    "type": "CORE",
+    "firstRuleNodeId": null,
+    "root": false,
+    "debugMode": false,
+    "configuration": null,
+    "additionalInfo": {
+      "description": "Process temperature and smoke telemetry, detect consecutive abnormal readings, and generate fire alarms for the laboratory monitoring system."
+    }
+  },
+  "metadata": {
+    "version": 16,
+    "firstNodeIndex": 0,
+    "nodes": [
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "Filter Fire Telemetry",
+        "debugSettings": {
+          "failuresEnabled": false,
+          "allEnabled": false,
+          "allEnabledUntil": 1796662390426
+        },
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "return msgType === \"POST_TELEMETRY_REQUEST\"\n    && metadata.deviceName === \"Fire_Sensor_Test\"\n    && typeof msg.temperature === \"number\"\n    && typeof msg.smoke === \"number\";",
+          "tbelScript": ""
+        },
+        "additionalInfo": {
+          "description": "Filter temperature and smoke telemetry from the fire monitoring device.",
+          "layoutX": 309,
+          "layoutY": 154
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.metadata.TbGetAttributesNode",
+        "name": "Read Previous Alarm State",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 1,
+        "configuration": {
+          "tellFailureIfAbsent": false,
+          "fetchTo": "METADATA",
+          "clientAttributeNames": [],
+          "sharedAttributeNames": [],
+          "serverAttributeNames": [
+            "abnormalCount"
+          ],
+          "latestTsKeyNames": [],
+          "getLatestValueWithTs": false
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 282,
+          "layoutY": 274
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "Calculate Alarm State",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "var temperature = msg.temperature;\nvar smoke = msg.smoke;\n\n// Test thresholds\nvar TEMP_THRESHOLD = 40;\nvar SMOKE_THRESHOLD = 400;\nvar REQUIRED_COUNT = 3;\n\n// Read previous counter\nvar count = Number(metadata.ss_abnormalCount || 0);\n\n// Check abnormal condition\nvar abnormal = temperature >= TEMP_THRESHOLD\n            || smoke >= SMOKE_THRESHOLD;\n\n// Update counter\nif (abnormal) {\n    count = Math.min(count + 1, REQUIRED_COUNT);\n} else {\n    count = 0;\n}\n\n// Determine alarm state\nvar fireStatus = \"NORMAL\";\n\nif (count >= REQUIRED_COUNT) {\n    fireStatus = \"FIRE_ALARM\";\n} else if (count > 0) {\n    fireStatus = \"WARNING\";\n}\n\n// Prepare attributes to save\nmsg = {\n    abnormalCount: count,\n    fireStatus: fireStatus\n};\n\nmetadata.scope = \"SERVER_SCOPE\";\n\nreturn {\n    msg: msg,\n    metadata: metadata,\n    msgType: \"POST_ATTRIBUTES_REQUEST\"\n};",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Detect abnormal readings and update the consecutive abnormal reading counter.",
+          "layoutX": 259,
+          "layoutY": 381
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.telemetry.TbMsgAttributesNode",
+        "name": "Save Alarm State",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 3,
+        "configuration": {
+          "processingSettings": {
+            "type": "ON_EVERY_MESSAGE"
+          },
+          "scope": "SERVER_SCOPE",
+          "notifyDevice": false,
+          "sendAttributesUpdatedNotification": false,
+          "updateAttributesOnlyOnValueChange": false
+        },
+        "additionalInfo": {
+          "description": "Persist abnormalCount and fireStatus as server-side attributes for subsequent alarm evaluation.",
+          "layoutX": 265,
+          "layoutY": 489
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "Check Fire Alarm Condition",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "return msg.abnormalCount >= 3\n    && msg.fireStatus === \"FIRE_ALARM\";",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "Check whether three consecutive abnormal readings have been detected.",
+          "layoutX": 248,
+          "layoutY": 614
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.action.TbCreateAlarmNode",
+        "name": "Create Fire Alarm",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "alarmDetailsBuildJs": "return {\n    abnormalCount: msg.abnormalCount,\n    fireStatus: msg.fireStatus,\n    reason: \"Three consecutive abnormal readings\"\n};",
+          "alarmDetailsBuildTbel": "var details = {};\nif (metadata.prevAlarmDetails != null) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    metadata.remove('prevAlarmDetails');\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "useMessageAlarmData": false,
+          "overwriteAlarmDetails": false,
+          "alarmType": "Fire Alarm",
+          "severity": "CRITICAL",
+          "propagate": false,
+          "relationTypes": [],
+          "propagateToOwner": false,
+          "propagateToTenant": false,
+          "dynamicSeverity": false
+        },
+        "additionalInfo": {
+          "description": "Create a critical fire alarm when three consecutive abnormal readings are detected.",
+          "layoutX": 221,
+          "layoutY": 725
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "Check Recovery Condition",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "return msg.abnormalCount === 0\n    && msg.fireStatus === \"NORMAL\";",
+          "tbelScript": "return msg.temperature > 20;"
+        },
+        "additionalInfo": {
+          "description": "Check whether sensor readings have returned to normal.",
+          "layoutX": 474,
+          "layoutY": 726
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.action.TbClearAlarmNode",
+        "name": "Clear Fire Alarm",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "alarmDetailsBuildJs": "var details = JSON.parse(\n    metadata.prevAlarmDetails || \"{}\"\n);\n\ndetails.recoveryReason = \"Sensor readings returned to normal\";\n\nreturn details;",
+          "alarmDetailsBuildTbel": "var details = {};\nif (metadata.prevAlarmDetails != null) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    metadata.remove('prevAlarmDetails');\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
+          "alarmType": "Fire Alarm"
+        },
+        "additionalInfo": {
+          "description": "",
+          "layoutX": 440,
+          "layoutY": 819
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbChangeOriginatorNode",
+        "name": "Select Fire Actuator",
+        "debugSettings": {
+          "failuresEnabled": false,
+          "allEnabled": false,
+          "allEnabledUntil": 1796682433690
+        },
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "originatorSource": "ENTITY",
+          "entityType": "DEVICE",
+          "entityNamePattern": "Fire_Actuator_Test",
+          "relationsQuery": {
+            "fetchLastLevelOnly": false,
+            "direction": "FROM",
+            "maxLevel": 1,
+            "filters": [
+              {
+                "relationType": "\tControls",
+                "entityTypes": [
+                  "DEVICE"
+                ]
+              }
+            ]
+          }
+        },
+        "additionalInfo": {
+          "description": "Select the actuator device directly by name",
+          "layoutX": 124,
+          "layoutY": 815
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "Build Alarm RPC Command",
+        "debugSettings": {
+          "failuresEnabled": false,
+          "allEnabled": false,
+          "allEnabledUntil": 1796683559543
+        },
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "var rpcMessage = {\n    method: \"setAlarm\",\n    params: {\n        buzzerStatus: true,\n        ledStatus: true\n    }\n};\n\nreturn {\n    msg: rpcMessage,\n    metadata: metadata,\n    msgType: msgType\n};",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Build an RPC command to activate the buzzer and LED.",
+          "layoutX": 119,
+          "layoutY": 944
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.rpc.TbSendRPCRequestNode",
+        "name": "Activate Buzzer and LED",
+        "debugSettings": {
+          "failuresEnabled": false,
+          "allEnabled": false,
+          "allEnabledUntil": 1796683709374
+        },
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "timeoutInSeconds": 30
+        },
+        "additionalInfo": {
+          "description": "Send an RPC command to activate the buzzer and LED when a new fire alarm is created.",
+          "layoutX": 124,
+          "layoutY": 1037
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbChangeOriginatorNode",
+        "name": "Select Recovery Actuator",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "originatorSource": "ENTITY",
+          "entityType": "DEVICE",
+          "entityNamePattern": "Fire_Actuator_Test",
+          "relationsQuery": {
+            "direction": "FROM",
+            "maxLevel": 1,
+            "filters": [
+              {
+                "relationType": "Contains",
+                "entityTypes": [],
+                "negate": false
+              }
+            ],
+            "fetchLastLevelOnly": false
+          }
+        },
+        "additionalInfo": {
+          "description": "Select the actuator device for automatic recovery.",
+          "layoutX": 438,
+          "layoutY": 913
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "Build Recovery RPC Command",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "var rpcMessage = {\n    method: \"setAlarm\",\n    params: {\n        buzzerStatus: false,\n        ledStatus: false\n    }\n};\n\nreturn {\n    msg: rpcMessage,\n    metadata: metadata,\n    msgType: msgType\n};",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Build an RPC command to deactivate the buzzer and LED.",
+          "layoutX": 420,
+          "layoutY": 1004
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.rpc.TbSendRPCRequestNode",
+        "name": "Deactivate Buzzer and LED",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "timeoutInSeconds": 30
+        },
+        "additionalInfo": {
+          "description": "Turn off the buzzer and LED after alarm recovery",
+          "layoutX": 398,
+          "layoutY": 1094
+        }
+      }
+    ],
+    "connections": [
+      {
+        "fromIndex": 0,
+        "toIndex": 1,
+        "type": "True"
+      },
+      {
+        "fromIndex": 1,
+        "toIndex": 2,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 2,
+        "toIndex": 3,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 3,
+        "toIndex": 4,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 4,
+        "toIndex": 5,
+        "type": "True"
+      },
+      {
+        "fromIndex": 4,
+        "toIndex": 6,
+        "type": "False"
+      },
+      {
+        "fromIndex": 5,
+        "toIndex": 8,
+        "type": "Created"
+      },
+      {
+        "fromIndex": 6,
+        "toIndex": 7,
+        "type": "True"
+      },
+      {
+        "fromIndex": 7,
+        "toIndex": 11,
+        "type": "Cleared"
+      },
+      {
+        "fromIndex": 8,
+        "toIndex": 9,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 9,
+        "toIndex": 10,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 11,
+        "toIndex": 12,
+        "type": "Success"
+      },
+      {
+        "fromIndex": 12,
+        "toIndex": 13,
+        "type": "Success"
+      }
+    ],
+    "ruleChainConnections": null
+  }
+}
