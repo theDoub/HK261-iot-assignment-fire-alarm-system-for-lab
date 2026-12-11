@@ -22,3 +22,16 @@ build/
 *.iml
 .DS_Store
 Thumbs.db
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
+
+# PlatformIO build output
+.pio/
+
+# Local Wi-Fi and broker credentials, never committed (repo is public)
+**/secrets.h
+
+# Tasmota config backups carry the Wi-Fi password
+*.dmp
+
