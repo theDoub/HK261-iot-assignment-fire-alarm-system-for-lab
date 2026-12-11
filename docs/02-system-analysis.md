@@ -1,75 +1,75 @@
-# 2. Phân tích Hệ thống (System Analysis)
+# 2. System Analysis
 
-**Đề tài:** Hệ thống Báo cháy Thông minh cho Phòng Thực hành / Thí nghiệm (*Lab Fire Alarm System*)  
-**Nền tảng:** CoreIOT Server + 2× OhStem YoloUNO (ESP32-S3) + Local IoT Gateway (Laptop)  
-**Mô hình kết nối:** Mô hình **IoT Gateway** (có cơ chế dự phòng cục bộ — *local fail-safe fallback* khi mất mạng hoặc mất Gateway)
+**Topic:** Smart Fire Alarm System for Laboratory / Practice Room (*Lab Fire Alarm System*)  
+**Required Platform:** CoreIOT Server + 2× OhStem YoloUNO (ESP32-S3) + Local IoT Gateway (Laptop)  
+**Connectivity Model:** **IoT Gateway Model** (with a *local fail-safe fallback* mechanism when network or Gateway connectivity is lost)
 
 ---
 
-## 2.1. Phân rã Chức năng (Functional Decomposition)
+## 2.1. Functional Decomposition
 
-Hệ thống báo cháy phòng thực hành/thí nghiệm được phân rã thành **5 nhóm chức năng chính** nhằm đảm bảo phát hiện cháy sớm, hạn chế báo động giả (nhiễu tức thời trong phòng lab), đảm bảo an toàn khi mất kết nối mạng, và đồng bộ điều khiển hai chiều giữa tại chỗ và từ xa:
+The laboratory fire alarm system is decomposed into **5 main functional groups** to ensure early fire detection, false-alarm suppression (filtering transient spikes in the lab), fail-safe operation during network outages, and bidirectional synchronization between local and remote controls:
 
 ```mermaid
 flowchart TD
-    Root["Hệ thống Báo cháy Phòng Thí nghiệm"]
+    Root["Laboratory Fire Alarm System"]
 
-    Root --> F1["1. Thu thập Dữ liệu Môi trường"]
-    F1 --> F1a["Đọc nhiệt độ & độ ẩm qua I2C<br/>(Node 1: AM2301B trên Tasmota, chu kỳ 5s)"]
-    F1 --> F1b["Đọc nồng độ khói analog ADC1<br/>(Node 2: SEN0570 trên YoloUNO, mẫu 1s, chu kỳ 5s)"]
-    F1 --> F1c["Giám sát sức khỏe thiết bị & lỗi cảm biến<br/>(LWT Online/Offline, timeout 30s, smoke = -1)"]
+    Root --> F1["1. Environmental Data Acquisition"]
+    F1 --> F1a["Read temperature & humidity via I2C<br/>(Node 1: AM2301B on Tasmota, 5s interval)"]
+    F1 --> F1b["Read analog smoke level via ADC1<br/>(Node 2: SEN0570 on YoloUNO, 1s sample, 5s cycle)"]
+    F1 --> F1c["Monitor device health & sensor faults<br/>(LWT Online/Offline, 30s timeout, smoke = -1)"]
 
-    Root --> F2["2. Tổng hợp & Định tuyến tại Local Gateway"]
-    F2 --> F2a["Gom dữ liệu đa nút (Aggregation)<br/>Nhiệt độ (Node 1) + Khói (Node 2)"]
-    F2 --> F2b["Đồng bộ 2 thiết bị con lên CoreIOT<br/>qua CoreIOT Gateway MQTT API"]
-    F2 --> F2c["Định tuyến lệnh RPC hai chiều & Replay trạng thái<br/>khi Node 2 khởi động lại"]
-    F2 --> F2d["Phát nhịp tim (Heartbeat 5s) sang Node 2<br/>chỉ khi kết nối Cloud ổn định"]
+    Root --> F2["2. Local Gateway Aggregation & Routing"]
+    F2 --> F2a["Multi-node data aggregation<br/>Temperature (Node 1) + Smoke (Node 2)"]
+    F2 --> F2b["Synchronize 2 child devices to CoreIOT<br/>via CoreIOT Gateway MQTT API"]
+    F2 --> F2c["Bidirectional RPC routing & state replay<br/>upon Node 2 reconnection/reboot"]
+    F2 --> F2d["Publish 5s heartbeat to Node 2<br/>only while Cloud session is alive"]
 
-    Root --> F3["3. Xử lý Thông minh & Cảnh báo Chống lặp"]
-    F3 --> F3a["Lọc nhiễu theo chuỗi thời gian (RuleChain)<br/>3 chu kỳ liên tiếp vượt ngưỡng (T >= 40°C hoặc Smoke >= 400 mV)"]
-    F3 --> F3b["Tự động kích hoạt / tắt báo động<br/>RPC setAlarm(true/false)"]
-    F3 --> F3c["Gửi thông báo 1 lần / đợt quá nhiệt<br/>chống spam qua nhánh Created của Alarm"]
+    Root --> F3["3. Smart Processing & Deduplicated Alerting"]
+    F3 --> F3a["Time-series noise filtering (RuleChain)<br/>3 consecutive abnormal cycles (T >= 40°C or Smoke >= 400 mV)"]
+    F3 --> F3b["Automatic alarm activation / clearing<br/>RPC setAlarm(true/false)"]
+    F3 --> F3c["Send 1 notification per overheat episode<br/>anti-spam via Alarm 'Created' branch"]
 
-    Root --> F4["4. Cảnh báo & Điều khiển Tại chỗ (Fail-Safe)"]
-    F4 --> F4a["Kích hoạt còi MKE-M03 & vòng LED WS2812<br/>trên task FreeRTOS ưu tiên cao (Priority 2)"]
-    F4 --> F4b["Chế độ dự phòng cục bộ (Local Fallback)<br/>tự báo cháy bằng cảm biến khói khi mất Gateway > 15s"]
-    F4 --> F4c["Web Server nội bộ trên YoloUNO (Port 80)<br/>xem trạng thái, tắt còi tại chỗ, self-test 2s"]
+    Root --> F4["4. Local Alarm & Fail-Safe Control"]
+    F4 --> F4a["Drive MKE-M03 buzzer & WS2812 LED ring<br/>on high-priority FreeRTOS task (Priority 2)"]
+    F4 --> F4b["Local fallback mode<br/>self-trigger alarm via smoke rule if Gateway lost > 15s"]
+    F4 --> F4c["On-device Web Server on YoloUNO (Port 80)<br/>view status, local mute, 2s self-test"]
 
-    Root --> F5["5. Giám sát, Xác nhận & Quản trị Đa kênh"]
-    F5 --> F5a["Giao diện Local Gateway UI (mạng LAN)<br/>giám sát nhiệt độ/khói & xác nhận cảnh báo"]
-    F5 --> F5b["CoreIOT Dashboard (Cloud)<br/>biểu đồ lịch sử, trạng thái & nút tắt còi từ xa"]
-    F5 --> F5c["Ứng dụng Mobile (Mở rộng - N05)<br/>xem cảnh báo phòng lab, tắt còi, chế độ thí nghiệm"]
+    Root --> F5["5. Multi-Channel Monitoring & Management"]
+    F5 --> F5a["Local Gateway UI (LAN)<br/>monitor temp/smoke & acknowledge alerts locally"]
+    F5 --> F5b["CoreIOT Dashboard (Cloud)<br/>historical charts, fire status & remote mute"]
+    F5 --> F5c["Mobile App (Extended - N05)<br/>lab alerts, remote mute, lab maintenance mode"]
 ```
 
 ---
 
-## 2.2. Phân tầng Kiến trúc Hệ thống (Feature Layering)
+## 2.2. Feature Layering (System Architecture)
 
-Hệ thống được tổ chức thành **4 tầng chức năng** rõ ràng theo chuẩn kiến trúc IoT Gateway:
+The system is structured into **4 distinct architectural layers** following the IoT Gateway model:
 
 ```mermaid
 flowchart LR
-    subgraph L1["Tầng 1: Cảm biến & Chấp hành (Sensors & Actuators)"]
-        N1["Node 1 — YoloUNO #1 (T01)<br/>Tasmota v16.0.0 Custom<br/>AM2301B (I2C 0x38)<br/>Nhiệt độ (°C) & Độ ẩm (%)"]
-        N2["Node 2 — YoloUNO #2 (T07)<br/>Firmware FreeRTOS + WebServer :80<br/>SEN0570 (Khói ADC1) + MKE-M03 (Còi)<br/>+ WS2812 (LED Ring) + Local Fallback"]
+    subgraph L1["Layer 1: Sensors & Actuators"]
+        N1["Node 1 — YoloUNO #1 (T01)<br/>Custom Tasmota v16.0.0<br/>AM2301B (I2C 0x38)<br/>Temperature (°C) & Humidity (%)"]
+        N2["Node 2 — YoloUNO #2 (T07)<br/>FreeRTOS Firmware + WebServer :80<br/>SEN0570 (Smoke ADC1) + MKE-M03 (Buzzer)<br/>+ WS2812 (LED Ring) + Local Fallback"]
     end
 
-    subgraph L2["Tầng 2: Truyền thông Nội bộ & Local IoT Gateway (Laptop)"]
+    subgraph L2["Layer 2: Local Communication & Local IoT Gateway (Laptop)"]
         BR["Local MQTT Broker<br/>Mosquitto (:1883)"]
-        GW["Local IoT Gateway Service (T08)<br/>Python (paho-mqtt + FastAPI)<br/>Aggregate + RPC Router + Heartbeat + Replay"]
-        LUI["Local Gateway UI (T10)<br/>Giám sát & Xác nhận cảnh báo LAN"]
+        GW["Local IoT Gateway Service (T08)<br/>Python (paho-mqtt + FastAPI)<br/>Aggregator + RPC Router + Heartbeat + Replay"]
+        LUI["Local Gateway UI (T10)<br/>LAN Monitoring & Alert Acknowledgment"]
     end
 
-    subgraph L3["Tầng 3: Nền tảng CoreIOT Cloud (CoreIOT Platform)"]
-        CGW["CoreIOT Gateway Device (T15)<br/>2 thiết bị con đồng bộ:<br/>Fire_Sensor_Test & Fire_Actuator_Test"]
-        RC["RuleChain: Fire Alarm Detection (T12)<br/>3 lần liên tiếp vượt ngưỡng -> FIRE_ALARM"]
-        DASH["CoreIOT Dashboard (T11)<br/>Biểu đồ nhiệt/khói, trạng thái & Mute RPC"]
-        NOTI["Alert Notification (T13)<br/>Nhánh Created -> Telegram / Webhook<br/>(1 lần / đợt quá nhiệt)"]
+    subgraph L3["Layer 3: CoreIOT Cloud Platform"]
+        CGW["CoreIOT Gateway Device (T15)<br/>2 synchronized child devices:<br/>Fire_Sensor_Test & Fire_Actuator_Test"]
+        RC["RuleChain: Fire Alarm Detection (T12)<br/>3 consecutive abnormal readings -> FIRE_ALARM"]
+        DASH["CoreIOT Dashboard (T11)<br/>Temp/Smoke Charts, Status & Mute RPC"]
+        NOTI["Alert Notification (T13)<br/>'Created' branch -> Telegram / Webhook<br/>(Once per overheat episode)"]
     end
 
-    subgraph L4["Tầng 4: Ứng dụng Mở rộng (Kế thừa & Cải tiến)"]
-        BE["Spring Boot REST API + PostgreSQL<br/>(be/) Lưu lịch sử & quản lý phòng Lab"]
-        FE["Mobile App React Native / Expo<br/>(fe/ - Bonus N05) Cho người trực Lab"]
+    subgraph L4["Layer 4: Extended Application (Reused & Adapted)"]
+        BE["Spring Boot REST API + PostgreSQL<br/>(be/) Long-term History & Lab Management"]
+        FE["Mobile App React Native / Expo<br/>(fe/ - Bonus N05) For Lab Operators"]
     end
 
     N1 -- "MQTT: tele/lab_node1/SENSOR & LWT" --> BR
@@ -80,151 +80,151 @@ flowchart LR
     CGW --> RC
     RC --> DASH
     RC -- "RPC: setAlarm / setBuzzer" --> CGW
-    RC -- "Alarm Created (1 lần/đợt)" --> NOTI
+    RC -- "Alarm Created (once/episode)" --> NOTI
     NOTI -- "Webhook" --> BE
     GW -. "Sync telemetry & remote mute" .-> BE
     BE <--> FE
 ```
 
-### Chi tiết từng tầng
+### Layer Breakdown
 
-| Tầng | Thành phần chính | Nhiệm vụ cốt lõi |
+| Layer | Core Components | Primary Responsibilities |
 | :--- | :--- | :--- |
-| **Tầng 1 — Sensors & Actuators** | **Node 1** (YoloUNO + Tasmota + AM2301B), **Node 2** (YoloUNO + SEN0570 + MKE-M03 + WS2812) | Đo đạc thông số vật lý (nhiệt độ, độ ẩm, khói), hiển thị trạng thái bằng vòng LED, phát âm thanh cảnh báo bằng còi, cung cấp Web Server tại chỗ (`:80`) và tự bảo vệ (`LOCAL_ALARM`) khi mất kết nối Gateway. |
-| **Tầng 2 — Local Communication & Gateway** | **Mosquitto MQTT Broker**, **Local IoT Gateway (Python)**, **Local Gateway UI** | Giao tiếp cục bộ trong mạng Wi-Fi hotspot của phòng lab; tổng hợp dữ liệu từ 2 nút vật lý; phát heartbeat 5s; giao tiếp chuẩn **CoreIOT Gateway MQTT API**; cung cấp giao diện giám sát & xác nhận cảnh báo không cần Internet. |
-| **Tầng 3 — CoreIOT Platform** | **CoreIOT Gateway**, **RuleChain (`Fire Alarm Detection`)**, **Dashboard**, **Alert Notification** | Quản lý thiết bị con tập trung, xử lý logic lọc nhiễu 3 chu kỳ liên tiếp, quản lý vòng đời cảnh báo (`NORMAL → WARNING → FIRE_ALARM → NORMAL`), bắn thông báo không lặp cho người trực, trực quan hóa dữ liệu và gửi lệnh tắt còi từ xa. |
-| **Tầng 4 — Application Layer** | **Backend (`be/` — Spring Boot + PostgreSQL)**, **Mobile App (`fe/` — React Native Expo)** | Mở rộng trải nghiệm cho cán bộ/sinh viên trực phòng thí nghiệm: lưu trữ lịch sử sự cố dài hạn, xem thông số trực tiếp, nhận thông báo, bật chế độ thí nghiệm/bảo trì (*Lab Maintenance Mode*) và tắt còi từ xa. |
+| **Layer 1 — Sensors & Actuators** | **Node 1** (YoloUNO + Tasmota + AM2301B), **Node 2** (YoloUNO + SEN0570 + MKE-M03 + WS2812) | Acquire physical measurements (temperature, humidity, smoke), indicate status via the LED ring, sound the buzzer, host an on-device Web Server (`:80`), and execute local fallback (`LOCAL_ALARM`) when Gateway connectivity is lost. |
+| **Layer 2 — Local Communication & Gateway** | **Mosquitto MQTT Broker**, **Local IoT Gateway (Python)**, **Local Gateway UI** | Handle local pub/sub communication over the lab Wi-Fi hotspot; aggregate telemetry from both physical nodes; emit 5s heartbeats; communicate via **CoreIOT Gateway MQTT API**; and provide a LAN monitoring/acknowledgment interface without requiring Internet access. |
+| **Layer 3 — CoreIOT Platform** | **CoreIOT Gateway**, **RuleChain (`Fire Alarm Detection`)**, **Dashboard**, **Alert Notification** | Centrally manage child devices, filter transient spikes via a 3-cycle rule, manage alarm lifecycle (`NORMAL → WARNING → FIRE_ALARM → NORMAL`), send deduplicated notifications to lab staff, visualize telemetry, and dispatch remote mute RPCs. |
+| **Layer 4 — Application Layer** | **Backend (`be/` — Spring Boot + PostgreSQL)**, **Mobile App (`fe/` — React Native Expo)** | Extend usability for lab supervisors and students: persist long-term incident history, display live lab readings, deliver alert notifications, toggle Lab Maintenance Mode, and mute the buzzer remotely. |
 
 ---
 
-## 2.3. Ánh xạ Tính năng với Danh mục Yếu tố Công nghệ (Technology Mapping)
+## 2.3. Technology Element Mapping
 
-### 2.3.1. Bảng ánh xạ các tiêu chí cốt lõi & điểm thưởng (Mục 3.1 & 3.3)
+### 2.3.1. Mapping to Course Technology Elements & Bonus Features (Sections 3.1 & 3.3)
 
-| Mã | Điểm | Yếu tố công nghệ (theo đề bài) | Áp dụng cụ thể trong đề tài | Tầng kiến trúc |
-| :---: | :---: | :--- | :--- | :--- |
-| **T01** | 0.5 | Cảm biến dùng giao tiếp I²C trên Tasmota | **Node 1** (YoloUNO #1) chạy bản build **Tasmota v16.0.0** tùy biến (`USE_AHT2x` + patch fresh-sample 30s), đọc nhiệt độ & độ ẩm từ cảm biến **AM2301B (AHT2x)** qua giao tiếp **I²C** (`0x38`, GPIO11/GPIO12), phát bản tin mỗi 5s qua `Rule1`. | Tầng 1 (Sensors) |
-| **T07** | 1.0 | Web server tự viết trên thiết bị (hiển thị & điều khiển tại chỗ) | **Node 2** (YoloUNO #2) tích hợp Web Server tự viết trên port `80` (HTML/CSS/JS nhúng hoàn toàn, không phụ thuộc Internet) cho phép người ở phòng lab mở IP của board để xem nồng độ khói, trạng thái còi/LED/Gateway, tắt còi tại chỗ (*Mute*), kiểm tra còi/LED (*Self-test 2s*) và đổi IP broker lưu vào NVS. | Tầng 1 (Actuators) |
-| **T08** | 1.0 | Local IoT Gateway trên PC/Laptop: gom dữ liệu lên CoreIOT & phân phối lệnh về đúng nút | Dịch vụ **Python Gateway** chạy trên laptop: thu nhiệt độ từ `tele/lab_node1/SENSOR` và khói + trạng thái từ `lab/node2/state`; tổng hợp và đẩy lên CoreIOT; nhận lệnh RPC (`setAlarm`, `setBuzzer`) từ CoreIOT định tuyến về `lab/actuator/cmd` có xác nhận ACK và cơ chế replay trạng thái khi board reconnect. | Tầng 2 (Gateway) |
-| **T10** | 1.0 | Giao diện giám sát và điều khiển trên Local IoT Gateway | Giao diện Web chạy ngay trên laptop Gateway (phục vụ bởi FastAPI/WebSocket của Gateway) hiển thị trực tiếp nhiệt độ phòng lab, nồng độ khói, trạng thái online của 2 nút, trạng thái còi/đèn và cho phép người trực xác nhận cảnh báo / tắt còi trong mạng nội bộ. | Tầng 2 (Gateway UI) |
-| **T11** | 1.0 | Dùng template CoreIOT phát triển ứng dụng, dashboard giám sát & điều khiển từ xa | Dashboard `lab_fire_alarm_system.json` trên CoreIOT gồm biểu đồ lịch sử nhiệt độ & khói, thẻ trạng thái cháy (`fireStatus`), lịch sử cảnh báo (`Fire Alarm History`), trạng thái còi/LED (`buzzerStatus`, `ledStatus`) và nút **Mute Buzzer** gửi RPC hai chiều `setBuzzer(false)`. | Tầng 3 (CoreIOT) |
-| **T12** | 1.0 | Dùng RuleChain xây dựng tính năng thông minh | RuleChain `Fire Alarm Detection` (`fire_alarm_detection.json`) lưu biến đếm `abnormalCount` ở `SERVER_SCOPE`: chỉ kích hoạt `FIRE_ALARM` khi có **3 chu kỳ liên tiếp** (mỗi chu kỳ 5s) thỏa `temperature >= 40°C` hoặc `smoke >= 400 mV`, phân biệt rõ nhiễu thoáng qua với tình trạng quá nhiệt/khói kéo dài. | Tầng 3 (CoreIOT) |
-| **T13** | 0.5 | Gửi thông báo cảnh báo khi dữ liệu vượt ngưỡng | Nối từ nhánh **`Created`** của node `Create Fire Alarm` trong RuleChain để gửi thông báo (Telegram Bot / Webhook về Backend) cho người trực phòng lab. Do CoreIOT chỉ kích hoạt nhánh `Created` một lần duy nhất cho đến khi Alarm được `Cleared`, hệ thống đảm bảo **mỗi đợt quá nhiệt chỉ gửi thông báo đúng 1 lần**, tránh spam. | Tầng 3 (CoreIOT) |
-| **T15** | 2.0 | Đồng bộ IoT Gateway trên CoreIOT với Local IoT Gateway | Gateway trên laptop kết nối CoreIOT bằng **CoreIOT Gateway MQTT API** (`v1/gateway/connect`, `v1/gateway/telemetry`, `v1/gateway/attributes`, `v1/gateway/rpc`) để quản lý tập trung 2 thiết bị con (`Fire_Sensor_Test` & `Fire_Actuator_Test`). Trạng thái thiết bị và trạng thái còi sau lệnh tắt từ xa đồng bộ nhất quán giữa 2 phía. | Tầng 2 ↔ Tầng 3 |
-| **N05** *(Bonus)* | +1.0 | Ứng dụng di động tự thiết kế (*Custom-designed mobile app*) | Điều chỉnh ứng dụng React Native (Expo) + Backend Spring Boot sang ngữ cảnh **Phòng Thực hành / Thí nghiệm**, kết nối dữ liệu thật từ Gateway & CoreIOT để xem thông số phòng lab, nhận thông báo cảnh báo, bật chế độ thí nghiệm và tắt còi từ xa. | Tầng 4 (Application) |
-| **Tổng** | **8.0 (+1.0)** | **Đạt tối đa 8/8 điểm Technology (+1.0 điểm Bonus nếu hoàn thiện N05)** | | |
+| Code | Points | Technology Element (Course Spec) | Implementation in This Project | Layer |
+| :--- | :---: | :--- | :--- | :--- |
+| **T01** | 0.5 | Sensor using the I2C interface on Tasmota | **Node 1** (YoloUNO #1) runs a custom **Tasmota v16.0.0** build (`USE_AHT2x` + 30s fresh-sample patch) reading temperature & humidity from an **AM2301B (AHT2x)** sensor over **I2C** (`0x38`, GPIO11/GPIO12), publishing every 5s via `Rule1`. | Layer 1 (Sensors) |
+| **T07** | 1.0 | On-device web server (self-implemented – local display and control) | **Node 2** (YoloUNO #2) serves a self-contained web page on port `80` (fully embedded HTML/CSS/JS, zero external assets) allowing users in the lab to open the board IP to inspect smoke levels, buzzer/LED/Gateway status, mute locally, run a 2s self-test, and update the broker host in NVS. | Layer 1 (Actuators) |
+| **T08** | 1.0 | IoT Gateway implemented on a PC (or Raspberry Pi): aggregates data, sends to CoreIOT, routes RPCs | **Python Gateway** service running on a laptop: collects temperature from `tele/lab_node1/SENSOR` and smoke/status from `lab/node2/state`; aggregates and forwards them to CoreIOT; receives RPCs (`setAlarm`, `setBuzzer`) from CoreIOT and routes them to `lab/actuator/cmd` with ACK verification and state replay on board reconnect. | Layer 2 (Gateway) |
+| **T10** | 1.0 | Monitoring and control interface on the local IoT Gateway | Web interface hosted on the laptop Gateway (served via FastAPI/WebSocket) displaying live lab temperature, smoke level, node online status, buzzer/LED state, and allowing operators to acknowledge/mute alerts within the local network. | Layer 2 (Gateway UI) |
+| **T11** | 1.0 | Using templates to develop the application, design dashboards, and monitor and control remotely | CoreIOT Dashboard (`lab_fire_alarm_system.json`) featuring temperature & smoke time-series charts, `fireStatus` indicator, `Fire Alarm History`, `buzzerStatus`/`ledStatus` states, and a two-way **Mute Buzzer** RPC button (`setBuzzer(false)`). | Layer 3 (CoreIOT) |
+| **T12** | 1.0 | Using RuleChain to develop smart features | RuleChain `Fire Alarm Detection` (`fire_alarm_detection.json`) persists `abnormalCount` in `SERVER_SCOPE`: triggers `FIRE_ALARM` only after **3 consecutive cycles** (5s each) where `temperature >= 40°C` or `smoke >= 400 mV`, distinguishing transient spikes from sustained hazards. | Layer 3 (CoreIOT) |
+| **T13** | 0.5 | Sending alert notifications when data exceeds a threshold | Connected to the **`Created`** output of the `Create Fire Alarm` node in the RuleChain to notify lab operators (via Telegram Bot / Backend Webhook). Because CoreIOT emits `Created` only once until the alarm is `Cleared`, **each overheat episode triggers exactly one notification**, preventing alert fatigue. | Layer 3 (CoreIOT) |
+| **T15** | 2.0 | IoT Gateway on CoreIOT synchronized with the local IoT Gateway | The laptop Gateway connects via **CoreIOT Gateway MQTT API** (`v1/gateway/connect`, `v1/gateway/telemetry`, `v1/gateway/attributes`, `v1/gateway/rpc`) to synchronize both child devices (`Fire_Sensor_Test` & `Fire_Actuator_Test`). Device presence and buzzer state after remote mute stay consistent on both sides. | Layer 2 ↔ Layer 3 |
+| **N05** *(Bonus)* | +1.0 | Custom-designed mobile app | Adapted React Native (Expo) mobile app + Spring Boot backend tailored to the **Laboratory / Practice Room** scope, wired to live Gateway/CoreIOT data for monitoring, alert notifications, Lab Maintenance Mode, and remote mute. | Layer 4 (Application) |
+| **Total** | **8.0 (+1.0)** | **Maximum 8/8 Technology points (+1.0 Bonus if N05 is completed)** | | |
 
-### 2.3.2. Các công nghệ ngoài danh mục T01–T15 được sử dụng
+### 2.3.2. Technologies Outside the T01–T15 List
 
-Theo yêu cầu mục 2 của đề bài, các công nghệ bổ trợ ngoài danh mục chuẩn được mô tả rõ như sau:
-1. **Eclipse Mosquitto (Local MQTT Broker):** Đóng vai trò trung gian pub/sub nội bộ trên cổng `1883` trong mạng Wi-Fi hotspot của phòng lab (`gateway/mosquitto.conf`), tách biệt hoàn toàn giao tiếp phần cứng cục bộ với kết nối Internet ra CoreIOT.
-2. **FreeRTOS Multi-Tasking & Local Fail-Safe trên YoloUNO (Node 2):** Kiến trúc firmware tách 3 tác vụ trên Core 1: `safety` (Priority 2 — đọc ADC khói mỗi 1s, quyết định báo động mỗi 5s, kiểm tra heartbeat Gateway 15s, điều khiển còi), `ring` (Priority 1 — cập nhật vòng LED WS2812 qua hàng đợi 1 phần tử không chặn), và Arduino `loop` (Priority 1 — WebServer & MQTT). Thiết kế này đảm bảo lỗi mạng hay treo socket không bao giờ làm trễ còi báo cháy.
-3. **Spring Boot 3.4 + PostgreSQL + React Native (Expo):** Tầng ứng dụng mở rộng (lưu trữ lịch sử dài hạn, quản lý người dùng JWT, giao diện di động cho người trực lab).
-4. **Telegram Bot API (qua CoreIOT REST API Call Node):** Kênh đẩy thông báo tức thời (T13) tới nhóm cán bộ trực phòng thí nghiệm mà không cần hạ tầng SMS trả phí.
+In accordance with Section 2 of the project requirements, supplementary technologies used outside the standard list are documented below:
+1. **Eclipse Mosquitto (Local MQTT Broker):** Acts as the internal pub/sub message bus on port `1883` over the lab Wi-Fi hotspot (`gateway/mosquitto.conf`), decoupling local hardware communication from Internet/Cloud connectivity.
+2. **FreeRTOS Multi-Tasking & Local Fail-Safe on YoloUNO (Node 2):** The firmware separates execution on Core 1 into 3 tasks: `safety` (Priority 2 — 1s ADC smoke sampling, 5s alarm cycle, 15s Gateway heartbeat check, buzzer control), `ring` (Priority 1 — non-blocking single-slot queue for WS2812 LED updates), and Arduino `loop` (Priority 1 — WebServer & MQTT). This guarantees that network stalls never delay the buzzer.
+3. **Spring Boot 3.4 + PostgreSQL + React Native (Expo):** Extended application tier for persistent incident logging, JWT authentication, and mobile operator access.
+4. **Telegram Bot API (via CoreIOT REST API Call Node):** Real-time push notification channel for T13 without requiring paid SMS infrastructure.
 
-### 2.3.3. Phân định phần Tái sử dụng vs. Phần Nhóm tự phát triển mới
+### 2.3.3. Reused vs. Group-Developed Components
 
-| Thành phần | Nguồn gốc | Chi tiết |
+| Component | Origin | Details |
 | :--- | :--- | :--- |
-| **Codebase `be/` (Spring Boot) & `fe/` (React Native)** | **Tái sử dụng & Cải tiến** từ dự án môn học trước (*Smart Fire/Smoke Alert System* — mô hình nhà ở) | Giữ lại bộ khung xác thực JWT, CRUD thiết bị/cảnh báo/lịch sử và bộ màn hình UI cơ bản; **nhóm tự sửa lại** toàn bộ hợp đồng API, loại bỏ dữ liệu giả lập Smart Home (`Cooking Mode`), chuyển sang ngữ cảnh phòng thí nghiệm và tích hợp Webhook/RPC thật với Gateway & CoreIOT. |
-| **CoreIOT Dashboard Template** | **Tái sử dụng template nền** của CoreIOT (`Classroom air`) | Nhóm tự cấu hình lại toàn bộ data source, widget trạng thái còi/LED, lịch sử cảnh báo và nút RPC `setBuzzer`. |
-| **T01 Custom Tasmota Build (`hw/tasmota/`)** | **Nhóm tự phát triển** | Script build ghim phiên bản `v16.0.0`, bật driver `USE_AHT2x`, tự viết patch `aht2x-fresh-sample.patch` (chống đọc dữ liệu cũ quá 30s) và bộ lệnh `Rule1` phát chu kỳ 5s. |
-| **T07 Firmware YoloUNO (`hw/firmware/`)** | **Nhóm tự phát triển 100%** | Toàn bộ kiến trúc FreeRTOS `safety`/`ring`, thư viện `alarm_logic` kèm 825 dòng unit test (`native`), giao diện Web nhúng tại chỗ và cơ chế Local Fallback. |
-| **T08 + T10 + T15 Local Gateway (`gateway/`)** | **Nhóm tự phát triển 100%** | Dịch vụ Python tổng hợp dữ liệu 2 nút, phát heartbeat, định tuyến RPC + replay, kết nối CoreIOT Gateway MQTT API và giao diện Local UI. |
-| **T12 + T13 CoreIOT RuleChain** | **Nhóm tự phát triển 100%** | Thiết kế luồng lọc 3 chu kỳ liên tiếp, lưu thuộc tính `SERVER_SCOPE`, kích hoạt/tắt `setAlarm`, và nhánh thông báo chống lặp T13. |
+| **`be/` (Spring Boot) & `fe/` (React Native) Codebase** | **Reused & Adapted** from a prior project (*Smart Fire/Smoke Alert System* — smart home domain) | Retained JWT authentication, device/alert/history CRUD, and base UI screens; **adapted by the group** to fix API contract mismatches, replace smart-home mock data (`Cooking Mode`) with laboratory context (`Lab Maintenance Mode`), and integrate live Gateway/CoreIOT webhooks and RPCs. |
+| **CoreIOT Dashboard Template** | **Reused base template** from CoreIOT (`Classroom air`) | Reconfigured data sources, buzzer/LED status widgets, alarm history table, and the `setBuzzer` RPC control button. |
+| **T01 Custom Tasmota Build (`hw/tasmota/`)** | **100% Group-Developed** | Pinned `v16.0.0` build script, enabled `USE_AHT2x`, authored `aht2x-fresh-sample.patch` (rejecting stale samples > 30s), and configured `Rule1` for 5s telemetry. |
+| **T07 YoloUNO Firmware (`hw/firmware/`)** | **100% Group-Developed** | Full FreeRTOS `safety`/`ring` architecture, `alarm_logic` library with 825 lines of native unit tests, embedded Web UI, and local fallback logic. |
+| **T08 + T10 + T15 Local Gateway (`gateway/`)** | **100% Group-Developed** | Python service for dual-node aggregation, heartbeat emission, RPC routing with ACK/replay, CoreIOT Gateway MQTT API integration, and Local UI. |
+| **T12 + T13 CoreIOT RuleChain** | **100% Group-Developed** | 3-cycle consecutive threshold filter, `SERVER_SCOPE` state persistence, `setAlarm` activation/recovery RPCs, and deduplicated T13 notification branch. |
 
 ---
 
-## 2.4. Đặc tả Phần cứng & Hợp đồng Giao tiếp (Hardware & Interface Contracts)
+## 2.4. Hardware & Interface Contracts
 
-### 2.4.1. Cấu hình phần cứng 2 nút thiết bị
+### 2.4.1. Hardware Configuration of the Two Nodes
 
-| Nút | Vi điều khiển | Cảm biến / Chấp hành | Chân kết nối (Dự kiến — xác nhận trên board) | Vai trò |
+| Node | MCU | Sensors / Actuators | Pin Mapping (Candidate — verify on board) | Role |
 | :--- | :--- | :--- | :--- | :--- |
-| **Node 1 (T01)** | OhStem YoloUNO (ESP32-S3) | AM2301B (AHT2x, I²C `0x38`) | `GPIO11` (SDA), `GPIO12` (SCL), `3.3V`, `GND` | Đọc nhiệt độ (°C) & độ ẩm (%) mỗi 5s |
-| **Node 2 (T07)** | OhStem YoloUNO (ESP32-S3) | SEN0570 (Khói Analog), MKE-M03 (Còi), WS2812 (Vòng 12 LED) | `GPIO1` (ADC1 — SEN0570, `3.3V`), `GPIO5` (Buzzer, `5V`), `GPIO7` (WS2812 DI, `5V`) | Đọc khói (mV), phát còi/LED, chạy WebServer `:80`, dự phòng cục bộ |
+| **Node 1 (T01)** | OhStem YoloUNO (ESP32-S3) | AM2301B (AHT2x, I2C `0x38`) | `GPIO11` (SDA), `GPIO12` (SCL), `3.3V`, `GND` | Reads temperature (°C) & humidity (%) every 5s |
+| **Node 2 (T07)** | OhStem YoloUNO (ESP32-S3) | SEN0570 (Analog Smoke), MKE-M03 (Buzzer), WS2812 (12-LED Ring) | `GPIO1` (ADC1 — SEN0570, `3.3V`), `GPIO5` (Buzzer, `5V`), `GPIO7` (WS2812 DI, `5V`) | Reads smoke (mV), drives buzzer/LED, hosts WebServer `:80`, runs local fallback |
 
-> **Lưu ý an toàn GPIO trên ESP32-S3:** Không dùng `ADC2` (`GPIO11–20`) để đọc cảm biến khói vì xung đột khi bật Wi-Fi; không dùng `GPIO45` (LED onboard/strapping), `GPIO19/20` (USB CDC), `GPIO26–32` (Flash), `GPIO35–37` (PSRAM). Vòng LED giới hạn độ sáng `LED_BRIGHTNESS = 40/255` tránh sụt áp USB.
+> **ESP32-S3 GPIO Safety Notes:** `ADC2` (`GPIO11–20`) cannot be read reliably while Wi-Fi is active, so smoke input remains on `ADC1` (`GPIO1`). Avoid `GPIO45` (onboard LED / strapping), `GPIO19/20` (native USB), `GPIO26–32` (SPI flash), and `GPIO35–37` (octal PSRAM). LED brightness is capped at `LED_BRIGHTNESS = 40/255` to prevent USB brownouts.
 
-### 2.4.2. Hợp đồng MQTT nội bộ (Local Broker — `gateway/mosquitto.conf`)
+### 2.4.2. Local MQTT Contract (Mosquitto Broker — `gateway/mosquitto.conf`)
 
-| Hướng | Topic | QoS / Retain | Định dạng Payload & Quy tắc xử lý tại Gateway (T08) |
+| Direction | Topic | QoS / Retain | Payload Format & Gateway Handling Rules (T08) |
 | :--- | :--- | :--- | :--- |
-| Node 1 → GW | `tele/lab_node1/SENSOR` | QoS 0, non-retain | JSON Tasmota (`TempUnit: "C"`). Gateway đọc `Temperature` & `Humidity` từ **object đầu tiên khác `"Global"`**. Timeout > 30s không có mẫu mới → báo lỗi cảm biến (*sensor fault*), không lặp giá trị cũ. |
+| Node 1 → GW | `tele/lab_node1/SENSOR` | QoS 0, non-retain | Tasmota JSON (`TempUnit: "C"`). Gateway extracts `Temperature` & `Humidity` from the **first object other than `"Global"`**. Timeout > 30s without a fresh reading raises a *sensor fault* (never repeat stale values or zero-fill). |
 | Node 1 → GW | `tele/lab_node1/LWT` | QoS 0, **retained** | `Online` / `Offline` |
-| Node 2 → GW | `lab/node2/state` | QoS 0, non-retain | `{"smoke":420,"buzzerStatus":false,"ledStatus":false,"fireStatus":"NORMAL","muted":false,"gatewayOnline":true}` (`smoke: -1` là lỗi đọc ADC, không coi là bình thường). |
-| Node 2 → GW | `lab/node2/status` | QoS 0, **retained** | `online` / `offline` (LWT). Khi chuyển `online`, Gateway **replay** lệnh `setAlarm` gần nhất (+ `setBuzzer(false)` nếu đang mute). |
-| GW → Node 2 | `lab/gateway/heartbeat` | QoS 0, non-retain | Gửi mỗi **5s**, **chỉ gửi khi kết nối CoreIOT Cloud đang hoạt động**. Quá 15s mất heartbeat → Node 2 bật đèn vàng mờ và tự bảo vệ bằng luật khói cục bộ (`LOCAL_ALARM`). |
-| GW → Node 2 | `lab/actuator/cmd` | **QoS 1, non-retain** | Payload `< 512 bytes`, luôn kèm `id` hợp lệ: `{"id":17,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true}}` hoặc `{"id":18,"method":"setBuzzer","params":false}`. |
-| Node 2 → GW | `lab/node2/ack` | QoS 0, non-retain | `{"id":17,"success":true,"buzzerStatus":true,"ledStatus":true}` (chỉ gửi sau khi đã publish state mới thành công). |
+| Node 2 → GW | `lab/node2/state` | QoS 0, non-retain | `{"smoke":420,"buzzerStatus":false,"ledStatus":false,"fireStatus":"NORMAL","muted":false,"gatewayOnline":true}` (`smoke: -1` indicates an invalid ADC sample, not clean air). |
+| Node 2 → GW | `lab/node2/status` | QoS 0, **retained** | `online` / `offline` (LWT). When transitioning to `online`, Gateway **replays** the last forwarded `setAlarm` (+ `setBuzzer(false)` if muted). |
+| GW → Node 2 | `lab/gateway/heartbeat` | QoS 0, non-retain | Published every **5s**, **only while the CoreIOT Cloud session is active**. After 15s without heartbeat, Node 2 switches LEDs to dim yellow and enables `LOCAL_ALARM` protection. |
+| GW → Node 2 | `lab/actuator/cmd` | **QoS 1, non-retain** | Payload `< 512 bytes`, must include a valid `id`: `{"id":17,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true}}` or `{"id":18,"method":"setBuzzer","params":false}`. |
+| Node 2 → GW | `lab/node2/ack` | QoS 0, non-retain | `{"id":17,"success":true,"buzzerStatus":true,"ledStatus":true}` (emitted only after `lab/node2/state` publishes successfully). |
 
-### 2.4.3. Hợp đồng Gateway ↔ CoreIOT Cloud (T08 & T15)
+### 2.4.3. Gateway ↔ CoreIOT Cloud Contract (T08 & T15)
 
-Gateway trên laptop sử dụng **1 Access Token của thiết bị Gateway trên CoreIOT** và giao tiếp qua **CoreIOT Gateway MQTT API**:
-- **Khai báo thiết bị con (`v1/gateway/connect`):**
+The laptop Gateway authenticates with **1 Gateway Access Token** on CoreIOT via the **CoreIOT Gateway MQTT API**:
+- **Register Child Devices (`v1/gateway/connect`):**
   - `{"device": "Fire_Sensor_Test"}`
   - `{"device": "Fire_Actuator_Test"}`
-- **Tổng hợp & đẩy Telemetry (`v1/gateway/telemetry`):**
-  - Gom `temperature` (Node 1) + `smoke` (Node 2) thành một bản ghi cho `Fire_Sensor_Test` (thỏa điều kiện lọc `typeof msg.temperature === "number" && typeof msg.smoke === "number"` của RuleChain T12):
+- **Aggregate & Publish Telemetry (`v1/gateway/telemetry`):**
+  - Combine `temperature` (Node 1) and `smoke` (Node 2) into a single record for `Fire_Sensor_Test` (satisfying `typeof msg.temperature === "number" && typeof msg.smoke === "number"` in RuleChain T12):
     ```json
     {
       "Fire_Sensor_Test": [{"ts": 1765460000000, "values": {"temperature": 47.0, "smoke": 500}}],
       "Fire_Actuator_Test": [{"ts": 1765460000000, "values": {"buzzerStatus": true, "ledStatus": true}}]
     }
     ```
-- **Nhận & phản hồi lệnh điều khiển (`v1/gateway/rpc`):**
-  - CoreIOT gửi xuống `{"device": "Fire_Actuator_Test", "data": {"id": 1, "method": "setAlarm" | "setBuzzer", "params": ...}}`.
-  - Gateway chuyển thành lệnh trên `lab/actuator/cmd`, đợi `lab/node2/ack`, sau đó gửi phản hồi về `v1/gateway/rpc` và đẩy telemetry trạng thái mới lên CoreIOT để đối chiếu (T15).
+- **Receive & Respond to RPC (`v1/gateway/rpc`):**
+  - CoreIOT dispatches `{"device": "Fire_Actuator_Test", "data": {"id": 1, "method": "setAlarm" | "setBuzzer", "params": ...}}`.
+  - Gateway forwards the command to `lab/actuator/cmd`, awaits `lab/node2/ack`, replies to `v1/gateway/rpc`, and updates actuator telemetry on CoreIOT for state verification (T15).
 
 ---
 
-## 2.5. Luồng Xử lý Chính (Sequence Diagrams)
+## 2.5. Core Sequence Diagrams
 
-### 2.5.1. Luồng 1: Phát hiện Cháy (3 chu kỳ liên tiếp) → Thông báo T13 → Tắt còi từ xa → Phục hồi
+### 2.5.1. Flow 1: Fire Detection (3 Consecutive Cycles) → T13 Notification → Remote Mute → Recovery
 
 ```mermaid
 sequenceDiagram
     autonumber
     participant N1 as Node 1 (Tasmota AM2301B)
-    participant N2 as Node 2 (YoloUNO SEN0570 + Còi/LED)
+    participant N2 as Node 2 (YoloUNO SEN0570 + Actuator)
     participant GW as Local Gateway (T08 + Mosquitto)
     participant CI as CoreIOT RuleChain (T12 + T15)
-    participant Noti as Kênh Thông báo (T13 - Telegram/App)
+    participant Noti as Notification Channel (T13 - Telegram/App)
 
-    loop Mỗi 5 giây (3 lần liên tiếp vượt ngưỡng: T >= 40°C hoặc Smoke >= 400 mV)
+    loop Every 5s (3 consecutive abnormal cycles: T >= 40°C or Smoke >= 400 mV)
         N1->>GW: tele/lab_node1/SENSOR (Temperature)
         N2->>GW: lab/node2/state (smoke, buzzerStatus, ledStatus)
         GW->>CI: v1/gateway/telemetry (Fire_Sensor_Test: {temperature, smoke})
-        CI->>CI: Cập nhật abnormalCount (1 -> 2 -> 3)<br/>fireStatus: WARNING -> FIRE_ALARM
+        CI->>CI: Increment abnormalCount (1 -> 2 -> 3)<br/>fireStatus: WARNING -> FIRE_ALARM
     end
 
-    Note over CI: Đạt count = 3 -> Node Create Fire Alarm xuất nhánh "Created" (đúng 1 lần)
-    par Kích hoạt còi/đèn và gửi thông báo
-        CI->>Noti: [T13] Gửi 1 thông báo cảnh báo cháy cho người trực Lab
+    Note over CI: Count reaches 3 -> Create Fire Alarm emits "Created" (once only)
+    par Activate Alarm Outputs & Notify Operators
+        CI->>Noti: [T13] Send 1 fire alert notification to lab operators
     and
         CI->>GW: v1/gateway/rpc (Fire_Actuator_Test: setAlarm(true, true))
         GW->>N2: lab/actuator/cmd (QoS 1, non-retain, id)
-        N2->>N2: Bật còi MKE-M03 & LED đỏ
+        N2->>N2: Turn on MKE-M03 buzzer & red LED ring
         N2->>GW: lab/node2/state + lab/node2/ack
         GW->>CI: v1/gateway/telemetry (buzzerStatus=true, ledStatus=true) & RPC response
     end
 
-    Note over CI,N2: Người trực bấm "Mute Buzzer" trên CoreIOT Dashboard (T11) / Local UI (T10) / App
+    Note over CI,N2: Operator clicks "Mute Buzzer" on CoreIOT Dashboard (T11) / Local UI (T10) / App
     CI->>GW: v1/gateway/rpc (Fire_Actuator_Test: setBuzzer(false))
     GW->>N2: lab/actuator/cmd (setBuzzer: false)
-    N2->>N2: Tắt còi (giữ LED đỏ sáng vì vẫn đang FIRE_ALARM)
+    N2->>N2: Mute buzzer (keep red LED on while FIRE_ALARM persists)
     N2->>GW: lab/node2/state (buzzerStatus=false, ledStatus=true, muted=true) + ack
     GW->>CI: v1/gateway/telemetry (buzzerStatus=false, ledStatus=true)
 
-    Note over N1,CI: Nhiệt độ & khói trở về bình thường (T < 40°C và Smoke < 400 mV)
+    Note over N1,CI: Readings return to normal (T < 40°C and Smoke < 400 mV)
     GW->>CI: v1/gateway/telemetry (normal)
-    CI->>CI: Reset abnormalCount = 0, Clear Fire Alarm (nhánh "Cleared")
+    CI->>CI: Reset abnormalCount = 0, Clear Fire Alarm ("Cleared")
     CI->>GW: v1/gateway/rpc (setAlarm(false, false))
     GW->>N2: lab/actuator/cmd (setAlarm: false, false)
-    N2->>N2: Tắt còi & chuyển LED về xanh mờ (NORMAL)
+    N2->>N2: Turn off buzzer & restore dim green LED (NORMAL)
 ```
 
-### 2.5.2. Luồng 2: Dự phòng an toàn khi mất kết nối Cloud / Gateway (Local Fail-Safe)
+### 2.5.2. Flow 2: Fail-Safe Local Fallback on Cloud / Gateway Outage
 
 ```mermaid
 sequenceDiagram
@@ -233,32 +233,32 @@ sequenceDiagram
     participant GW as Local Gateway (T08)
     participant CI as CoreIOT Cloud
 
-    Note over GW,CI: Mất Internet hoặc lỗi kết nối CoreIOT
-    GW--xCI: Mất phiên MQTT tới CoreIOT
-    GW->>GW: Ngừng phát lab/gateway/heartbeat
+    Note over GW,CI: Internet outage or CoreIOT disconnect
+    GW--xCI: CoreIOT MQTT session lost
+    GW->>GW: Stop publishing lab/gateway/heartbeat
 
-    Note over N2: Sau 15 giây (GATEWAY_STALE_MS) không nhận heartbeat
-    N2->>N2: gatewayOnline = false<br/>Vòng LED chuyển sang vàng mờ (Local Mode)
+    Note over N2: After 15s (GATEWAY_STALE_MS) without heartbeat
+    N2->>N2: gatewayOnline = false<br/>LED ring turns dim yellow (Local Mode)
 
-    alt Khói vượt ngưỡng cục bộ >= 400 mV trong 3 chu kỳ 5s liên tiếp
-        N2->>N2: Kích hoạt LOCAL_ALARM: Bật còi + LED đỏ<br/>(Người ở phòng lab vẫn tắt còi được qua Web Server :80)
+    alt Smoke >= 400 mV for 3 consecutive 5s cycles
+        N2->>N2: Trigger LOCAL_ALARM: Sound buzzer + red LED<br/>(Lab staff can still mute locally via Web Server :80)
     end
 
-    Note over GW,CI: Kết nối Cloud phục hồi
-    GW->>CI: Kết nối lại CoreIOT Gateway MQTT
-    GW->>N2: Phát lại lab/gateway/heartbeat (mỗi 5s)
-    N2->>N2: gatewayOnline = true, đồng bộ lại trạng thái với Cloud
+    Note over GW,CI: Cloud connectivity restored
+    GW->>CI: Reconnect CoreIOT Gateway MQTT
+    GW->>N2: Resume lab/gateway/heartbeat (every 5s)
+    N2->>N2: gatewayOnline = true, resync state with Cloud
 ```
 
 ---
 
-## 2.6. Ma trận Trạng thái Báo động & Quy tắc Quyết định
+## 2.6. Alarm State Matrix & Decision Rules
 
-| Trạng thái (`fireStatus`) | Điều kiện kích hoạt | Còi (MKE-M03) | Vòng LED (WS2812) | Thông báo (T13) |
+| State (`fireStatus`) | Trigger Condition | Buzzer (MKE-M03) | LED Ring (WS2812) | Notification (T13) |
 | :--- | :--- | :---: | :--- | :--- |
-| `NORMAL` (Gateway Online) | `T < 40°C` và `Smoke < 400 mV` | TẮT | Xanh lục mờ | Không |
-| `NORMAL` (Gateway Offline) | Mất `lab/gateway/heartbeat` > 15s, khói bình thường | TẮT | Vàng mờ | Không |
-| `WARNING` | 1 hoặc 2 chu kỳ liên tiếp vượt ngưỡng | TẮT | Xanh lục mờ | Không (lọc nhiễu) |
-| `FIRE_ALARM` (Active) | **3 chu kỳ liên tiếp** vượt ngưỡng (`T >= 40` hoặc `Smoke >= 400`) | **BẬT** | **Đỏ sáng** | **Gửi đúng 1 lần** (nhánh `Created`) |
-| `FIRE_ALARM` (Muted) | Đang `FIRE_ALARM`, nhận `setBuzzer(false)` từ xa hoặc tại chỗ | TẮT | **Đỏ sáng** (cảnh báo vẫn còn) | Không gửi lại |
-| `LOCAL_ALARM` | Mất Gateway > 15s và `Smoke >= 400 mV` trong 3 chu kỳ liên tiếp | **BẬT** | **Đỏ sáng** | Cảnh báo tại chỗ |
+| `NORMAL` (Gateway Online) | `T < 40°C` and `Smoke < 400 mV` | OFF | Dim Green | None |
+| `NORMAL` (Gateway Offline) | No `lab/gateway/heartbeat` > 15s, smoke normal | OFF | Dim Yellow | None |
+| `WARNING` | 1 or 2 consecutive abnormal cycles | OFF | Dim Green | None (noise filtering) |
+| `FIRE_ALARM` (Active) | **3 consecutive abnormal cycles** (`T >= 40` or `Smoke >= 400`) | **ON** | **Bright Red** | **Sent once** (`Created` branch) |
+| `FIRE_ALARM` (Muted) | Active `FIRE_ALARM`, after `setBuzzer(false)` remotely or locally | OFF | **Bright Red** (hazard active) | Not re-sent |
+| `LOCAL_ALARM` | Gateway offline > 15s and `Smoke >= 400 mV` for 3 consecutive cycles | **ON** | **Bright Red** | Local audible/visual alert |
