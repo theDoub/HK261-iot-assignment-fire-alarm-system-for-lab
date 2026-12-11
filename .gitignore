@@ -35,3 +35,13 @@ Thumbs.db
 # Tasmota config backups carry the Wi-Fi password
 *.dmp
 
+# Python / Local Gateway
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+.coverage
+htmlcov/
+
