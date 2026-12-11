@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# Build the Tasmota image for the temperature node.
+#
+# Clones the pinned Tasmota release outside this repository, applies the driver
+# patch from patches/, drops the override files in, builds the tasmota32s3
+# environment and copies the factory image into hw/tasmota/dist/ next to this
+# script.
+set -euo pipefail
+
+# Latest stable release at build-kit creation time. Keep both in step: the SHA
+# is the commit the tag peels to and is what the checkout is verified against.
+TASMOTA_TAG="v16.0.0"
+TASMOTA_SHA="1c2173927cdf1be61759bcc3b064b9511a18e5d7"
+TASMOTA_URL="https://github.com/arendst/Tasmota"
+
+KIT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "$KIT_DIR/../.." && pwd)"
+TASMOTA_SRC="${TASMOTA_SRC:-$HOME/.cache/firealarm-tasmota}"
+# Private PlatformIO core, kept out of the checkout so that an edited or stale
+# tool package never looks like part of the pinned tree.
+PIO_CORE="${TASMOTA_PIO_CORE:-$HOME/.cache/firealarm-tasmota-pio-core}"
+DIST_DIR="$KIT_DIR/dist"
+FIRMWARE_NAME="tasmota32s3.factory.bin"
+# Applied to the pinned tree for every build and left applied in the cache; the
+# next run reverses it before checking that the tree is pristine.
+DRIVER_PATCH="$KIT_DIR/patches/aht2x-fresh-sample.patch"
+
+die() { echo "error: $*" >&2; exit 1; }
+
+# Absolute, symlink-free path; the destination does not have to exist yet.
+canonical_path() {
+  python3 -c 'import os, sys; print(os.path.realpath(os.path.abspath(os.path.expanduser(sys.argv[1]))))' "$1"
+}
+
+REPO_ROOT="$(canonical_path "$REPO_ROOT")"
+TASMOTA_SRC="$(canonical_path "$TASMOTA_SRC")"
+PIO_CORE="$(canonical_path "$PIO_CORE")"
+
+for path in "$TASMOTA_SRC" "$PIO_CORE"; do
+  case "$path" in
+    "$REPO_ROOT" | "$REPO_ROOT"/*)
+      die "$path is inside the repository; point TASMOTA_SRC and TASMOTA_PIO_CORE elsewhere" ;;
+  esac
+done
+[ "$PIO_CORE" != "$TASMOTA_SRC" ] || die "TASMOTA_PIO_CORE must not be TASMOTA_SRC"
+
+verify_checkout() {
+  local head
+  head="$(git -C "$TASMOTA_SRC" rev-parse HEAD 2>/dev/null)" ||
+    die "$TASMOTA_SRC is not a git checkout; delete it with: rm -rf $TASMOTA_SRC"
+  [ "$head" = "$TASMOTA_SHA" ] ||
+    die "$TASMOTA_SRC is at $head but $TASMOTA_TAG is $TASMOTA_SHA; refusing to build. Delete the cache with: rm -rf $TASMOTA_SRC"
+}
+
+mkdir -p "$(dirname "$TASMOTA_SRC")" "$(dirname "$PIO_CORE")"
+
+if [ -e "$TASMOTA_SRC" ]; then
+  verify_checkout
+  echo "reusing $TASMOTA_SRC at $TASMOTA_SHA ($TASMOTA_TAG)"
+else
+  git clone --depth 1 --branch "$TASMOTA_TAG" "$TASMOTA_URL" "$TASMOTA_SRC"
+  verify_checkout
+fi
+
+# A previous run leaves the driver patch applied. Take it off first so the
+# clean-tree check below still proves that nothing else differs from the pin.
+if git -C "$TASMOTA_SRC" apply --reverse --check "$DRIVER_PATCH" 2>/dev/null; then
+  git -C "$TASMOTA_SRC" apply --reverse "$DRIVER_PATCH"
+fi
+
+# One-time move of the core directory older runs kept inside the checkout.
+if [ -d "$TASMOTA_SRC/.pio-core" ] && [ ! -e "$PIO_CORE" ]; then
+  mv "$TASMOTA_SRC/.pio-core" "$PIO_CORE"
+  echo "moved the old PlatformIO core to $PIO_CORE"
+fi
+
+# The SHA only covers committed content: an edited driver or extra script in the
+# cached worktree would be built and hashed without changing HEAD.
+DIRTY="$(git -C "$TASMOTA_SRC" status --porcelain)" ||
+  die "cannot read the state of $TASMOTA_SRC; delete it with: rm -rf $TASMOTA_SRC"
+[ -z "$DIRTY" ] || {
+  echo "$DIRTY" >&2
+  die "$TASMOTA_SRC has local changes; refusing to build a firmware that is not the pinned $TASMOTA_TAG tree. Delete the cache with: rm -rf $TASMOTA_SRC  (full reset, toolchain included: rm -rf $TASMOTA_SRC $PIO_CORE)"
+}
+
+# Git-ignored files are invisible to the check above but still steer the build:
+# platformio.ini loads platformio_tasmota_cenv.ini and any other root *.ini,
+# and ignored headers or drivers under tasmota/ are compiled in. Allowed are
+# the two override files this script copies, the cenv file while it is still
+# the pinned sample the build itself copies there, and the header the build
+# generates.
+FOREIGN_INPUTS=""
+# git status --porcelain quotes unusual paths and collapses a fully ignored
+# directory into one line, so list the ignored files themselves. The .pio
+# build cache is excluded; a failed listing stops the build.
+IGNORED_INPUTS="$(git -C "$TASMOTA_SRC" ls-files --others --ignored --exclude-standard -z -- \
+  '*.ini' 'tasmota/' ':(exclude).pio/**' | tr '\0' '\n')" ||
+  die "cannot list the git-ignored files in $TASMOTA_SRC"
+while IFS= read -r file; do
+  case "$file" in
+    tasmota/*.h | tasmota/user/*) ;;
+    *.ini) [ "${file#*/}" = "$file" ] || continue ;;  # root only
+    *) continue ;;
+  esac
+  case "$file" in
+    platformio_override.ini | tasmota/user_config_override.h | tasmota/tasmota_defines_for_berry.h) ;;
+    platformio_tasmota_cenv.ini)
+      cmp -s "$TASMOTA_SRC/$file" "$TASMOTA_SRC/platformio_tasmota_cenv_sample.ini" ||
+        FOREIGN_INPUTS+="$file (differs from platformio_tasmota_cenv_sample.ini)"$'\n'
+      ;;
+    *) FOREIGN_INPUTS+="$file"$'\n' ;;
+  esac
+done <<<"$IGNORED_INPUTS"
+[ -z "$FOREIGN_INPUTS" ] || {
+  printf '%s' "$FOREIGN_INPUTS" >&2
+  die "$TASMOTA_SRC holds git-ignored files that change the build and that this script does not write. Remove them and build again. The two override files and a platformio_tasmota_cenv.ini identical to the pinned sample are allowed."
+}
+
+git -C "$TASMOTA_SRC" apply "$DRIVER_PATCH" ||
+  die "could not apply $DRIVER_PATCH to $TASMOTA_TAG; it needs re-basing on the pinned driver"
+
+cp "$KIT_DIR/user_config_override.h" "$TASMOTA_SRC/tasmota/user_config_override.h"
+cp "$KIT_DIR/platformio_override.ini" "$TASMOTA_SRC/platformio_override.ini"
+
+PIO_BIN="$(command -v pio || true)"
+[ -n "$PIO_BIN" ] || PIO_BIN="$HOME/.platformio/penv/bin/pio"
+[ -x "$PIO_BIN" ] || die "PlatformIO not found on PATH or at ~/.platformio/penv/bin/pio"
+
+# Private core dir: Tasmota's platform pins its own Arduino framework version,
+# and the shared ~/.platformio/packages holds other projects' versions of the
+# same package, which makes package resolution fail mid-build.
+run_build() {
+  (cd "$TASMOTA_SRC" && PLATFORMIO_CORE_DIR="$PIO_CORE" "$PIO_BIN" run -e tasmota32s3)
+}
+
+if ! run_build; then
+  # Tasmota's own build scripts import colorama. The ESP32 platform creates
+  # $PIO_CORE/penv without it, so add it there and retry once.
+  # Accepted risk: the version is pinned without a hash and comes from pip's
+  # configured index. Fine for a local build; pin a --hash when this has to
+  # reproduce on another machine.
+  CORE_PY="$PIO_CORE/penv/bin/python"
+  if [ ! -x "$CORE_PY" ] || "$CORE_PY" -c 'import colorama' 2>/dev/null; then
+    die "build failed; the log above shows the first failing step"
+  fi
+  "$CORE_PY" -m ensurepip >/dev/null 2>&1 || true
+  "$CORE_PY" -m pip install --quiet "colorama==0.4.6" || die "could not install colorama into $PIO_CORE/penv"
+  run_build
+fi
+
+BUILT="$TASMOTA_SRC/build_output/firmware/$FIRMWARE_NAME"
+[ -f "$BUILT" ] || die "build finished but $BUILT is missing"
+
+mkdir -p "$DIST_DIR"
+cp "$BUILT" "$DIST_DIR/$FIRMWARE_NAME"
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" | cut -d' ' -f1
+  else
+    shasum -a 256 "$1" | cut -d' ' -f1
+  fi
+}
+
+echo "firmware: $DIST_DIR/$FIRMWARE_NAME"
+echo "sha256:   $(sha256_of "$DIST_DIR/$FIRMWARE_NAME")"
+echo "patch:    $DRIVER_PATCH"
+echo "sha256:   $(sha256_of "$DRIVER_PATCH")"

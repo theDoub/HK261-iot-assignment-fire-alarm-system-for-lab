@@ -1,0 +1,67 @@
+Tasmota console commands for the temperature node.
+Paste one line at a time into the console (USB serial or the web UI console).
+Replace every <PLACEHOLDER> before sending. Nothing here is committed as a real value.
+
+# 1. Wi-Fi. Provision over the USB serial console, on the laptop itself.
+#    Tasmota logs every command typed into the serial console at INFO level
+#    before it runs it (support_tasmota.ino, after the '\n' check), so the
+#    USB terminal shows the password line in clear text. SerialLog cannot
+#    switch that off: a serial command raises the serial log level to INFO
+#    for the line (SetMinimumSeriallog). Use a USB terminal only you can see.
+#
+# 1a. Only when re-provisioning a board that is already on the network:
+#     turn off the logs that would copy that line elsewhere and keep them
+#     off until the restart in step 1c. Level 0 is none.
+#       WebLog   web console log (default 2 = INFO, no web password set)
+#       MqttLog  log forwarded to the broker, only if it was set to 2 or more
+#       SysLog   log sent to a remote syslog server, only if one is configured
+#     These settings are saved and stay off across the restart.
+Backlog WebLog 0; MqttLog 0; SysLog 0
+#
+# 1b. Send SSID1 and Password3 as two separate lines, never as one Backlog:
+#     Backlog tokenizes on ";" and would cut a password that contains one.
+#     Password3 writes Wi-Fi slot 1 exactly like Password1 but answers with
+#     {"Password1":"****"} (support_command.ino, CmndPassword: index > 2 masks),
+#     while Password1 echoes the password. Tasmota publishes every command
+#     result on stat/<topic>/RESULT whatever the source, serial included, so
+#     the plaintext form would put the password on the broker. The password
+#     must be longer than 4 characters or it is not stored.
+#
+# 1c. The board restarts after EITHER line: SSID1 and Password3 both set the
+#     restart flag (support_command.ino, CmndSsid and CmndPassword), and the
+#     restart follows on the next scheduler passes. If the console stops
+#     answering after SSID1, wait a few seconds for the board to boot, open
+#     the USB serial console again, then send Password3. After Password3 the
+#     board restarts and joins the network.
+SSID1 <SSID>
+Password3 <PASSWORD>
+#
+# 1d. After the restart, restore the web log if you turned it off in 1a.
+#     This also turns the log output on the web console back on.
+WebLog 2
+
+# 2. I2C pins, console route. Confirm the component numbers first: the GPIOs
+#    command lists every assignable component with its number on this board.
+Backlog GPIO<SDA_GPIO> <I2C SDA id>; GPIO<SCL_GPIO> <I2C SCL id>
+
+# 3. Scan the I2C bus. The AM2301B answers at 0x38.
+I2CScan
+
+# 4. Enable the AHT2x driver by index if the main page stays empty after 0x38 is
+#    found (another driver may claim the address first).
+I2CDriver43 1
+
+# 5. MQTT broker on the laptop and the node topic. TelePeriod 10 is the fallback
+#    cadence; TelePeriod cannot be set below 10 s.
+#    SetOption2 0 keeps the reserved "Global" object out of SENSOR messages.
+#    With SetOption2 1 Tasmota adds its cached temperature, humidity and
+#    pressure to every SENSOR message for up to five minutes, so a stale
+#    reading could look current to the gateway. 0 is the default.
+Backlog MqttHost <LAPTOP_IP>; MqttPort 1883; Topic lab_node1; TelePeriod 10; SetOption2 0
+
+# 6. 5 s publish loop: a bare TelePeriod forces a STATE and SENSOR publish, so the
+#    rule re-arms its own timer every 5 s.
+Rule1 ON System#Boot DO RuleTimer1 5 ENDON ON Rules#Timer=1 DO Backlog TelePeriod; RuleTimer1 5 ENDON
+
+# 7. Enable rule 1. Disable with Rule1 0.
+Rule1 1

@@ -1,0 +1,70 @@
+diff --git a/tasmota/tasmota_xsns_sensor/xsns_63_aht1x.ino b/tasmota/tasmota_xsns_sensor/xsns_63_aht1x.ino
+index 77b430f..e838e0e 100644
+--- a/tasmota/tasmota_xsns_sensor/xsns_63_aht1x.ino
++++ b/tasmota/tasmota_xsns_sensor/xsns_63_aht1x.ino
+@@ -63,6 +63,11 @@
+ #define AHT1X_RST_DELAY      10
+ #define AHT1X_MEAS_DELAY     80 // over 75ms in datasheet
+ 
++// Firealarm patch: a valid sample is published only while it is younger than
++// this many seconds (about two to three 11 s polling periods), so a failing
++// sensor stops sending its last reading as if it were current.
++#define AHT1X_FRESH_WINDOW   30
++
+ #ifdef USE_AHT3x
+   #define AHTX_CMD     0xBE // Cmd for AHT3x
+   const char ahtTypes[] PROGMEM = "AHT3X|AHT3X";
+@@ -89,6 +94,7 @@ struct {
+ struct {
+   float   humidity = NAN;
+   float   temperature = NAN;
++  uint32_t valid_ms = 0;  // Firealarm patch: millis() of the last valid sample
+   uint8_t address;     // bus address
+   char    types[6];   // Sensor type name and address -
+ } aht1x_sensors[AHT1X_MAX_SENSORS];
+@@ -107,6 +113,9 @@ bool AHT1XRead(uint8_t aht1x_idx) {
+   uint8_t data[6];
+   TwoWire &wire = I2cGetWire();
+   wire.requestFrom(aht1x_sensors[aht1x_idx].address, (uint8_t) 6);
++  // Firealarm patch: a short read leaves part of data[] unwritten, so count it as failed.
++  if (wire.available() < 6)
++    return false;
+ 
+   for(uint8_t i = 0; wire.available() > 0; i++) {
+      data[i] = wire.read();
+@@ -114,10 +123,16 @@ bool AHT1XRead(uint8_t aht1x_idx) {
+   if (data[0] & 0x80)
+     return false; //device is busy
+ 
+-  aht1x_sensors[aht1x_idx].humidity    = (((data[1] << 12)| (data[2] << 4) | data[3] >> 4) * AHT_HUMIDITY_CONST / KILOBYTE_CONST);
+-  aht1x_sensors[aht1x_idx].temperature = ((AHT_TEMPERATURE_CONST * (((data[3] & 0x0F) << 16) | (data[4] << 8) | data[5]) / KILOBYTE_CONST) - AHT_TEMPERATURE_OFFSET);
++  float   humidity    = (((data[1] << 12)| (data[2] << 4) | data[3] >> 4) * AHT_HUMIDITY_CONST / KILOBYTE_CONST);
++  float   temperature = ((AHT_TEMPERATURE_CONST * (((data[3] & 0x0F) << 16) | (data[4] << 8) | data[5]) / KILOBYTE_CONST) - AHT_TEMPERATURE_OFFSET);
+ 
+-  return (!isnan(aht1x_sensors[aht1x_idx].temperature) && !isnan(aht1x_sensors[aht1x_idx].humidity) && (aht1x_sensors[aht1x_idx].humidity != 0));
++  // Firealarm patch: an implausible frame is a failed sample, and it must not
++  // replace the last good values under their older fresh stamp.
++  if (isnan(temperature) || isnan(humidity) || (humidity == 0)) { return false; }
++  aht1x_sensors[aht1x_idx].humidity    = humidity;
++  aht1x_sensors[aht1x_idx].temperature = temperature;
++  aht1x_sensors[aht1x_idx].valid_ms = millis();
++  return true;
+ }
+ 
+ /********************************************************************************************/
+@@ -185,6 +200,15 @@ void AHT1XDetect(void) {
+ 
+ void AHT1XShow(bool json) {
+   for (uint32_t i = 0; i < aht1x.count; i++) {
++    // Firealarm patch: a NAN temperature means no fresh sample. Once the last
++    // sample is stale its values are dropped, so a millis() wrap cannot revive it.
++    if (isnan(aht1x_sensors[i].temperature)) { continue; }
++    if ((millis() - aht1x_sensors[i].valid_ms) >= AHT1X_FRESH_WINDOW * 1000) {
++      aht1x_sensors[i].valid_ms = 0;
++      aht1x_sensors[i].temperature = NAN;
++      aht1x_sensors[i].humidity = NAN;
++      continue;
++    }
+     float tem = ConvertTemp(aht1x_sensors[i].temperature);
+     float hum = ConvertHumidity(aht1x_sensors[i].humidity);
+     char types[11]; // AHT1X-0x38
