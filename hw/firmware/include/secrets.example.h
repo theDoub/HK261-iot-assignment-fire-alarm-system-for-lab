@@ -15,3 +15,7 @@
 
 // MQTT broker port.
 #define MQTT_PORT 1883
+
+// Node 2's broker login. An empty username selects anonymous MQTT.
+#define MQTT_USERNAME "node2"
+#define MQTT_PASSWORD "YourNode2MqttPassword"
