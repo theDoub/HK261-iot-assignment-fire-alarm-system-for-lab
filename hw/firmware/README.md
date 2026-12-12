@@ -54,13 +54,16 @@ the "TO VERIFY" lines and the wiring order live in [`../hardware_docs/`](../hard
 ## Setup
 
 1. `cp include/secrets.example.h include/secrets.h`, then set `WIFI_SSID`, `WIFI_PASSWORD`,
-   `MQTT_HOST_DEFAULT` and `MQTT_PORT`. `secrets.h` is gitignored; the build stops with an `#error`
-   when it is missing. The broker host is only the first-boot default: it is read from NVS afterwards
-   and can be changed from the page.
+   `MQTT_HOST_DEFAULT`, `MQTT_PORT`, `MQTT_USERNAME` (`node2`) and `MQTT_PASSWORD` (the matching
+   broker password). Create that login using [`gateway/mosquitto.conf`](../../gateway/mosquitto.conf)
+   and flash the board before switching the broker to authenticated mode. The gitignored `secrets.h`
+   and both MQTT credential settings are required at build time. An empty username connects
+   anonymously, which this broker rejects. The broker host is only the first-boot default: it is
+   read from NVS afterwards and can be changed from the page.
 2. Adjust `include/config.h` for the hardware: pins, `NUM_LEDS`, `BUZZER_ACTIVE_HIGH`,
    `LOCAL_SMOKE_THRESHOLD_MV`, `LED_BRIGHTNESS`. TCP connect and socket timeouts and the MQTT buffer
    size are there too.
-3. Only a Wi-Fi SSID or password change needs a reflash. A new broker host does not.
+3. Changing the Wi-Fi or MQTT credentials needs a reflash. A new broker host does not.
 
 ## Commands
 
@@ -216,19 +219,24 @@ arrives.
 ## Test recipes
 
 Replace `localhost` with the broker host and set `BOARD_IP` to the address the board prints at boot.
-`smoke` needs a real reading to exercise the fallback, so those tests need the sensor or a bench
-substitute — the firmware never fakes one.
+Run the MQTT recipes against a test broker with a disposable `gateway` login and set
+`GATEWAY_MQTT_PASSWORD` locally. `-P` passes it in process arguments; use a private Mosquitto
+client config instead for a real password. `smoke` needs a real reading to exercise the fallback, so
+those tests need the sensor or a bench substitute — the firmware never fakes one.
 
 Subscribe to everything the node says:
 
 ```sh
-mosquitto_sub -h localhost -t 'lab/node2/#' -v
+mosquitto_sub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t 'lab/node2/#' -v
 ```
 
 Heartbeat simulator (5 s, the real gateway cadence):
 
 ```sh
-while true; do mosquitto_pub -h localhost -t lab/gateway/heartbeat -m 1; sleep 5; done
+while true; do
+  mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/gateway/heartbeat -m 1
+  sleep 5
+done
 ```
 
 Set the board address once (the one the boot log prints), so no recipe below needs editing:
@@ -254,10 +262,10 @@ curl -s -X POST -H 'Content-Type: application/json' -d '{"mqttHost":""}' "http:/
 Commands (non-retained, so no `-r`):
 
 ```sh
-mosquitto_pub -h localhost -t lab/actuator/cmd -q 1 -m '{"id":1,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true}}'
-mosquitto_pub -h localhost -t lab/actuator/cmd -q 1 -m '{"id":2,"method":"setBuzzer","params":false}'
-mosquitto_pub -h localhost -t lab/actuator/cmd -q 1 -m '[]'
-mosquitto_pub -h localhost -t lab/actuator/cmd -q 1 -m '{"id":3,"method":"explode","params":{}}'
+mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":1,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true}}'
+mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":2,"method":"setBuzzer","params":false}'
+mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '[]'
+mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":3,"method":"explode","params":{}}'
 ```
 
 Expected: acks `{"id":1,"success":true,...}`, `{"id":2,"success":true,...}` (with the mute latched),
@@ -300,6 +308,13 @@ Fallback tests:
 6. To force an alarm without smoke: `setAlarm` with both flags true, then the page's Mute Buzzer.
    Nothing restores the cloud outputs after a board reset except the gateway replay.
 
+If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
+
+| State | Meaning |
+|---|---|
+| `4` | Bad username or password; check the flashed `node2` credentials against the broker login. |
+| `5` | Not authorized to connect; check that the username is not empty and the broker accepts the `node2` login. |
+
 ## Security notes
 
 - The HTTP API has **no authentication**. Anyone on the hotspot can mute, run the self-test, read the
@@ -308,8 +323,8 @@ Fallback tests:
 - The `Content-Type: application/json` guard on every POST blocks drive-by form posts from a page a
   hotspot user opens; it is not a substitute for authentication. The page renders every value with
   `textContent`, so a hostile broker or sensor value cannot inject markup.
-- The MQTT broker in the labs is anonymous: any client that can reach it can command this node or
-  forge heartbeats. It is never exposed beyond the hotspot.
+- The MQTT broker requires a login and only the `gateway` user can publish actuator commands and
+  heartbeats. The listener is not encrypted; keep it on the isolated hotspot.
 
 ## Known limits
 

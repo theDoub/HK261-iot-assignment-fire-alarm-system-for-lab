@@ -31,6 +31,7 @@ Thumbs.db
 
 # Local Wi-Fi and broker credentials, never committed (repo is public)
 **/secrets.h
+gateway/mosquitto.passwd
 
 # Tasmota config backups carry the Wi-Fi password
 *.dmp
