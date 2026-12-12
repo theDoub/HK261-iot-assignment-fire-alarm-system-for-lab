@@ -3,20 +3,21 @@
 from __future__ import annotations
 
 import logging
-import signal
-import sys
 import threading
 import time
-from typing import Any
+from dataclasses import dataclass
+from typing import Any, Callable
+from uuid import uuid4
 
 import uvicorn
+from dotenv import load_dotenv
 
 from api import create_app
 from config import GatewayConfig
 from coreiot_client import CoreIotGatewayClient
 from local_client import LocalMqttClient
-from parsers import Node2Ack, Node2State
-from state import GatewayState, PendingRpc
+from parsers import Node2Ack, Node2State, build_actuator_command
+from state import GatewayState
 
 logging.basicConfig(
     level=logging.INFO,
@@ -25,127 +26,174 @@ logging.basicConfig(
 logger = logging.getLogger("gateway.main")
 
 
+@dataclass(frozen=True)
+class PendingCommand:
+    deadline: float
+    sent: bool
+    rpc_id: Any
+
+
 class GatewayService:
-    """Coordinates Local MQTT, CoreIOT Gateway MQTT, heartbeat, and fault loops."""
+    """Coordinates MQTT, alarm commands, and periodic telemetry and health checks."""
 
-    def __init__(self, config: GatewayConfig) -> None:
+    def __init__(self, config: GatewayConfig, clock: Callable[[], float] = time.monotonic) -> None:
         self.config = config
-        self.state = GatewayState(temp_fault_timeout_sec=config.temp_fault_timeout_sec)
+        self.state = GatewayState(config, clock)
+        self._clock = clock
+        # Serialize command sends, ACKs and state observations across both MQTT loops and HTTP.
+        self._lock = threading.Lock()
+        self._pending: dict[str, PendingCommand] = {}
         self._stop_event = threading.Event()
-
-        self.coreiot = CoreIotGatewayClient(
-            config=config,
-            state=self.state,
-            on_rpc_request=self._handle_coreiot_rpc,
-        )
+        self._bg_thread = threading.Thread(target=self._background_loop, daemon=True)
+        now = clock()
+        self._next_heartbeat = now
+        self._next_telemetry = now + config.telemetry_interval_sec
+        self._next_reconcile = now + config.reconcile_interval_sec
+        self.coreiot = CoreIotGatewayClient(config, self.state, self._handle_coreiot_rpc, self._publish_health)
         self.local = LocalMqttClient(
             config=config,
             state=self.state,
-            on_sensor_telemetry=self._handle_sensor_telemetry,
             on_actuator_state=self._handle_actuator_state,
             on_node1_status=self._handle_node1_status,
             on_node2_status=self._handle_node2_status,
             on_rpc_ack=self._handle_rpc_ack,
         )
-        self._bg_thread = threading.Thread(target=self._background_loop, daemon=True)
 
-    def _handle_sensor_telemetry(self, values: dict[str, float]) -> None:
-        self.coreiot.publish_telemetry(self.config.sensor_device_name, values)
-        self.coreiot.publish_attributes(
-            self.config.sensor_device_name,
-            {"tempSensorFault": False},
-        )
+    def _handle_actuator_state(self, state: Node2State) -> None:
+        with self._lock:
+            self.state.update_node2_state(state)
+            self.coreiot.publish_telemetry(
+                self.config.actuator_device_name,
+                {"buzzerStatus": state.buzzer_status, "ledStatus": state.led_status},
+            )
+            self.coreiot.publish_attributes(
+                self.config.actuator_device_name,
+                {"fireStatus": state.fire_status, "muted": state.muted, "gatewayOnline": state.gateway_online},
+            )
 
-    def _handle_actuator_state(self, n2_state: Node2State) -> None:
-        self.coreiot.publish_telemetry(
-            self.config.actuator_device_name,
-            {
-                "buzzerStatus": n2_state.buzzer_status,
-                "ledStatus": n2_state.led_status,
-            },
-        )
-        self.coreiot.publish_attributes(
-            self.config.actuator_device_name,
-            {
-                "fireStatus": n2_state.fire_status,
-                "muted": n2_state.muted,
-                "gatewayOnline": n2_state.gateway_online,
-            },
-        )
+    def _publish_health(self) -> None:
+        with self._lock:
+            sensor, actuator = self.state.health_attributes()
+            self.coreiot.publish_attributes(self.config.sensor_device_name, sensor)
+            self.coreiot.publish_attributes(self.config.actuator_device_name, actuator)
 
     def _handle_node1_status(self, online: bool) -> None:
-        self.coreiot.publish_attributes(
-            self.config.sensor_device_name,
-            {"node1Online": online},
-        )
+        with self._lock:
+            self.state.set_node1_online(online)
+            self.coreiot.publish_attributes(self.config.sensor_device_name, {"node1Online": online})
 
     def _handle_node2_status(self, online: bool) -> None:
-        self.coreiot.publish_attributes(
-            self.config.actuator_device_name,
-            {"node2Online": online},
-        )
+        with self._lock:
+            just_online = self.state.update_node2_status(online)
+            self.coreiot.publish_attributes(self.config.actuator_device_name, {"node2Online": online})
+            if just_online:
+                now = self._clock()
+                self._expire_pending(now)
+                self._reconcile(now)
 
     def _handle_coreiot_rpc(self, device: str, rpc_id: Any, method: str, params: Any) -> None:
-        cmd_id = self.state.next_cmd_id()
         try:
-            self.local.send_command(
-                cmd_id=cmd_id,
-                method=method,
-                params=params,
-                coreiot_rpc_id=rpc_id,
-                device_name=device,
-            )
+            self._request_command(method, params, rpc_id)
         except ValueError as exc:
             self.coreiot.publish_rpc_response(device, rpc_id, {"success": False, "error": str(exc)})
 
-    def _handle_rpc_ack(self, pending: PendingRpc, ack: Node2Ack) -> None:
-        if pending.coreiot_rpc_id is None:
+    def mute(self) -> dict[str, object]:
+        cmd_id, sent = self._request_command("setBuzzer", False)
+        return {"queued": sent, "cmdId": cmd_id, "method": "setBuzzer", "params": False}
+
+    def _request_command(self, method: str, params: Any, rpc_id: Any = None) -> tuple[str, bool]:
+        cmd_id = uuid4().hex
+        payload = build_actuator_command(cmd_id, method, params)
+        with self._lock:
+            self.state.update_desired(method, params)
+            sent = self._send_command(cmd_id, payload, rpc_id=rpc_id, supersede=True)
+            return cmd_id, sent
+
+    def _send_command(self, cmd_id: str, payload: str, rpc_id: Any = None, *, supersede: bool) -> bool:
+        now = self._clock()
+        self._expire_pending(now)
+        sent = self.local.publish_command(payload)
+        if sent and supersede:
+            for pending in self._pending.values():
+                self._rpc_error(pending, "Superseded by a newer command")
+            self._pending.clear()
+        if sent or rpc_id is not None:
+            self._pending[cmd_id] = PendingCommand(now + self.config.rpc_reply_timeout_sec, sent, rpc_id)
+        return sent
+
+    def _handle_rpc_ack(self, ack: Node2Ack) -> None:
+        with self._lock:
+            if not isinstance(ack.cmd_id, str):
+                return
+            self._expire_pending(self._clock())
+            pending = self._pending.get(ack.cmd_id)
+            if pending is None or not pending.sent:
+                return
+            del self._pending[ack.cmd_id]
+            if pending.rpc_id is None:
+                return
+            response: dict[str, Any] = {"success": ack.success}
+            if ack.buzzer_status is not None:
+                response["buzzerStatus"] = ack.buzzer_status
+            if ack.led_status is not None:
+                response["ledStatus"] = ack.led_status
+            if ack.error:
+                response["error"] = ack.error
+            self.coreiot.publish_rpc_response(self.config.actuator_device_name, pending.rpc_id, response)
+
+    def _rpc_error(self, pending: PendingCommand, error: str) -> None:
+        if pending.rpc_id is not None:
+            self.coreiot.publish_rpc_response(
+                self.config.actuator_device_name, pending.rpc_id, {"success": False, "error": error},
+            )
+
+    def _expire_pending(self, now: float) -> None:
+        expired = [cmd_id for cmd_id, pending in self._pending.items() if now >= pending.deadline]
+        for cmd_id in expired:
+            self._rpc_error(self._pending.pop(cmd_id), "Actuator ACK timeout")
+
+    def _reconcile(self, now: float) -> None:
+        if any(pending.sent for pending in self._pending.values()):
             return
-        response: dict[str, Any] = {"success": ack.success}
-        if ack.buzzer_status is not None:
-            response["buzzerStatus"] = ack.buzzer_status
-        if ack.led_status is not None:
-            response["ledStatus"] = ack.led_status
-        if ack.error:
-            response["error"] = ack.error
-        self.coreiot.publish_rpc_response(pending.device_name, pending.coreiot_rpc_id, response)
+        desired = self.state.desired_mismatch(now)
+        if desired is None or desired.alarm is None:
+            return
+        buzzer, led = desired.alarm
+        cmd_id = uuid4().hex
+        payload = build_actuator_command(cmd_id, "setAlarm", {"buzzerStatus": buzzer, "ledStatus": led})
+        if self._send_command(cmd_id, payload, supersede=True) and desired.muted:
+            cmd_id = uuid4().hex
+            self._send_command(cmd_id, build_actuator_command(cmd_id, "setBuzzer", False), supersede=False)
+
+    def _tick(self) -> None:
+        with self._lock:
+            now = self._clock()
+            if now >= self._next_heartbeat:
+                self._next_heartbeat = now + self.config.heartbeat_interval_sec
+                if self.state.cloud_is_alive(now):
+                    self.local.publish_heartbeat()
+
+            if now >= self._next_telemetry:
+                self._next_telemetry = now + self.config.telemetry_interval_sec
+                if self.state.is_coreiot_connected():
+                    values = self.state.take_sensor_telemetry(now)
+                    if values:
+                        self.coreiot.publish_telemetry(self.config.sensor_device_name, values)
+
+            fault, changed = self.state.evaluate_temp_fault(now)
+            if changed:
+                logger.info("Node 1 temperature sensor fault: %s", fault)
+                self.coreiot.publish_attributes(self.config.sensor_device_name, {"tempSensorFault": fault})
+
+            self._expire_pending(now)
+            if now >= self._next_reconcile:
+                self._next_reconcile = now + self.config.reconcile_interval_sec
+                self._reconcile(now)
 
     def _background_loop(self) -> None:
-        next_heartbeat = 0.0
         while not self._stop_event.is_set():
-            now = time.monotonic()
-
-            # 1. Publish heartbeat every 5s ONLY while CoreIOT Cloud session is active
-            if now >= next_heartbeat:
-                if self.state.is_coreiot_connected():
-                    self.local.publish_heartbeat()
-                next_heartbeat = now + self.config.heartbeat_interval_sec
-
-            # 2. Check Node 1 30s temperature freshness timeout
-            is_fault, changed = self.state.evaluate_temp_fault(now)
-            if changed:
-                logger.warning("Node 1 temperature sensor fault state changed -> %s", is_fault)
-                self.coreiot.publish_attributes(
-                    self.config.sensor_device_name,
-                    {"tempSensorFault": is_fault},
-                )
-
-            # 3. Check pending RPC ACK timeouts & retry up to rpc_max_retries
-            timed_out = self.state.get_timed_out_rpcs(self.config.rpc_ack_timeout_sec, now)
-            for rpc in timed_out:
-                if rpc.retries < self.config.rpc_max_retries:
-                    self.local.retry_command(rpc)
-                else:
-                    self.state.pop_pending_rpc(rpc.cmd_id)
-                    logger.error("Command cmd_id=%s timed out after %d retries", rpc.cmd_id, rpc.retries)
-                    if rpc.coreiot_rpc_id is not None:
-                        self.coreiot.publish_rpc_response(
-                            rpc.device_name,
-                            rpc.coreiot_rpc_id,
-                            {"success": False, "error": "Actuator ACK timeout"},
-                        )
-
-            self._stop_event.wait(0.5)
+            self._tick()
+            self._stop_event.wait(0.25)
 
     def start(self) -> None:
         self.coreiot.start()
@@ -154,25 +202,21 @@ class GatewayService:
 
     def stop(self) -> None:
         self._stop_event.set()
+        self._bg_thread.join()
         self.local.stop()
         self.coreiot.stop()
 
 
 def main() -> None:
+    load_dotenv()
     config = GatewayConfig.from_env()
     service = GatewayService(config)
+    app = create_app(service.state, config, service.mute)
     service.start()
-
-    def _shutdown(signum: int, frame: Any) -> None:
-        logger.info("Shutting down Local IoT Gateway...")
+    try:
+        uvicorn.run(app, host=config.api_host, port=config.api_port, log_level="info")
+    finally:
         service.stop()
-        sys.exit(0)
-
-    signal.signal(signal.SIGINT, _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
-
-    app = create_app(service.state, service.local)
-    uvicorn.run(app, host=config.api_host, port=config.api_port, log_level="info")
 
 
 if __name__ == "__main__":

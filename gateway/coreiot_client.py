@@ -30,11 +30,13 @@ class CoreIotGatewayClient:
         self,
         config: GatewayConfig,
         state: GatewayState,
-        on_rpc_request: Callable[[str, Any, str, Any], None] | None = None,
+        on_rpc_request: Callable[[str, Any, str, Any], None],
+        on_ready: Callable[[], None],
     ) -> None:
         self._config = config
         self._state = state
         self._on_rpc_request = on_rpc_request
+        self._on_ready = on_ready
 
         self._client = mqtt.Client(
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
@@ -47,6 +49,7 @@ class CoreIotGatewayClient:
         self._client.on_connect = self._on_connect
         self._client.on_disconnect = self._on_disconnect
         self._client.on_message = self._on_message
+        self._client.on_publish = self._on_publish
 
     def start(self) -> None:
         if not self._config.coreiot_gateway_token:
@@ -55,18 +58,31 @@ class CoreIotGatewayClient:
         self._client.connect_async(
             self._config.coreiot_host,
             self._config.coreiot_port,
-            keepalive=30,
+            keepalive=self._config.coreiot_keepalive_sec,
         )
         self._client.loop_start()
 
     def stop(self) -> None:
         if not self._config.coreiot_gateway_token:
             return
-        if self._state.is_coreiot_connected():
-            for device in (self._config.sensor_device_name, self._config.actuator_device_name):
-                self._client.publish(TOPIC_COREIOT_DISCONNECT, json.dumps({"device": device}), qos=1)
-        self._client.loop_stop()
-        self._client.disconnect()
+        try:
+            if self._state.is_coreiot_connected():
+                publications = [
+                    self._client.publish(TOPIC_COREIOT_DISCONNECT, json.dumps({"device": device}), qos=1)
+                    for device in (self._config.sensor_device_name, self._config.actuator_device_name)
+                ]
+                for publication in publications:
+                    if publication.rc == mqtt.MQTT_ERR_SUCCESS:
+                        try:
+                            publication.wait_for_publish(timeout=0.5)
+                            if publication.is_published():
+                                continue
+                        except RuntimeError:
+                            pass
+                    logger.warning("CoreIOT child disconnect was not acknowledged")
+        finally:
+            self._client.disconnect()
+            self._client.loop_stop()
 
     def _on_connect(
         self,
@@ -81,7 +97,6 @@ class CoreIotGatewayClient:
             logger.error("CoreIOT Gateway connection rejected: %s", reason_code)
             return
 
-        self._state.set_coreiot_connected(True)
         logger.info(
             "Connected to CoreIOT Gateway at %s:%s",
             self._config.coreiot_host,
@@ -94,6 +109,9 @@ class CoreIotGatewayClient:
             client.publish(TOPIC_COREIOT_CONNECT, json.dumps({"device": device}), qos=1)
             logger.info("Registered child device on CoreIOT: %s", device)
 
+        self._state.set_coreiot_connected(True)
+        self._on_ready()
+
     def _on_disconnect(
         self,
         client: mqtt.Client,
@@ -105,20 +123,30 @@ class CoreIotGatewayClient:
         self._state.set_coreiot_connected(False)
         logger.warning("Disconnected from CoreIOT: %s (heartbeat will pause)", reason_code)
 
-    def _on_message(self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage) -> None:
-        if message.topic != TOPIC_COREIOT_RPC:
-            return
+    def _on_publish(
+        self, client: mqtt.Client, userdata: Any, mid: int, reason_code: mqtt.ReasonCode, properties: Any,
+    ) -> None:
+        self._state.mark_cloud_activity()
 
+    def _on_message(self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage) -> None:
         try:
-            payload = json.loads(message.payload.decode("utf-8"))
+            self._state.mark_cloud_activity()
+            if message.topic == TOPIC_COREIOT_RPC:
+                self._handle_rpc_payload(message.payload)
         except (UnicodeDecodeError, json.JSONDecodeError):
             logger.warning("Malformed JSON on %s", TOPIC_COREIOT_RPC)
-            return
+        except Exception:
+            logger.exception("Error handling CoreIOT MQTT message")
 
+    def _handle_rpc_payload(self, raw_payload: bytes) -> None:
+        payload = json.loads(raw_payload.decode("utf-8"))
+        if not isinstance(payload, dict):
+            logger.warning("Invalid gateway RPC envelope: expected an object")
+            return
         device = payload.get("device")
         data = payload.get("data")
         if not isinstance(device, str) or not isinstance(data, dict):
-            logger.warning("Invalid gateway RPC envelope: %s", payload)
+            logger.warning("Invalid gateway RPC envelope")
             return
 
         rpc_id = data.get("id")
@@ -138,9 +166,8 @@ class CoreIotGatewayClient:
             self.publish_rpc_response(device, rpc_id, {"success": False, "error": err})
             return
 
-        logger.info("Received CoreIOT RPC for %s (id=%s): %s %s", device, rpc_id, method, params)
-        if self._on_rpc_request:
-            self._on_rpc_request(device, rpc_id, method, params)
+        logger.info("Received CoreIOT RPC for %s (id=%s): %s", device, rpc_id, method)
+        self._on_rpc_request(device, rpc_id, method, params)
 
     def publish_telemetry(self, device_name: str, values: dict[str, Any]) -> None:
         if not self._state.is_coreiot_connected():

@@ -36,6 +36,8 @@ Thumbs.db
 *.dmp
 
 # Python / Local Gateway
+/gateway/.gateway_state.json
+/gateway/.gateway_state.json.*.tmp
 __pycache__/
 *.py[cod]
 *$py.class

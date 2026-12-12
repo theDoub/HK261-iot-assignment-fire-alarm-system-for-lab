@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import os
 import time
+from typing import Any
 
 import paho.mqtt.client as mqtt
 
@@ -17,12 +20,44 @@ from config import (
     TOPIC_NODE2_STATE,
     TOPIC_NODE2_STATUS,
 )
+from parsers import is_valid_cmd_id, validate_rpc_command
+
+logger = logging.getLogger("gateway.simulator")
+
+
+def apply_command(state: dict[str, Any], payload: bytes) -> dict[str, Any]:
+    try:
+        request = json.loads(payload.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        request = None
+    if not isinstance(request, dict):
+        return {"id": None, "success": False, "error": "Invalid JSON request"}
+
+    cmd_id = request.get("id")
+    id_ok = "id" not in request or is_valid_cmd_id(cmd_id)
+    method, params = request.get("method"), request.get("params")
+    valid, _ = validate_rpc_command(method, params)
+    if not id_ok or not valid:
+        return {"id": cmd_id if id_ok else None, "success": False, "error": "Invalid RPC command"}
+
+    if method == "setAlarm":
+        state["buzzerStatus"] = params["buzzerStatus"]
+        state["ledStatus"] = params["ledStatus"]
+        state["muted"] = False
+    else:
+        state["muted"] = not params and state["fireStatus"] == "FIRE_ALARM"
+        state["buzzerStatus"] = params
+    buzzer, led = state["buzzerStatus"], state["ledStatus"]
+    state["fireStatus"] = "FIRE_ALARM" if buzzer or led else "NORMAL"
+    return {"id": cmd_id, "success": True, "buzzerStatus": buzzer, "ledStatus": led}
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=1883)
+    parser.add_argument("--username", default=os.getenv("LOCAL_MQTT_USERNAME", ""))
+    parser.add_argument("--password", default=os.getenv("LOCAL_MQTT_PASSWORD", ""))
     parser.add_argument("--temp", type=float, default=28.0)
     parser.add_argument("--smoke", type=float, default=120.0)
     args = parser.parse_args()
@@ -38,6 +73,8 @@ def main() -> None:
     last_heartbeat = time.monotonic()
 
     client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id="sim-lab-nodes")
+    if args.username:
+        client.username_pw_set(args.username, args.password or None)
     client.will_set(TOPIC_NODE2_STATUS, "offline", qos=0, retain=True)
 
     def publish_node2_state() -> None:
@@ -54,38 +91,17 @@ def main() -> None:
 
     def on_message(c, userdata, msg) -> None:
         nonlocal last_heartbeat
-        if msg.topic == TOPIC_GATEWAY_HEARTBEAT:
-            last_heartbeat = time.monotonic()
-            return
-        if msg.topic != TOPIC_ACTUATOR_CMD:
-            return
-
-        req = json.loads(msg.payload.decode("utf-8"))
-        cmd_id = req.get("id")
-        method = req.get("method")
-        params = req.get("params")
-        if method == "setAlarm" and isinstance(params, dict):
-            state["buzzerStatus"] = bool(params["buzzerStatus"])
-            state["ledStatus"] = bool(params["ledStatus"])
-            state["muted"] = False
-            state["fireStatus"] = "FIRE_ALARM" if (state["buzzerStatus"] or state["ledStatus"]) else "NORMAL"
-        elif method == "setBuzzer" and isinstance(params, bool):
-            state["buzzerStatus"] = params
-            if not params and state["fireStatus"] == "FIRE_ALARM":
-                state["muted"] = True
-        else:
-            c.publish(TOPIC_NODE2_ACK, json.dumps({"id": cmd_id, "success": False, "error": "Invalid RPC command"}))
-            return
-
-        publish_node2_state()
-        ack = {
-            "id": cmd_id,
-            "success": True,
-            "buzzerStatus": state["buzzerStatus"],
-            "ledStatus": state["ledStatus"],
-        }
-        c.publish(TOPIC_NODE2_ACK, json.dumps(ack), qos=0, retain=False)
-        print(f"[SIM] Applied {method} -> {ack}")
+        try:
+            if msg.topic == TOPIC_GATEWAY_HEARTBEAT:
+                last_heartbeat = time.monotonic()
+            elif msg.topic == TOPIC_ACTUATOR_CMD:
+                ack = apply_command(state, msg.payload)
+                if ack["success"]:
+                    publish_node2_state()
+                c.publish(TOPIC_NODE2_ACK, json.dumps(ack), qos=0, retain=False)
+                print(f"[SIM] Actuator ACK: {ack}")
+        except Exception:
+            logger.exception("Error handling simulator MQTT message")
 
     client.on_connect = on_connect
     client.on_message = on_message
@@ -108,8 +124,8 @@ def main() -> None:
     finally:
         client.publish(TOPIC_NODE1_LWT, "Offline", qos=0, retain=True)
         client.publish(TOPIC_NODE2_STATUS, "offline", qos=0, retain=True)
-        client.loop_stop()
         client.disconnect()
+        client.loop_stop()
 
 
 if __name__ == "__main__":
