@@ -1,26 +1,77 @@
 # 🔥 Smart Fire Alarm System — Quick Start Guide
 
-This guide provides absolute, step-by-step instructions to boot up and run both the Spring Boot Backend API and the React Native/Expo Mobile Application.
+HK261 IoT course project: two YoloUNO (ESP32-S3) boards report room temperature and smoke to a laptop Mosquitto broker, a local Python gateway forwards them to CoreIOT, and a CoreIOT dashboard raises the alarm and can mute the buzzer remotely. The Spring Boot backend and the Expo mobile app are the optional N05 bonus path.
 
----
+Nothing in this guide is evidence that the hardware path works: the boards, broker, cloud tenant and thresholds still need the acceptance checks listed at the end, on the real hardware.
 
-## 🛠️ Prerequisites
+```
+YoloUNO #1 (Tasmota + AM2301B) ─┐
+                                ├─ Mosquitto (laptop, authenticated) ─ Python gateway ─ CoreIOT (dashboard, rule chain)
+YoloUNO #2 (buzzer + LED ring) ─┘                                                         │
+                                                                       optional: be/ Spring Boot + fe/ Expo app
+```
 
-Ensure you have the following installed on your machine:
+## 🧭 Repository map
 
-| System | Tool | Required Version | Link |
-| :--- | :--- | :--- | :--- |
-| **Backend** | Docker Desktop | Latest | [Docker](https://www.docker.com/) |
-| | Eclipse Temurin JDK | Version 17 | [Adoptium](https://adoptium.net/) |
-| | Maven | ≥ 3.8.0 | [Maven](https://maven.apache.org/) |
-| **Frontend** | Node.js | ≥ 16.0.0 | [NodeJS](https://nodejs.org) |
-| | Expo Go App | SDK 54 compatible | [Google Play](https://play.google.com/store/apps/details?id=host.exp.exponent) / [iOS App Store](https://apps.apple.com/app/expo-go/id984029728) |
+| Path | What it is |
+|---|---|
+| [`gateway/`](gateway/README.md) | Mosquitto config, ACL and password setup; the Python gateway (`main.py`, T08/T15) and its local HTTP API for T10; optional N05 bridge to `be/` |
+| [`docs/t01-tasmota-sensor-node.md`](docs/t01-tasmota-sensor-node.md) | Node 1: custom Tasmota build, flash, provisioning, MQTT contract |
+| `hw/firmware/` | Node 2 firmware and its MQTT contract |
+| `hw/tasmota/` | Node 1 build script, override and provisioning commands |
+| `CoreIOT/` | Dashboard and rule-chain exports, simulator assets |
+| `fe/fire-smoke-figma/` | Local LAN UI for T10 |
+| `be/`, `fe/` | Spring Boot backend and Expo mobile app (N05) |
+| [`firealarm-docs/`](firealarm-docs/HK261_IoT_System_Design_and_Plan.md) | System design and plan |
+| `docs/02-system-analysis.md` | System analysis |
 
----
+## 🔗 Shared wire contract
 
-## 🚀 Step 1 — Booting the Spring Boot Backend
+Keep these names fixed; every component depends on them.
 
-The backend utilizes PostgreSQL and a Spring Boot API server packaged via Docker.
+| Link | Topic / endpoint | Content |
+|---|---|---|
+| Node 1 → broker | `tele/lab_node1/SENSOR`, `tele/lab_node1/LWT` | Tasmota sensor JSON on the 5 s rule cadence; retained LWT `Online`/`Offline` |
+| Node 2 → broker | `lab/node2/state` | `{sampleId, smoke, buzzerStatus, ledStatus, fireStatus, muted, gatewayOnline}`; `sampleId` is a per-boot, per-ADC-cycle string that stays constant across publishes that change only outputs |
+| Node 2 → broker | `lab/node2/ack`, `lab/node2/status` | Command ack; retained `online`/`offline` |
+| Gateway → Node 2 | `lab/actuator/cmd` | Non-retained `{"id","method","params"}`, under 512 bytes; `setAlarm` may carry an optional `muted` boolean applied together with the outputs |
+| Gateway → Node 2 | `lab/gateway/heartbeat` | Liveness; 5 s while CoreIOT is reachable |
+| Gateway ↔ CoreIOT | `v1/gateway/*` | Sensor telemetry carries `sampleTs` (epoch ms) on each nonempty 5 s record and sends only the fresh, valid channels; sensor attributes carry `smokeValid`/`tempValid`, actuator attributes carry `fireStatus` |
+| CoreIOT → gateway | RPC `setAlarm` / `setBuzzer` | After the first incident of a boot, an accepted telemetry record may also carry `{"buzzerStatus","ledStatus","revision"}`; `revision` is a positive epoch ms that changes only on enter or clear. The gateway ignores older revisions, applies an equal one (honoring `muted`) and reconciles missing delivery |
+
+## 🌐 Authenticated local network
+
+Broker access is per client login: the gateway uses `gateway`, Node 1 uses `node1`, Node 2 uses `node2`; `monitor` (read-only, node topics) and `simulator` (bench only) are optional. Create the passwords with `mosquitto_passwd` as shown at the top of [`gateway/mosquitto.conf`](gateway/mosquitto.conf); the password file is never committed.
+
+The broker's default listener is `127.0.0.1:1883`. Boards reach it only through the commented `listener 1883 <HOTSPOT_IP>` line, which you enable with the laptop's IPv4 address on an isolated demo hotspot. The `allow_anonymous false`, `password_file` and `acl_file` options are global, so both listeners require the same logins and ACL. There is no TLS.
+
+Board credentials are set once, during provisioning (Node 1 over USB serial per `docs/t01-tasmota-sensor-node.md`; Node 2 in `hw/firmware/include/secrets.h`), and nothing here changes a board's host or credentials at run time.
+
+The gateway HTTP API (polled by T10 over plain HTTP; no WebSocket) binds to `127.0.0.1:8000` and accepts POSTs only as `application/json`; when `GATEWAY_API_TOKEN` is set, they also need `X-Gateway-Token`. CORS allows only the T10 dev origins and is not authentication. To use T10 from another LAN device, set an API token and bind to the hotspot address; never expose the API beyond the hotspot.
+
+## 🚀 Step 1 — Local gateway and broker (core path)
+
+1. From this directory, create the logins and start the broker:
+   ```bash
+   mosquitto_passwd -c gateway/mosquitto.passwd gateway
+   mosquitto_passwd gateway/mosquitto.passwd node1
+   mosquitto_passwd gateway/mosquitto.passwd node2
+   mosquitto -c gateway/mosquitto.conf -v
+   ```
+2. In `gateway/`, install and configure:
+   ```bash
+   python -m pip install -r requirements.txt
+   cp .env.example .env
+   ```
+   Set `COREIOT_GATEWAY_TOKEN` from a CoreIOT device with **Is gateway** enabled, plus `LOCAL_MQTT_USERNAME=gateway` and `LOCAL_MQTT_PASSWORD`. The bridge settings (`ENABLE_BACKEND_BRIDGE`, `BACKEND_URL`, `BACKEND_EMAIL`, `BACKEND_PASSWORD`, `BACKEND_DEVICE_ID`, and the optional `BACKEND_DEVICE_LABEL`, `BACKEND_TIMEOUT_SEC`, `BACKEND_POLL_SEC`, `BACKEND_MUTE_WINDOW_SEC`) live in `.env.example`; leave the bridge disabled unless Step 2 runs.
+3. Start it: `python main.py`. Check `http://127.0.0.1:8000/api/health`.
+4. Provision Node 1 per `docs/t01-tasmota-sensor-node.md` and flash Node 2 per `hw/firmware/README.md`, pointing both at the laptop's hotspot address. Without hardware, run `python simulator.py --username simulator`.
+
+Detailed broker, ACL, contract and known-limitation notes: [`gateway/README.md`](gateway/README.md).
+
+## 🛠️ Step 2 (optional, bonus N05) — Backend API and mobile app
+
+The backend uses PostgreSQL and a Spring Boot API server packaged via Docker.
 
 ### 1. Package the Backend application
 Open a terminal in the `be/` folder and build the production-ready `.jar` archive:
@@ -40,59 +91,21 @@ docker compose up -d
 ```
 
 ### 3. Verify Backend Telemetry is Live
-Check that the containers are healthy and running:
 ```bash
 docker compose ps
-```
-Stream backend logs to monitor active traffic:
-```bash
 docker logs -f fire_alarm_api
 ```
-Verify the health check in your browser at:
-👉 **[http://localhost:8080/api/](http://localhost:8080/api/)**
+Health check: **[http://localhost:8080/api/](http://localhost:8080/api/)**.
 
----
+The mobile app is an Expo-managed TypeScript project:
 
-## 📱 Step 2 — Booting the React Native Mobile App
+1. `cd fe && npm install --legacy-peer-deps`
+2. Point `BASE_URL` in `fe/src/api/client.ts` at your PC: `http://<YOUR_PC_IP>:8080/api`. Never use `localhost` from a physical phone; an Android emulator uses `http://10.0.2.2:8080/api`.
+3. `npx expo start --clear`, then scan the QR code in Expo Go (`exp://<YOUR_PC_IP>:8081`).
 
-The frontend is an Expo-managed TypeScript mobile application.
+> 💡 **Determining Your IP Address:** run `ipconfig` in Windows PowerShell and read the IPv4 address of the active Wi-Fi adapter.
 
-### 1. Install Node Dependencies
-Open a new terminal in the `fe/` folder and install packages using legacy peer resolving:
-```bash
-cd fe
-npm install --legacy-peer-deps
-```
-
-### 2. Configure Backend Endpoint IP Address
-Open the frontend client config file at [`fe/src/api/client.ts`](file:///c:/HCMUT/HK252/Multi%20Project/fire-alarm/fe/src/api/client.ts) and modify `BASE_URL` to point to your backend API's IP address:
-```ts
-// fe/src/api/client.ts
-export const BASE_URL = 'http://<YOUR_PC_IP>:8080/api';
-```
-
-> 💡 **Determining Your IP Address:**
-> Run `ipconfig` in Windows PowerShell. Look for the **IPv4 Address** under your active Wi-Fi adapter (e.g. `192.168.1.15`).
-> * Never use `localhost` or `127.0.0.1` when testing on a physical phone.
-> * If testing on an Android Emulator, use `http://10.0.2.2:8080/api`.
-
-### 3. Start Metro Bundler
-Boot up the Expo server:
-```bash
-npx expo start --clear
-```
-
-### 4. Connect Your Device
-Ensure your phone and PC are connected to the **same Wi-Fi network**.
-1. Open the **Expo Go** application on your smartphone.
-2. **Scan the QR Code** displayed in the terminal window, OR
-3. Tap **"Enter URL manually"** inside the Expo Go app and type:
-   `exp://<YOUR_PC_IP>:8081`
-
-*If you experience local network blocking or firewall restrictions, run Expo in Tunnel mode:*
-```bash
-npx expo start --tunnel
-```
+To let the gateway feed the backend, set `ENABLE_BACKEND_BRIDGE=true` with `BACKEND_URL`, `BACKEND_EMAIL`, `BACKEND_PASSWORD` and `BACKEND_DEVICE_ID` in `gateway/.env`. `gateway/backend_bridge.py` exports `BackendBridge.from_env(state.snapshot, mute)`, which returns `None` when the bridge is disabled and otherwise an instance with `start()`/`stop()`; the constructor takes the snapshot callable and the mute callable.
 
 ---
 
@@ -105,6 +118,19 @@ Use the following pre-registered credentials on the login screen to sync immedia
 
 ---
 
+## 🧪 Calibration and hardware acceptance
+
+Thresholds are provisional until measured: the SEN0570 baseline and alcohol-vapor trigger after a five-minute warm-up, and the temperature alarm level, must be adopted by both Node 2's local threshold and T12's cloud `SMOKE_THRESHOLD`.
+
+On the real boards and hotspot, before demo:
+
+- [ ] Node 1: `I2CScan` shows `0x38`, the Information page reads `firealarm`, and `SENSOR` arrives every 5 s (with the boot-armed rule).
+- [ ] Broker: an anonymous client is refused and `monitor`/`gateway` clients work; `lsof -nP -iTCP:1883 -sTCP:LISTEN` lists exactly the intended sockets.
+- [ ] Node 2: `lab/node2/state`, `ack` and the heartbeat/stale fallback behave as `hw/firmware/README.md` describes.
+- [ ] Cloud: a real reading raises `FIRE_ALARM`, dashboard Mute silences the buzzer, `buzzerStatus=false` shows on both sides, and Clear returns to `NORMAL`.
+
+---
+
 ## 🛠️ Quick Troubleshooting
 
 ### Backend Connection Failures
@@ -114,7 +140,6 @@ New-NetFirewallRule -DisplayName "Spring Boot 8080" -Direction Inbound -Protocol
 ```
 
 ### Resetting Frontend Caches
-If Expo fails to fetch assets or load routes, wipe Metro cache and reboot:
 ```bash
 npx expo start --clear
 ```

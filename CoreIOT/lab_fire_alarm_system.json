@@ -18,9 +18,8 @@
         "config": {
           "datasources": [
             {
-              "type": "device",
-              "deviceId": "e8b53be0-f246-11f1-8f3c-9d5fb269b645",
-              "entityAliasId": "b79ae598-5589-50c3-99f9-8c39559b9fba",
+              "type": "entity",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000001",
               "dataKeys": [
                 {
                   "name": "temperature",
@@ -404,7 +403,7 @@
           "widgetStyle": {},
           "widgetCss": "",
           "pageSize": 1024,
-          "units": "ppm",
+          "units": "°C",
           "decimals": null,
           "noDataDisplayMessage": "",
           "margin": "0px",
@@ -439,9 +438,8 @@
         "config": {
           "datasources": [
             {
-              "type": "device",
-              "deviceId": "e8b53be0-f246-11f1-8f3c-9d5fb269b645",
-              "entityAliasId": "b79ae598-5589-50c3-99f9-8c39559b9fba",
+              "type": "entity",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000001",
               "dataKeys": [
                 {
                   "name": "smoke",
@@ -517,6 +515,7 @@
                       "color": ""
                     }
                   },
+                  "units": "mV",
                   "decimals": 0
                 }
               ],
@@ -658,10 +657,10 @@
             },
             "yAxes": {
               "default": {
-                "units": null,
+                "units": "mV",
                 "decimals": 0,
                 "show": true,
-                "label": "Smoke level",
+                "label": "Smoke level (mV)",
                 "labelFont": {
                   "family": "Roboto",
                   "size": 12,
@@ -829,7 +828,7 @@
           "widgetStyle": {},
           "widgetCss": "",
           "pageSize": 1024,
-          "units": null,
+          "units": "mV",
           "decimals": null,
           "noDataDisplayMessage": "",
           "margin": "0px",
@@ -857,7 +856,7 @@
         "id": "8a62f6fa-d356-57b4-a0d2-f44fd5b287fa",
         "typeFullFqn": "system.alarm_widgets.alarms_table",
         "type": "alarm",
-        "sizeX": 14,
+        "sizeX": 24,
         "sizeY": 6,
         "row": 0,
         "col": 0,
@@ -878,7 +877,7 @@
             "enableSearch": true,
             "displayDetails": true,
             "allowAcknowledgment": true,
-            "allowClear": true,
+            "allowClear": false,
             "allowAssign": true,
             "displayActivity": true,
             "displayPagination": true,
@@ -901,9 +900,8 @@
           "useDashboardTimewindow": false,
           "showLegend": false,
           "alarmSource": {
-            "type": "device",
-            "deviceId": "e8b53be0-f246-11f1-8f3c-9d5fb269b645",
-            "entityAliasId": "b79ae598-5589-50c3-99f9-8c39559b9fba",
+            "type": "entity",
+            "entityAliasId": "a1000000-0000-4000-8000-000000000001",
             "dataKeys": [
               {
                 "name": "createdTime",
@@ -1019,9 +1017,9 @@
         "config": {
           "datasources": [
             {
-              "type": "device",
+              "type": "entity",
               "name": "",
-              "deviceId": "e8b53be0-f246-11f1-8f3c-9d5fb269b645",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000001",
               "dataKeys": [
                 {
                   "name": "temperature",
@@ -1137,7 +1135,7 @@
             "autoScale": true,
             "padding": ""
           },
-          "title": "Value card",
+          "title": "Indoor temperature",
           "dropShadow": true,
           "enableFullscreen": false,
           "titleStyle": {
@@ -1196,9 +1194,9 @@
         "config": {
           "datasources": [
             {
-              "type": "device",
+              "type": "entity",
               "name": "",
-              "deviceId": "e8b53be0-f246-11f1-8f3c-9d5fb269b645",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000001",
               "dataKeys": [
                 {
                   "name": "smoke",
@@ -1314,14 +1312,14 @@
             "autoScale": true,
             "padding": ""
           },
-          "title": "Value card",
+          "title": "Smoke reading",
           "dropShadow": true,
           "enableFullscreen": false,
           "titleStyle": {
             "fontSize": "16px",
             "fontWeight": 400
           },
-          "units": null,
+          "units": "mV",
           "decimals": null,
           "showLegend": false,
           "widgetStyle": {},
@@ -1368,14 +1366,14 @@
       "a3f6ffa3-fdaa-536f-dfa5-9e5bf77ece84": {
         "typeFullFqn": "system.cards.value_card",
         "type": "latest",
-        "sizeX": 3,
+        "sizeX": 5,
         "sizeY": 3,
         "config": {
           "datasources": [
             {
-              "type": "device",
+              "type": "entity",
               "name": "",
-              "deviceId": "e8b53be0-f246-11f1-8f3c-9d5fb269b645",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000001",
               "dataKeys": [
                 {
                   "name": "fireStatus",
@@ -1447,7 +1445,7 @@
                 "range": [],
                 "rangeAdvanced": []
               },
-              "colorFunction": "if (value === \"NORMAL\") {\n    return \"#16A34A\";\n}\n\nif (value === \"WARNING\") {\n    return \"#F59E0B\";\n}\n\nif (value === \"FIRE_ALARM\") {\n    return \"#DC2626\";\n}\n\nreturn \"#9CA3AF\";"
+              "colorFunction": "if (value === \"NORMAL\") {\n    return \"#16A34A\";\n}\n\nif (value === \"WARNING\") {\n    return \"#F59E0B\";\n}\n\nif (value === \"FIRE_ALARM\" || value === \"LOCAL_ALARM\") {\n    return \"#DC2626\";\n}\n\nreturn \"#9CA3AF\";"
             },
             "valueFont": {
               "family": "Roboto",
@@ -1491,7 +1489,7 @@
             "autoScale": true,
             "padding": ""
           },
-          "title": "Value card",
+          "title": "Cloud fire status (sensor)",
           "dropShadow": true,
           "enableFullscreen": false,
           "titleStyle": {
@@ -1508,7 +1506,7 @@
           "borderRadius": "0px",
           "widgetCss": "",
           "pageSize": 1024,
-          "noDataDisplayMessage": "",
+          "noDataDisplayMessage": "UNKNOWN",
           "showTitleIcon": false,
           "titleTooltip": "",
           "titleFont": {
@@ -1550,9 +1548,9 @@
         "config": {
           "datasources": [
             {
-              "type": "device",
+              "type": "entity",
               "name": "",
-              "deviceId": "8e4be730-f25f-11f1-8f3c-9d5fb269b645",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000002",
               "dataKeys": [
                 {
                   "name": "buzzerStatus",
@@ -1674,7 +1672,7 @@
             "autoScale": true,
             "padding": ""
           },
-          "title": "Value card",
+          "title": "Buzzer status",
           "dropShadow": true,
           "enableFullscreen": false,
           "titleStyle": {
@@ -1733,9 +1731,9 @@
         "config": {
           "datasources": [
             {
-              "type": "device",
+              "type": "entity",
               "name": "",
-              "deviceId": "8e4be730-f25f-11f1-8f3c-9d5fb269b645",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000002",
               "dataKeys": [
                 {
                   "name": "ledStatus",
@@ -1857,21 +1855,21 @@
             "autoScale": true,
             "padding": ""
           },
-          "title": "Value card",
+          "title": "LED status",
           "dropShadow": true,
           "enableFullscreen": false,
           "titleStyle": {
             "fontSize": "16px",
             "fontWeight": 400
           },
-          "units": "°C",
+          "units": "",
           "decimals": 0,
           "showLegend": false,
           "widgetStyle": {},
           "actions": {},
           "configMode": "basic",
           "margin": "0px",
-          "borderRadius": "px",
+          "borderRadius": "12px",
           "widgetCss": "",
           "pageSize": 1024,
           "noDataDisplayMessage": "",
@@ -1911,8 +1909,8 @@
       "3de65afc-4b8c-e40c-b109-b0894034c78a": {
         "typeFullFqn": "system.control_widgets.rpcbutton",
         "type": "rpc",
-        "sizeX": 4,
-        "sizeY": 2,
+        "sizeX": 7,
+        "sizeY": 3,
         "config": {
           "targetDeviceAliases": [],
           "showTitle": false,
@@ -1920,12 +1918,12 @@
           "color": "rgba(0, 0, 0, 0.87)",
           "padding": "0px",
           "settings": {
-            "title": "\tRemote Buzzer Control",
+            "title": "Remote Buzzer Control",
             "buttonText": "Mute Buzzer",
             "oneWayElseTwoWay": false,
             "methodName": "setBuzzer",
             "methodParams": "false",
-            "requestTimeout": 4999,
+            "requestTimeout": 10000,
             "showError": true,
             "requestPersistent": false,
             "persistentPollingInterval": 5000,
@@ -1948,18 +1946,1293 @@
           "actions": {},
           "datasources": [],
           "targetDevice": {
-            "type": "device",
-            "deviceId": "8e4be730-f25f-11f1-8f3c-9d5fb269b645"
+            "type": "entity",
+            "entityAliasId": "a1000000-0000-4000-8000-000000000002"
           }
         },
         "row": 0,
         "col": 0,
         "id": "3de65afc-4b8c-e40c-b109-b0894034c78a"
+      },
+      "1c50b6d8-4e3a-5f51-9b02-000000000003": {
+        "typeFullFqn": "system.cards.value_card",
+        "type": "latest",
+        "sizeX": 3,
+        "sizeY": 3,
+        "config": {
+          "datasources": [
+            {
+              "type": "entity",
+              "name": "",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000001",
+              "dataKeys": [
+                {
+                  "name": "smokeValid",
+                  "type": "attribute",
+                  "label": "Smoke channel",
+                  "color": "#2196f3",
+                  "settings": {},
+                  "aggregationType": "NONE",
+                  "units": null,
+                  "decimals": null,
+                  "funcBody": null,
+                  "usePostProcessing": true,
+                  "postFuncBody": "if (value === undefined || value === null || value === \"\") {\n    return \"UNKNOWN\";\n}\nreturn value === true || value === \"true\" ? \"VALID\" : \"INVALID\";"
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              }
+            }
+          ],
+          "showTitle": false,
+          "backgroundColor": "rgba(0, 0, 0, 0)",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "labelPosition": "top",
+            "layout": "square",
+            "showLabel": true,
+            "labelFont": {
+              "family": "Roboto",
+              "size": 16,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "labelColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showIcon": true,
+            "iconSize": 40,
+            "iconSizeUnit": "px",
+            "icon": "sensors",
+            "iconColor": {
+              "type": "function",
+              "color": "#9CA3AF",
+              "gradient": {
+                "advancedMode": false,
+                "gradient": [
+                  "rgba(0, 255, 0, 1)",
+                  "rgba(255, 0, 0, 1)"
+                ],
+                "gradientAdvanced": [
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(0, 255, 0, 1)"
+                  },
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(255, 0, 0, 1)"
+                  }
+                ],
+                "minValue": 0,
+                "maxValue": 100
+              },
+              "rangeList": {
+                "advancedMode": false,
+                "range": [],
+                "rangeAdvanced": []
+              },
+              "colorFunction": "if (value === undefined || value === null || value === \"\") {\n    return \"#9CA3AF\";\n}\nreturn value === true || value === \"true\" ? \"#16A34A\" : \"#DC2626\";"
+            },
+            "valueFont": {
+              "family": "Roboto",
+              "size": 52,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "valueColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showDate": true,
+            "dateFormat": {
+              "format": null,
+              "lastUpdateAgo": true,
+              "custom": false
+            },
+            "dateFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "dateColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.38)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "background": {
+              "type": "color",
+              "color": "#fff",
+              "overlay": {
+                "enabled": false,
+                "color": "rgba(255,255,255,0.72)",
+                "blur": 3
+              }
+            },
+            "autoScale": true,
+            "padding": ""
+          },
+          "title": "Smoke channel valid",
+          "dropShadow": true,
+          "enableFullscreen": false,
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": 400
+          },
+          "units": null,
+          "decimals": null,
+          "showLegend": false,
+          "widgetStyle": {},
+          "actions": {},
+          "configMode": "basic",
+          "margin": "0px",
+          "borderRadius": "0px",
+          "widgetCss": "",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "UNKNOWN",
+          "showTitleIcon": false,
+          "titleTooltip": "",
+          "titleFont": {
+            "size": 12,
+            "sizeUnit": "px",
+            "family": null,
+            "weight": null,
+            "style": null,
+            "lineHeight": "1.6"
+          },
+          "titleIcon": "",
+          "iconColor": "rgba(0, 0, 0, 0.87)",
+          "iconSize": "14px",
+          "timewindowStyle": {
+            "showIcon": true,
+            "iconSize": "14px",
+            "icon": "query_builder",
+            "iconPosition": "left",
+            "font": {
+              "size": 12,
+              "sizeUnit": "px",
+              "family": null,
+              "weight": null,
+              "style": null,
+              "lineHeight": "1"
+            },
+            "color": null
+          }
+        },
+        "row": 0,
+        "col": 0,
+        "id": "1c50b6d8-4e3a-5f51-9b02-000000000003"
+      },
+      "1c50b6d8-4e3a-5f51-9b02-000000000004": {
+        "typeFullFqn": "system.cards.value_card",
+        "type": "latest",
+        "sizeX": 3,
+        "sizeY": 3,
+        "config": {
+          "datasources": [
+            {
+              "type": "entity",
+              "name": "",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000001",
+              "dataKeys": [
+                {
+                  "name": "tempValid",
+                  "type": "attribute",
+                  "label": "Temperature channel",
+                  "color": "#2196f3",
+                  "settings": {},
+                  "aggregationType": "NONE",
+                  "units": null,
+                  "decimals": null,
+                  "funcBody": null,
+                  "usePostProcessing": true,
+                  "postFuncBody": "if (value === undefined || value === null || value === \"\") {\n    return \"UNKNOWN\";\n}\nreturn value === true || value === \"true\" ? \"VALID\" : \"INVALID\";"
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              }
+            }
+          ],
+          "showTitle": false,
+          "backgroundColor": "rgba(0, 0, 0, 0)",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "labelPosition": "top",
+            "layout": "square",
+            "showLabel": true,
+            "labelFont": {
+              "family": "Roboto",
+              "size": 16,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "labelColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showIcon": true,
+            "iconSize": 40,
+            "iconSizeUnit": "px",
+            "icon": "sensors",
+            "iconColor": {
+              "type": "function",
+              "color": "#9CA3AF",
+              "gradient": {
+                "advancedMode": false,
+                "gradient": [
+                  "rgba(0, 255, 0, 1)",
+                  "rgba(255, 0, 0, 1)"
+                ],
+                "gradientAdvanced": [
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(0, 255, 0, 1)"
+                  },
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(255, 0, 0, 1)"
+                  }
+                ],
+                "minValue": 0,
+                "maxValue": 100
+              },
+              "rangeList": {
+                "advancedMode": false,
+                "range": [],
+                "rangeAdvanced": []
+              },
+              "colorFunction": "if (value === undefined || value === null || value === \"\") {\n    return \"#9CA3AF\";\n}\nreturn value === true || value === \"true\" ? \"#16A34A\" : \"#DC2626\";"
+            },
+            "valueFont": {
+              "family": "Roboto",
+              "size": 52,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "valueColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showDate": true,
+            "dateFormat": {
+              "format": null,
+              "lastUpdateAgo": true,
+              "custom": false
+            },
+            "dateFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "dateColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.38)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "background": {
+              "type": "color",
+              "color": "#fff",
+              "overlay": {
+                "enabled": false,
+                "color": "rgba(255,255,255,0.72)",
+                "blur": 3
+              }
+            },
+            "autoScale": true,
+            "padding": ""
+          },
+          "title": "Temperature channel valid",
+          "dropShadow": true,
+          "enableFullscreen": false,
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": 400
+          },
+          "units": null,
+          "decimals": null,
+          "showLegend": false,
+          "widgetStyle": {},
+          "actions": {},
+          "configMode": "basic",
+          "margin": "0px",
+          "borderRadius": "0px",
+          "widgetCss": "",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "UNKNOWN",
+          "showTitleIcon": false,
+          "titleTooltip": "",
+          "titleFont": {
+            "size": 12,
+            "sizeUnit": "px",
+            "family": null,
+            "weight": null,
+            "style": null,
+            "lineHeight": "1.6"
+          },
+          "titleIcon": "",
+          "iconColor": "rgba(0, 0, 0, 0.87)",
+          "iconSize": "14px",
+          "timewindowStyle": {
+            "showIcon": true,
+            "iconSize": "14px",
+            "icon": "query_builder",
+            "iconPosition": "left",
+            "font": {
+              "size": 12,
+              "sizeUnit": "px",
+              "family": null,
+              "weight": null,
+              "style": null,
+              "lineHeight": "1"
+            },
+            "color": null
+          }
+        },
+        "row": 0,
+        "col": 0,
+        "id": "1c50b6d8-4e3a-5f51-9b02-000000000004"
+      },
+      "1c50b6d8-4e3a-5f51-9b02-000000000005": {
+        "typeFullFqn": "system.cards.value_card",
+        "type": "latest",
+        "sizeX": 3,
+        "sizeY": 3,
+        "config": {
+          "datasources": [
+            {
+              "type": "entity",
+              "name": "",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000001",
+              "dataKeys": [
+                {
+                  "name": "node1Online",
+                  "type": "attribute",
+                  "label": "Node 1 link",
+                  "color": "#2196f3",
+                  "settings": {},
+                  "aggregationType": "NONE",
+                  "units": null,
+                  "decimals": null,
+                  "funcBody": null,
+                  "usePostProcessing": true,
+                  "postFuncBody": "if (value === undefined || value === null || value === \"\") {\n    return \"UNKNOWN\";\n}\nreturn value === true || value === \"true\" ? \"ONLINE\" : \"OFFLINE\";"
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              }
+            }
+          ],
+          "showTitle": false,
+          "backgroundColor": "rgba(0, 0, 0, 0)",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "labelPosition": "top",
+            "layout": "square",
+            "showLabel": true,
+            "labelFont": {
+              "family": "Roboto",
+              "size": 16,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "labelColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showIcon": true,
+            "iconSize": 40,
+            "iconSizeUnit": "px",
+            "icon": "router",
+            "iconColor": {
+              "type": "function",
+              "color": "#9CA3AF",
+              "gradient": {
+                "advancedMode": false,
+                "gradient": [
+                  "rgba(0, 255, 0, 1)",
+                  "rgba(255, 0, 0, 1)"
+                ],
+                "gradientAdvanced": [
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(0, 255, 0, 1)"
+                  },
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(255, 0, 0, 1)"
+                  }
+                ],
+                "minValue": 0,
+                "maxValue": 100
+              },
+              "rangeList": {
+                "advancedMode": false,
+                "range": [],
+                "rangeAdvanced": []
+              },
+              "colorFunction": "if (value === undefined || value === null || value === \"\") {\n    return \"#9CA3AF\";\n}\nreturn value === true || value === \"true\" ? \"#16A34A\" : \"#DC2626\";"
+            },
+            "valueFont": {
+              "family": "Roboto",
+              "size": 52,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "valueColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showDate": true,
+            "dateFormat": {
+              "format": null,
+              "lastUpdateAgo": true,
+              "custom": false
+            },
+            "dateFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "dateColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.38)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "background": {
+              "type": "color",
+              "color": "#fff",
+              "overlay": {
+                "enabled": false,
+                "color": "rgba(255,255,255,0.72)",
+                "blur": 3
+              }
+            },
+            "autoScale": true,
+            "padding": ""
+          },
+          "title": "Sensor node online",
+          "dropShadow": true,
+          "enableFullscreen": false,
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": 400
+          },
+          "units": null,
+          "decimals": null,
+          "showLegend": false,
+          "widgetStyle": {},
+          "actions": {},
+          "configMode": "basic",
+          "margin": "0px",
+          "borderRadius": "0px",
+          "widgetCss": "",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "UNKNOWN",
+          "showTitleIcon": false,
+          "titleTooltip": "",
+          "titleFont": {
+            "size": 12,
+            "sizeUnit": "px",
+            "family": null,
+            "weight": null,
+            "style": null,
+            "lineHeight": "1.6"
+          },
+          "titleIcon": "",
+          "iconColor": "rgba(0, 0, 0, 0.87)",
+          "iconSize": "14px",
+          "timewindowStyle": {
+            "showIcon": true,
+            "iconSize": "14px",
+            "icon": "query_builder",
+            "iconPosition": "left",
+            "font": {
+              "size": 12,
+              "sizeUnit": "px",
+              "family": null,
+              "weight": null,
+              "style": null,
+              "lineHeight": "1"
+            },
+            "color": null
+          }
+        },
+        "row": 0,
+        "col": 0,
+        "id": "1c50b6d8-4e3a-5f51-9b02-000000000005"
+      },
+      "1c50b6d8-4e3a-5f51-9b02-000000000006": {
+        "typeFullFqn": "system.cards.value_card",
+        "type": "latest",
+        "sizeX": 5,
+        "sizeY": 3,
+        "config": {
+          "datasources": [
+            {
+              "type": "entity",
+              "name": "",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000002",
+              "dataKeys": [
+                {
+                  "name": "fireStatus",
+                  "type": "attribute",
+                  "label": "Actuator fireStatus",
+                  "color": "#2196f3",
+                  "settings": {}
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              }
+            }
+          ],
+          "showTitle": false,
+          "backgroundColor": "rgba(0, 0, 0, 0)",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "labelPosition": "top",
+            "layout": "square",
+            "showLabel": true,
+            "labelFont": {
+              "family": "Roboto",
+              "size": 16,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "labelColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showIcon": true,
+            "iconSize": 40,
+            "iconSizeUnit": "px",
+            "icon": "local_fire_department",
+            "iconColor": {
+              "type": "function",
+              "color": "#F44336",
+              "gradient": {
+                "advancedMode": false,
+                "gradient": [
+                  "rgba(0, 255, 0, 1)",
+                  "rgba(255, 0, 0, 1)"
+                ],
+                "gradientAdvanced": [
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(0, 255, 0, 1)"
+                  },
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(255, 0, 0, 1)"
+                  }
+                ],
+                "minValue": 0,
+                "maxValue": 100
+              },
+              "rangeList": {
+                "advancedMode": false,
+                "range": [],
+                "rangeAdvanced": []
+              },
+              "colorFunction": "if (value === \"NORMAL\") {\n    return \"#16A34A\";\n}\n\nif (value === \"WARNING\") {\n    return \"#F59E0B\";\n}\n\nif (value === \"FIRE_ALARM\" || value === \"LOCAL_ALARM\") {\n    return \"#DC2626\";\n}\n\nreturn \"#9CA3AF\";"
+            },
+            "valueFont": {
+              "family": "Roboto",
+              "size": 52,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "valueColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showDate": true,
+            "dateFormat": {
+              "format": null,
+              "lastUpdateAgo": true,
+              "custom": false
+            },
+            "dateFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "dateColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.38)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "background": {
+              "type": "color",
+              "color": "#fff",
+              "overlay": {
+                "enabled": false,
+                "color": "rgba(255,255,255,0.72)",
+                "blur": 3
+              }
+            },
+            "autoScale": true,
+            "padding": ""
+          },
+          "title": "Actuator fire status (board)",
+          "dropShadow": true,
+          "enableFullscreen": false,
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": 400
+          },
+          "units": null,
+          "decimals": 0,
+          "showLegend": false,
+          "widgetStyle": {},
+          "actions": {},
+          "configMode": "basic",
+          "margin": "0px",
+          "borderRadius": "0px",
+          "widgetCss": "",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "UNKNOWN",
+          "showTitleIcon": false,
+          "titleTooltip": "",
+          "titleFont": {
+            "size": 12,
+            "sizeUnit": "px",
+            "family": null,
+            "weight": null,
+            "style": null,
+            "lineHeight": "1.6"
+          },
+          "titleIcon": "",
+          "iconColor": "rgba(0, 0, 0, 0.87)",
+          "iconSize": "14px",
+          "timewindowStyle": {
+            "showIcon": true,
+            "iconSize": "14px",
+            "icon": "query_builder",
+            "iconPosition": "left",
+            "font": {
+              "size": 12,
+              "sizeUnit": "px",
+              "family": null,
+              "weight": null,
+              "style": null,
+              "lineHeight": "1"
+            },
+            "color": null
+          }
+        },
+        "row": 0,
+        "col": 0,
+        "id": "1c50b6d8-4e3a-5f51-9b02-000000000006"
+      },
+      "1c50b6d8-4e3a-5f51-9b02-000000000007": {
+        "typeFullFqn": "system.cards.value_card",
+        "type": "latest",
+        "sizeX": 3,
+        "sizeY": 3,
+        "config": {
+          "datasources": [
+            {
+              "type": "entity",
+              "name": "",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000002",
+              "dataKeys": [
+                {
+                  "name": "node2Online",
+                  "type": "attribute",
+                  "label": "Node 2 link",
+                  "color": "#2196f3",
+                  "settings": {},
+                  "aggregationType": "NONE",
+                  "units": null,
+                  "decimals": null,
+                  "funcBody": null,
+                  "usePostProcessing": true,
+                  "postFuncBody": "if (value === undefined || value === null || value === \"\") {\n    return \"UNKNOWN\";\n}\nreturn value === true || value === \"true\" ? \"ONLINE\" : \"OFFLINE\";"
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              }
+            }
+          ],
+          "showTitle": false,
+          "backgroundColor": "rgba(0, 0, 0, 0)",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "labelPosition": "top",
+            "layout": "square",
+            "showLabel": true,
+            "labelFont": {
+              "family": "Roboto",
+              "size": 16,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "labelColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showIcon": true,
+            "iconSize": 40,
+            "iconSizeUnit": "px",
+            "icon": "router",
+            "iconColor": {
+              "type": "function",
+              "color": "#9CA3AF",
+              "gradient": {
+                "advancedMode": false,
+                "gradient": [
+                  "rgba(0, 255, 0, 1)",
+                  "rgba(255, 0, 0, 1)"
+                ],
+                "gradientAdvanced": [
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(0, 255, 0, 1)"
+                  },
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(255, 0, 0, 1)"
+                  }
+                ],
+                "minValue": 0,
+                "maxValue": 100
+              },
+              "rangeList": {
+                "advancedMode": false,
+                "range": [],
+                "rangeAdvanced": []
+              },
+              "colorFunction": "if (value === undefined || value === null || value === \"\") {\n    return \"#9CA3AF\";\n}\nreturn value === true || value === \"true\" ? \"#16A34A\" : \"#DC2626\";"
+            },
+            "valueFont": {
+              "family": "Roboto",
+              "size": 52,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "valueColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showDate": true,
+            "dateFormat": {
+              "format": null,
+              "lastUpdateAgo": true,
+              "custom": false
+            },
+            "dateFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "dateColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.38)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "background": {
+              "type": "color",
+              "color": "#fff",
+              "overlay": {
+                "enabled": false,
+                "color": "rgba(255,255,255,0.72)",
+                "blur": 3
+              }
+            },
+            "autoScale": true,
+            "padding": ""
+          },
+          "title": "Actuator node online",
+          "dropShadow": true,
+          "enableFullscreen": false,
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": 400
+          },
+          "units": null,
+          "decimals": null,
+          "showLegend": false,
+          "widgetStyle": {},
+          "actions": {},
+          "configMode": "basic",
+          "margin": "0px",
+          "borderRadius": "0px",
+          "widgetCss": "",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "UNKNOWN",
+          "showTitleIcon": false,
+          "titleTooltip": "",
+          "titleFont": {
+            "size": 12,
+            "sizeUnit": "px",
+            "family": null,
+            "weight": null,
+            "style": null,
+            "lineHeight": "1.6"
+          },
+          "titleIcon": "",
+          "iconColor": "rgba(0, 0, 0, 0.87)",
+          "iconSize": "14px",
+          "timewindowStyle": {
+            "showIcon": true,
+            "iconSize": "14px",
+            "icon": "query_builder",
+            "iconPosition": "left",
+            "font": {
+              "size": 12,
+              "sizeUnit": "px",
+              "family": null,
+              "weight": null,
+              "style": null,
+              "lineHeight": "1"
+            },
+            "color": null
+          }
+        },
+        "row": 0,
+        "col": 0,
+        "id": "1c50b6d8-4e3a-5f51-9b02-000000000007"
+      },
+      "1c50b6d8-4e3a-5f51-9b02-000000000008": {
+        "typeFullFqn": "system.cards.value_card",
+        "type": "latest",
+        "sizeX": 4,
+        "sizeY": 3,
+        "config": {
+          "datasources": [
+            {
+              "type": "entity",
+              "name": "",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000002",
+              "dataKeys": [
+                {
+                  "name": "gatewayOnline",
+                  "type": "attribute",
+                  "label": "Gateway",
+                  "color": "#2196f3",
+                  "settings": {},
+                  "aggregationType": "NONE",
+                  "units": null,
+                  "decimals": null,
+                  "funcBody": null,
+                  "usePostProcessing": true,
+                  "postFuncBody": "if (value === undefined || value === null || value === \"\") {\n    return \"UNKNOWN\";\n}\nreturn value === true || value === \"true\" ? \"ONLINE\" : \"OFFLINE\";"
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              }
+            }
+          ],
+          "showTitle": false,
+          "backgroundColor": "rgba(0, 0, 0, 0)",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "labelPosition": "top",
+            "layout": "square",
+            "showLabel": true,
+            "labelFont": {
+              "family": "Roboto",
+              "size": 16,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "labelColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showIcon": true,
+            "iconSize": 40,
+            "iconSizeUnit": "px",
+            "icon": "router",
+            "iconColor": {
+              "type": "function",
+              "color": "#9CA3AF",
+              "gradient": {
+                "advancedMode": false,
+                "gradient": [
+                  "rgba(0, 255, 0, 1)",
+                  "rgba(255, 0, 0, 1)"
+                ],
+                "gradientAdvanced": [
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(0, 255, 0, 1)"
+                  },
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(255, 0, 0, 1)"
+                  }
+                ],
+                "minValue": 0,
+                "maxValue": 100
+              },
+              "rangeList": {
+                "advancedMode": false,
+                "range": [],
+                "rangeAdvanced": []
+              },
+              "colorFunction": "if (value === undefined || value === null || value === \"\") {\n    return \"#9CA3AF\";\n}\nreturn value === true || value === \"true\" ? \"#16A34A\" : \"#DC2626\";"
+            },
+            "valueFont": {
+              "family": "Roboto",
+              "size": 52,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "valueColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showDate": true,
+            "dateFormat": {
+              "format": null,
+              "lastUpdateAgo": true,
+              "custom": false
+            },
+            "dateFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "dateColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.38)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "background": {
+              "type": "color",
+              "color": "#fff",
+              "overlay": {
+                "enabled": false,
+                "color": "rgba(255,255,255,0.72)",
+                "blur": 3
+              }
+            },
+            "autoScale": true,
+            "padding": ""
+          },
+          "title": "Gateway online (board)",
+          "dropShadow": true,
+          "enableFullscreen": false,
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": 400
+          },
+          "units": null,
+          "decimals": null,
+          "showLegend": false,
+          "widgetStyle": {},
+          "actions": {},
+          "configMode": "basic",
+          "margin": "0px",
+          "borderRadius": "0px",
+          "widgetCss": "",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "UNKNOWN",
+          "showTitleIcon": false,
+          "titleTooltip": "",
+          "titleFont": {
+            "size": 12,
+            "sizeUnit": "px",
+            "family": null,
+            "weight": null,
+            "style": null,
+            "lineHeight": "1.6"
+          },
+          "titleIcon": "",
+          "iconColor": "rgba(0, 0, 0, 0.87)",
+          "iconSize": "14px",
+          "timewindowStyle": {
+            "showIcon": true,
+            "iconSize": "14px",
+            "icon": "query_builder",
+            "iconPosition": "left",
+            "font": {
+              "size": 12,
+              "sizeUnit": "px",
+              "family": null,
+              "weight": null,
+              "style": null,
+              "lineHeight": "1"
+            },
+            "color": null
+          }
+        },
+        "row": 0,
+        "col": 0,
+        "id": "1c50b6d8-4e3a-5f51-9b02-000000000008"
+      },
+      "1c50b6d8-4e3a-5f51-9b02-000000000010": {
+        "typeFullFqn": "system.cards.value_card",
+        "type": "latest",
+        "sizeX": 3,
+        "sizeY": 3,
+        "config": {
+          "datasources": [
+            {
+              "type": "entity",
+              "name": "",
+              "entityAliasId": "a1000000-0000-4000-8000-000000000001",
+              "dataKeys": [
+                {
+                  "name": "tempSensorFault",
+                  "type": "attribute",
+                  "label": "Sensor fault",
+                  "color": "#2196f3",
+                  "settings": {},
+                  "aggregationType": "NONE",
+                  "units": null,
+                  "decimals": null,
+                  "funcBody": null,
+                  "usePostProcessing": true,
+                  "postFuncBody": "if (value === undefined || value === null || value === \"\") {\n    return \"UNKNOWN\";\n}\nreturn value === true || value === \"true\" ? \"FAULT\" : \"OK\";"
+                }
+              ],
+              "alarmFilterConfig": {
+                "statusList": [
+                  "ACTIVE"
+                ]
+              }
+            }
+          ],
+          "showTitle": false,
+          "backgroundColor": "rgba(0, 0, 0, 0)",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "labelPosition": "top",
+            "layout": "square",
+            "showLabel": true,
+            "labelFont": {
+              "family": "Roboto",
+              "size": 16,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "labelColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showIcon": true,
+            "iconSize": 40,
+            "iconSizeUnit": "px",
+            "icon": "sensors_off",
+            "iconColor": {
+              "type": "function",
+              "color": "#9CA3AF",
+              "gradient": {
+                "advancedMode": false,
+                "gradient": [
+                  "rgba(0, 255, 0, 1)",
+                  "rgba(255, 0, 0, 1)"
+                ],
+                "gradientAdvanced": [
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(0, 255, 0, 1)"
+                  },
+                  {
+                    "source": {
+                      "type": "constant"
+                    },
+                    "color": "rgba(255, 0, 0, 1)"
+                  }
+                ],
+                "minValue": 0,
+                "maxValue": 100
+              },
+              "rangeList": {
+                "advancedMode": false,
+                "range": [],
+                "rangeAdvanced": []
+              },
+              "colorFunction": "if (value === undefined || value === null || value === \"\") {\n    return \"#9CA3AF\";\n}\nreturn value === true || value === \"true\" ? \"#DC2626\" : \"#16A34A\";"
+            },
+            "valueFont": {
+              "family": "Roboto",
+              "size": 52,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "valueColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.87)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "showDate": true,
+            "dateFormat": {
+              "format": null,
+              "lastUpdateAgo": true,
+              "custom": false
+            },
+            "dateFont": {
+              "family": "Roboto",
+              "size": 12,
+              "sizeUnit": "px",
+              "style": "normal",
+              "weight": "500"
+            },
+            "dateColor": {
+              "type": "constant",
+              "color": "rgba(0, 0, 0, 0.38)",
+              "colorFunction": "var temperature = value;\nif (typeof temperature !== undefined) {\n  var percent = (temperature + 60)/120 * 100;\n  return tinycolor.mix('blue', 'red', percent).toHexString();\n}\nreturn 'blue';"
+            },
+            "background": {
+              "type": "color",
+              "color": "#fff",
+              "overlay": {
+                "enabled": false,
+                "color": "rgba(255,255,255,0.72)",
+                "blur": 3
+              }
+            },
+            "autoScale": true,
+            "padding": ""
+          },
+          "title": "Temperature sensor fault",
+          "dropShadow": true,
+          "enableFullscreen": false,
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": 400
+          },
+          "units": null,
+          "decimals": null,
+          "showLegend": false,
+          "widgetStyle": {},
+          "actions": {},
+          "configMode": "basic",
+          "margin": "0px",
+          "borderRadius": "0px",
+          "widgetCss": "",
+          "pageSize": 1024,
+          "noDataDisplayMessage": "UNKNOWN",
+          "showTitleIcon": false,
+          "titleTooltip": "",
+          "titleFont": {
+            "size": 12,
+            "sizeUnit": "px",
+            "family": null,
+            "weight": null,
+            "style": null,
+            "lineHeight": "1.6"
+          },
+          "titleIcon": "",
+          "iconColor": "rgba(0, 0, 0, 0.87)",
+          "iconSize": "14px",
+          "timewindowStyle": {
+            "showIcon": true,
+            "iconSize": "14px",
+            "icon": "query_builder",
+            "iconPosition": "left",
+            "font": {
+              "size": 12,
+              "sizeUnit": "px",
+              "family": null,
+              "weight": null,
+              "style": null,
+              "lineHeight": "1"
+            },
+            "color": null
+          }
+        },
+        "row": 0,
+        "col": 0,
+        "id": "1c50b6d8-4e3a-5f51-9b02-000000000010"
       }
     },
     "states": {
       "default": {
-        "name": "Classroom air",
+        "name": "Lab Fire Alarm",
         "root": true,
         "layouts": {
           "main": {
@@ -1967,19 +3240,19 @@
               "189bae42-4da3-591a-8436-2e9509dcf940": {
                 "sizeX": 12,
                 "sizeY": 6,
-                "row": 3,
+                "row": 6,
                 "col": 0
               },
               "3016b871-991b-5856-b694-4b1366e42451": {
                 "sizeX": 12,
                 "sizeY": 6,
-                "row": 3,
+                "row": 6,
                 "col": 12
               },
               "8a62f6fa-d356-57b4-a0d2-f44fd5b287fa": {
-                "sizeX": 14,
+                "sizeX": 24,
                 "sizeY": 6,
-                "row": 9,
+                "row": 12,
                 "col": 0
               },
               "269f0594-98a5-3fbd-a8e3-54346e95dc7d": {
@@ -2013,10 +3286,52 @@
                 "col": 14
               },
               "3de65afc-4b8c-e40c-b109-b0894034c78a": {
-                "sizeX": 4,
+                "sizeX": 7,
                 "sizeY": 3,
                 "row": 0,
                 "col": 17
+              },
+              "1c50b6d8-4e3a-5f51-9b02-000000000003": {
+                "sizeX": 3,
+                "sizeY": 3,
+                "row": 3,
+                "col": 0
+              },
+              "1c50b6d8-4e3a-5f51-9b02-000000000004": {
+                "sizeX": 3,
+                "sizeY": 3,
+                "row": 3,
+                "col": 3
+              },
+              "1c50b6d8-4e3a-5f51-9b02-000000000005": {
+                "sizeX": 3,
+                "sizeY": 3,
+                "row": 3,
+                "col": 9
+              },
+              "1c50b6d8-4e3a-5f51-9b02-000000000006": {
+                "sizeX": 5,
+                "sizeY": 3,
+                "row": 3,
+                "col": 12
+              },
+              "1c50b6d8-4e3a-5f51-9b02-000000000007": {
+                "sizeX": 3,
+                "sizeY": 3,
+                "row": 3,
+                "col": 17
+              },
+              "1c50b6d8-4e3a-5f51-9b02-000000000008": {
+                "sizeX": 4,
+                "sizeY": 3,
+                "row": 3,
+                "col": 20
+              },
+              "1c50b6d8-4e3a-5f51-9b02-000000000010": {
+                "sizeX": 3,
+                "sizeY": 3,
+                "row": 3,
+                "col": 6
               }
             },
             "gridSettings": {
@@ -2035,54 +3350,24 @@
       }
     },
     "entityAliases": {
-      "8916fb9f-2301-5302-bbc8-178aea958538": {
-        "id": "8916fb9f-2301-5302-bbc8-178aea958538",
-        "alias": "Classroom A101",
+      "a1000000-0000-4000-8000-000000000001": {
+        "id": "a1000000-0000-4000-8000-000000000001",
+        "alias": "Fire Sensor",
         "filter": {
-          "type": "singleEntity",
-          "singleEntity": {
-            "entityType": "DEVICE",
-            "id": "82387af0-f249-11f1-8f3c-9d5fb269b645"
-          },
-          "resolveMultiple": false
-        }
-      },
-      "91229362-d369-5f82-95c5-1d0ee20bb4a4": {
-        "id": "91229362-d369-5f82-95c5-1d0ee20bb4a4",
-        "alias": "Classroom A102",
-        "filter": {
-          "type": "singleEntity",
-          "singleEntity": {
-            "entityType": "DEVICE",
-            "id": "823aebf0-f249-11f1-8f3c-9d5fb269b645"
-          },
-          "resolveMultiple": false
-        }
-      },
-      "50c3dc3e-9b1f-5b34-8bbf-a48eff8a882c": {
-        "id": "50c3dc3e-9b1f-5b34-8bbf-a48eff8a882c",
-        "alias": "Laboratory",
-        "filter": {
-          "type": "singleEntity",
-          "singleEntity": {
-            "entityType": "DEVICE",
-            "id": "823d5cf1-f249-11f1-8f3c-9d5fb269b645"
-          },
-          "resolveMultiple": false
-        }
-      },
-      "b79ae598-5589-50c3-99f9-8c39559b9fba": {
-        "id": "b79ae598-5589-50c3-99f9-8c39559b9fba",
-        "alias": "All rooms",
-        "filter": {
-          "type": "entityList",
+          "type": "entityName",
+          "resolveMultiple": false,
           "entityType": "DEVICE",
-          "entityList": [
-            "82387af0-f249-11f1-8f3c-9d5fb269b645",
-            "823aebf0-f249-11f1-8f3c-9d5fb269b645",
-            "823d5cf1-f249-11f1-8f3c-9d5fb269b645"
-          ],
-          "resolveMultiple": true
+          "entityNameFilter": "Fire_Sensor_Test"
+        }
+      },
+      "a1000000-0000-4000-8000-000000000002": {
+        "id": "a1000000-0000-4000-8000-000000000002",
+        "alias": "Fire Actuator",
+        "filter": {
+          "type": "entityName",
+          "resolveMultiple": false,
+          "entityType": "DEVICE",
+          "entityNameFilter": "Fire_Actuator_Test"
         }
       }
     },
