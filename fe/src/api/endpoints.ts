@@ -23,6 +23,12 @@ export const DEVICES = {
   DELETE: (id: string) => `/devices/${id}`,
 } as const;
 
+// ── LabController  /lab (Local IoT Gateway Bridge) ─────────────────────────
+export const LAB = {
+  LIVE: '/lab/live',
+  MUTE: '/lab/mute',
+} as const;
+
 // ── AlertController  /devices/:id/alerts + /alerts/:id ────────────────────
 export const ALERTS = {
   BY_DEVICE: (deviceId: string) => `/devices/${deviceId}/alerts`,

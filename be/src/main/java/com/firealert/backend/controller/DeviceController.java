@@ -4,6 +4,7 @@ import com.firealert.backend.dto.DeviceCreateRequest;
 import com.firealert.backend.dto.DeviceResponse;
 import com.firealert.backend.dto.DeviceToggleRequest;
 import com.firealert.backend.dto.DeviceUpdateRequest;
+import com.firealert.backend.dto.LabModeRequest;
 import com.firealert.backend.model.entities.Device;
 import com.firealert.backend.model.enums.DeviceStatus;
 import com.firealert.backend.security.CustomUserDetails;
@@ -75,6 +76,19 @@ public class DeviceController {
     ) {
         return ResponseEntity.ok(
                 deviceService.toggleDevice(currentUser.getId(), deviceId, request)
+        );
+    }
+
+    @PatchMapping("/{deviceId}/lab-mode")
+    public ResponseEntity<DeviceResponse> toggleLabMode(
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @PathVariable UUID deviceId,
+            @RequestBody LabModeRequest request
+    ) {
+        DeviceToggleRequest toggle = new DeviceToggleRequest();
+        toggle.setIsEnabled(!Boolean.TRUE.equals(request.getEnabled()));
+        return ResponseEntity.ok(
+                deviceService.toggleDevice(currentUser.getId(), deviceId, toggle)
         );
     }
 

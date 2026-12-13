@@ -81,4 +81,21 @@ public class AlertController {
                 )
         );
     }
+
+    @PostMapping("/alerts/{alertId}/acknowledge")
+    public ResponseEntity<AlertResponse> acknowledgeAlert(
+            @AuthenticationPrincipal CustomUserDetails currentUser,
+            @PathVariable UUID alertId
+    ) {
+        AlertStatusUpdateRequest request = new AlertStatusUpdateRequest();
+        request.setStatus(AlertStatus.RESOLVED);
+        request.setNote("Acknowledged by lab operator");
+        return ResponseEntity.ok(
+                alertService.updateStatus(
+                        currentUser.getId(),
+                        alertId,
+                        request
+                )
+        );
+    }
 }
