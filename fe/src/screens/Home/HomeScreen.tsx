@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useCallback } from 'react';
 import {
   View,
   Text,
@@ -7,12 +7,14 @@ import {
   TouchableOpacity,
   ActivityIndicator,
   StatusBar,
+  Alert,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useAuth } from '@/contexts/AuthContext';
 import { useAlerts } from '@/hooks/useAlerts';
 import { useDevices } from '@/hooks/useDevices';
+import { labService, type LabLiveState } from '@/api/labService';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -23,23 +25,43 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 export function HomeScreen() {
   const navigation = useNavigation<Nav>();
   const { user } = useAuth();
-  const { alerts, isLoading: isAlertsLoading, refetch: refetchAlerts } = useAlerts();
-  const { devices, isLoading: isDevicesLoading, refetch: refetchDevices } = useDevices();
+  const { alerts, refetch: refetchAlerts } = useAlerts();
+  const { devices, refetch: refetchDevices } = useDevices();
   const insets = useSafeAreaInsets();
 
-  const [refreshing, setRefreshing] = useState(false);
+  const [liveState, setLiveState] = useState<LabLiveState | null>(null);
+  const [mutingBuzzer, setMutingBuzzer] = useState(false);
+
+  const fetchLive = useCallback(async () => {
+    try {
+      const state = await labService.getLiveState();
+      setLiveState(state);
+    } catch {
+      // Keep previous state if backend/gateway is temporarily unreachable
+    }
+  }, []);
 
   useFocusEffect(
     useCallback(() => {
       refetchAlerts();
       refetchDevices();
-    }, [refetchAlerts, refetchDevices])
+      fetchLive();
+      const timer = setInterval(fetchLive, 5000);
+      return () => clearInterval(timer);
+    }, [refetchAlerts, refetchDevices, fetchLive])
   );
 
-  const handleRefresh = async () => {
-    setRefreshing(true);
-    await Promise.all([refetchAlerts(), refetchDevices()]);
-    setRefreshing(false);
+  const handleMuteBuzzer = async () => {
+    setMutingBuzzer(true);
+    try {
+      await labService.muteBuzzer();
+      await fetchLive();
+      Alert.alert('Buzzer Muted', 'Remote mute command sent to Lab Actuator Node 2.');
+    } catch (e: any) {
+      Alert.alert('Mute Failed', e?.message ?? 'Could not reach Local IoT Gateway.');
+    } finally {
+      setMutingBuzzer(false);
+    }
   };
 
   // Grid Statistics calculations
@@ -134,6 +156,51 @@ export function HomeScreen() {
               </View>
               <Text style={styles.gridCount}>{mutedDevicesCount}</Text>
               <Text style={styles.gridLabel}>Disabled</Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* Live Lab Telemetry Card (Node 1 + Node 2 via Gateway) */}
+          <View style={styles.liveCard}>
+            <View style={styles.sectionHeaderRow}>
+              <Text style={styles.sectionTitle}>LIVE LAB TELEMETRY</Text>
+              <Text style={styles.liveBadge}>
+                {liveState?.reachable ? (liveState.coreiotConnected ? 'Gateway + Cloud' : 'Local Only') : 'Gateway Offline'}
+              </Text>
+            </View>
+            <View style={styles.liveRow}>
+              <View style={styles.liveStat}>
+                <Text style={styles.liveLabel}>Temperature</Text>
+                <Text style={styles.liveValue}>
+                  {liveState?.node1?.temperature != null ? `${liveState.node1.temperature.toFixed(1)} °C` : '—'}
+                </Text>
+              </View>
+              <View style={styles.liveStat}>
+                <Text style={styles.liveLabel}>Smoke (ADC)</Text>
+                <Text style={styles.liveValue}>
+                  {liveState?.node2?.smoke != null ? `${liveState.node2.smoke} mV` : '—'}
+                </Text>
+              </View>
+              <View style={styles.liveStat}>
+                <Text style={styles.liveLabel}>Buzzer / LED</Text>
+                <Text style={styles.liveValue}>
+                  {liveState ? `${liveState.node2.buzzerStatus ? 'ON' : 'OFF'} / ${liveState.node2.ledStatus ? 'ON' : 'OFF'}` : '—'}
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity
+              style={[styles.muteLabBtn, mutingBuzzer && { opacity: 0.7 }]}
+              onPress={handleMuteBuzzer}
+              disabled={mutingBuzzer}
+              activeOpacity={0.85}
+            >
+              {mutingBuzzer ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <>
+                  <Feather name="volume-x" size={16} color="#ffffff" style={{ marginRight: 8 }} />
+                  <Text style={styles.muteLabBtnText}>Mute Lab Buzzer</Text>
+                </>
+              )}
             </TouchableOpacity>
           </View>
 
@@ -428,6 +495,57 @@ const styles = StyleSheet.create({
   actionText: {
     color: '#111827',
     fontSize: 14,
+    fontFamily: 'Inter-Bold',
+  },
+  liveCard: {
+    backgroundColor: '#ffffff',
+    borderRadius: 18,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+    padding: 16,
+    marginBottom: 20,
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.05,
+    shadowRadius: 4,
+    elevation: 2,
+  },
+  liveBadge: {
+    color: '#2563eb',
+    fontSize: 11,
+    fontFamily: 'Inter-Bold',
+  },
+  liveRow: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    marginTop: 12,
+    marginBottom: 14,
+  },
+  liveStat: {
+    flex: 1,
+  },
+  liveLabel: {
+    color: '#6b7280',
+    fontSize: 11,
+    fontFamily: 'Inter-Medium',
+    marginBottom: 4,
+  },
+  liveValue: {
+    color: '#111827',
+    fontSize: 15,
+    fontFamily: 'Inter-Bold',
+  },
+  muteLabBtn: {
+    backgroundColor: '#ea580c',
+    borderRadius: 12,
+    paddingVertical: 11,
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  muteLabBtnText: {
+    color: '#ffffff',
+    fontSize: 13,
     fontFamily: 'Inter-Bold',
   },
 });

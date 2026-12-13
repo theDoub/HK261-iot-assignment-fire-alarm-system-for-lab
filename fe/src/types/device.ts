@@ -10,7 +10,7 @@ export interface Device {
   location: string;
   macAddress: string;
   status: DeviceStatus;
-  /** True when Cooking Mode / Smart Mute is active */
+  /** True when Lab Maintenance Mode / Smart Mute is active */
   isMuted: boolean;
   muteUntil?: string; // ISO-8601
   lastSeenAt: string;
@@ -28,7 +28,7 @@ export interface UpdateDevicePayload {
   location?: string;
 }
 
-export interface CookingModePayload {
+export interface LabModePayload {
   enabled: boolean;
   /** Required when enabled=true; ISO-8601 datetime */
   muteUntil?: string;

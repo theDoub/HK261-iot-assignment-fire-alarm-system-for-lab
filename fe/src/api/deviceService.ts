@@ -1,18 +1,18 @@
 /**
  * api/deviceService.ts
  * Interfaces with DeviceController (/api/devices)
- * Manages ESP32 nodes and Cooking Mode toggle.
+ * Manages Lab ESP32 nodes and Lab Maintenance Mode toggle.
  */
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import client from './client';
 import { DEVICES } from './endpoints';
-import type { Device, CreateDevicePayload, UpdateDevicePayload, CookingModePayload } from '@/types/device';
+import type { Device, CreateDevicePayload, UpdateDevicePayload, LabModePayload } from '@/types/device';
 
 let mockDevices: Device[] = [
   {
     id: 'dev-high',
-    name: 'Kitchen Smoke Detector',
-    location: 'First Floor Kitchen',
+    name: 'Lab Temperature Node (AM2301B)',
+    location: 'Lab H6-402 — Bench A',
     macAddress: '00:B0:D0:63:C2:26',
     status: 'ONLINE',
     isMuted: false,
@@ -21,8 +21,8 @@ let mockDevices: Device[] = [
   },
   {
     id: 'dev-med',
-    name: 'Living Room Sensor',
-    location: 'Ground Floor Living Room',
+    name: 'Lab Smoke & Actuator Node (YoloUNO)',
+    location: 'Lab H6-402 — Soldering Station',
     macAddress: 'AA:BB:CC:DD:EE:FF',
     status: 'ONLINE',
     isMuted: true,
@@ -31,8 +31,8 @@ let mockDevices: Device[] = [
   },
   {
     id: 'dev-low',
-    name: 'Bedroom Co2 Monitor',
-    location: 'Second Floor Master Bedroom',
+    name: 'Lab Backup Sensor Node',
+    location: 'Lab H6-402 — Chemical Cabinet',
     macAddress: '11:22:33:44:55:66',
     status: 'OFFLINE',
     isMuted: false,
@@ -111,11 +111,11 @@ export const deviceService = {
   },
 
   /**
-   * Toggle Cooking Mode on a specific ESP32 node.
-   * PATCH /api/devices/:id/cooking-mode
+   * Toggle Lab Maintenance Mode on a specific ESP32 node.
+   * PATCH /api/devices/:id/lab-mode
    * Body: { enabled: boolean }
    */
-  async toggleCookingMode(id: string, payload: CookingModePayload): Promise<Device> {
+  async toggleLabMode(id: string, payload: LabModePayload): Promise<Device> {
     const token = await AsyncStorage.getItem('access_token');
     if (token === 'mock_access_token') {
       const idx = mockDevices.findIndex(d => d.id === id);
@@ -129,7 +129,7 @@ export const deviceService = {
       }
       throw new Error('Device not found');
     }
-    const { data } = await client.patch<Device>(DEVICES.TOGGLE_COOKING_MODE(id), payload);
+    const { data } = await client.patch<Device>(DEVICES.TOGGLE_LAB_MODE(id), payload);
     return data;
   },
 };

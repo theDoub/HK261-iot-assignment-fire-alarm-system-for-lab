@@ -35,12 +35,12 @@ export function DevicesScreen() {
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
 
-  const handleToggleCookingMode = async (deviceId: string, currentMutedState: boolean) => {
+  const handleToggleLabMode = async (deviceId: string, currentMutedState: boolean) => {
     setTogglingId(deviceId);
     try {
-      await deviceService.toggleCookingMode(deviceId, { enabled: !currentMutedState });
+      await deviceService.toggleLabMode(deviceId, { enabled: !currentMutedState });
       await refetch();
-      Alert.alert('Success', 'Node alert status updated successfully.');
+      Alert.alert('Success', 'Lab node alert status updated successfully.');
     } catch (e: any) {
       const msg = e?.response?.data?.message ?? e?.message ?? 'Failed to update alert state.';
       Alert.alert('Action Failed', msg);
@@ -135,14 +135,14 @@ export function DevicesScreen() {
           </View>
         </View>
 
-        {/* Dynamic primary trigger button (Mute / Unmute Cooking Mode) */}
+        {/* Dynamic primary trigger button (Mute / Unmute Lab Maintenance Mode) */}
         <TouchableOpacity
           style={[
             styles.toggleBtn,
             item.isMuted ? styles.toggleBtnActive : styles.toggleBtnInactive,
             !isOnline && styles.btnDisabled
           ]}
-          onPress={() => handleToggleCookingMode(item.id, item.isMuted)}
+          onPress={() => handleToggleLabMode(item.id, item.isMuted)}
           disabled={!isOnline || isToggling}
           activeOpacity={0.8}
         >

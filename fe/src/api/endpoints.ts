@@ -1,7 +1,6 @@
 /**
  * api/endpoints.ts
- * Single source of truth for every Spring Boot route (Khang's controllers).
- * Update here if backend paths change — nothing else needs to change.
+ * Single source of truth for Spring Boot routes (aligned with Lab Fire Alarm backend).
  */
 
 // ── AuthController  /api/auth ──────────────────────────────────────────────
@@ -20,8 +19,14 @@ export const DEVICES = {
   CREATE: '/devices',
   UPDATE: (id: string) => `/devices/${id}`,
   DELETE: (id: string) => `/devices/${id}`,
-  /** Cooking Mode toggle — PATCH /api/devices/:id/cooking-mode */
-  TOGGLE_COOKING_MODE: (id: string) => `/devices/${id}/cooking-mode`,
+  /** Lab Maintenance Mode toggle — PATCH /api/devices/:id/lab-mode */
+  TOGGLE_LAB_MODE: (id: string) => `/devices/${id}/lab-mode`,
+} as const;
+
+// ── LabController  /api/lab (Local IoT Gateway Bridge) ─────────────────────
+export const LAB = {
+  LIVE: '/lab/live',
+  MUTE: '/lab/mute',
 } as const;
 
 // ── AlertController  /api/alerts ──────────────────────────────────────────
@@ -29,21 +34,25 @@ export const ALERTS = {
   /** Live / active hazard instances */
   LIVE: '/alerts',
   DETAIL: (id: string) => `/alerts/${id}`,
-  /** Acknowledge a single alert */
+  /** Acknowledge a single alert — POST /api/alerts/:id/acknowledge */
   ACKNOWLEDGE: (id: string | number) => `/alerts/${id}/acknowledge`,
 } as const;
 
-// ── AlertHistoryController  /api/alerts/history ───────────────────────────
+// ── AlertHistoryController  /api/alerts/:alertId/histories ────────────────
 export const ALERT_HISTORY = {
-  /** Paginated logs — supports ?deviceId=&severity=&page=&size= */
   LIST: '/alerts/history',
+  BY_ALERT: (alertId: string) => `/alerts/${alertId}/histories`,
   DETAIL: (id: string) => `/alerts/history/${id}`,
 } as const;
 
-// ── AlertSuppressionController  /api/suppressions ─────────────────────────
+// ── AlertSuppressionController  /api/devices/:deviceId/suppressions ───────
 export const SUPPRESSIONS = {
+  LIST_BY_DEVICE: (deviceId: string) => `/devices/${deviceId}/suppressions`,
+  CREATE_FOR_DEVICE: (deviceId: string) => `/devices/${deviceId}/suppressions`,
+  DEACTIVATE: (id: string) => `/suppressions/${id}/deactivate`,
+  // Legacy aliases kept for compatibility
   LIST: '/suppressions',
-  CREATE: '/suppressions',          // body: { device_id, mute_until }
+  CREATE: '/suppressions',
   DETAIL: (id: string) => `/suppressions/${id}`,
   UPDATE: (id: string) => `/suppressions/${id}`,
   DELETE: (id: string) => `/suppressions/${id}`,

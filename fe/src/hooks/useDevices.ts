@@ -1,10 +1,10 @@
 /**
  * hooks/useDevices.ts
- * CRUD operations + Cooking Mode toggle for ESP32 device list.
+ * CRUD operations + Lab Maintenance Mode toggle for ESP32 device list.
  */
 import { useState, useEffect, useCallback } from 'react';
 import { deviceService } from '@/api/deviceService';
-import type { Device, CreateDevicePayload, UpdateDevicePayload, CookingModePayload } from '@/types/device';
+import type { Device, CreateDevicePayload, UpdateDevicePayload, LabModePayload } from '@/types/device';
 
 interface UseDevicesResult {
   devices: Device[];
@@ -14,7 +14,7 @@ interface UseDevicesResult {
   createDevice: (payload: CreateDevicePayload) => Promise<void>;
   updateDevice: (id: string, payload: UpdateDevicePayload) => Promise<void>;
   deleteDevice: (id: string) => Promise<void>;
-  toggleCookingMode: (id: string, payload: CookingModePayload) => Promise<void>;
+  toggleLabMode: (id: string, payload: LabModePayload) => Promise<void>;
 }
 
 export function useDevices(): UseDevicesResult {
@@ -51,10 +51,10 @@ export function useDevices(): UseDevicesResult {
     setDevices((prev) => prev.filter((d) => d.id !== id));
   };
 
-  const toggleCookingMode = async (id: string, payload: CookingModePayload) => {
-    const updated = await deviceService.toggleCookingMode(id, payload);
+  const toggleLabMode = async (id: string, payload: LabModePayload) => {
+    const updated = await deviceService.toggleLabMode(id, payload);
     setDevices((prev) => prev.map((d) => (d.id === id ? updated : d)));
   };
 
-  return { devices, isLoading, error, refetch: fetch, createDevice, updateDevice, deleteDevice, toggleCookingMode };
+  return { devices, isLoading, error, refetch: fetch, createDevice, updateDevice, deleteDevice, toggleLabMode };
 }

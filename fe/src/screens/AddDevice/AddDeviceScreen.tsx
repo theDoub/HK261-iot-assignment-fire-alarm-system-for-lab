@@ -211,7 +211,7 @@ export function AddDeviceScreen() {
                     </View>
                     <TextInput
                       style={styles.input}
-                      placeholder="e.g. Kitchen Smoke Detector"
+                      placeholder="e.g. Lab Temperature Node (AM2301B)"
                       placeholderTextColor="#4a5568"
                       value={deviceName}
                       onChangeText={(v) => { setDeviceName(v); if (nameError) setNameError(null); }}
@@ -239,7 +239,7 @@ export function AddDeviceScreen() {
                     </View>
                     <TextInput
                       style={styles.input}
-                      placeholder="e.g. First Floor Kitchen"
+                      placeholder="e.g. Lab H6-402 — Bench A"
                       placeholderTextColor="#4a5568"
                       value={location}
                       onChangeText={(v) => { setLocation(v); if (locationError) setLocationError(null); }}

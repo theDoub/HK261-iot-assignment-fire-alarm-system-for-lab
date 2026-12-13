@@ -1,7 +1,7 @@
 /**
  * api/suppressionService.ts
  * Interfaces with AlertSuppressionController (/api/suppressions)
- * Manages "Cooking Mode" mute timers using mute_until parameter.
+ * Manages "Lab Maintenance Mode" mute timers using mute_until parameter.
  */
 import client from './client';
 import { SUPPRESSIONS } from './endpoints';

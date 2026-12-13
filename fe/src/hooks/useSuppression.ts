@@ -1,6 +1,6 @@
 /**
  * hooks/useSuppression.ts
- * Manages Cooking Mode mute timers via AlertSuppressionController.
+ * Manages Lab Maintenance Mode mute timers via AlertSuppressionController.
  */
 import { useState, useCallback } from 'react';
 import { suppressionService } from '@/api/suppressionService';
@@ -11,10 +11,10 @@ export function useSuppression() {
   const [error, setError] = useState<string | null>(null);
 
   /**
-   * Activates Cooking Mode for a device for a given duration in minutes.
+   * Activates Lab Maintenance Mode for a device for a given duration in minutes.
    * Constructs mute_until timestamp and posts to /api/suppressions.
    */
-  const activateCookingMode = useCallback(
+  const activateLabMode = useCallback(
     async (deviceId: string, durationMinutes: MuteDuration) => {
       setIsLoading(true);
       setError(null);
@@ -23,7 +23,7 @@ export function useSuppression() {
         const payload: CreateSuppressionPayload = { device_id: deviceId, mute_until: muteUntil };
         return await suppressionService.createSuppression(payload);
       } catch (e: any) {
-        setError(e?.message ?? 'Failed to activate cooking mode');
+        setError(e?.message ?? 'Failed to activate lab maintenance mode');
         throw e;
       } finally {
         setIsLoading(false);
@@ -32,17 +32,17 @@ export function useSuppression() {
     [],
   );
 
-  const deactivateCookingMode = useCallback(async (suppressionId: string) => {
+  const deactivateLabMode = useCallback(async (suppressionId: string) => {
     setIsLoading(true);
     try {
       await suppressionService.deleteSuppression(suppressionId);
     } catch (e: any) {
-      setError(e?.message ?? 'Failed to deactivate cooking mode');
+      setError(e?.message ?? 'Failed to deactivate lab maintenance mode');
       throw e;
     } finally {
       setIsLoading(false);
     }
   }, []);
 
-  return { activateCookingMode, deactivateCookingMode, isLoading, error };
+  return { activateLabMode, deactivateLabMode, isLoading, error };
 }

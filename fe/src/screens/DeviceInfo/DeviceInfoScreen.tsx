@@ -1,8 +1,8 @@
 /**
  * screens/DeviceInfo/DeviceInfoScreen.tsx
  * Mockup: devices-info-page.png
- * Detail panel for a single ESP32 node + Cooking Mode mute duration toggle.
- * API: GET /api/devices/:id | PATCH /api/devices/:id/cooking-mode | POST /api/suppressions
+ * Detail panel for a single ESP32 lab node + Lab Maintenance Mode mute toggle.
+ * API: GET /api/devices/:id | PATCH /api/devices/:id/lab-mode | POST /api/suppressions
  */
 import React, { useState, useEffect, useRef } from 'react';
 import {
@@ -56,7 +56,7 @@ export function DeviceInfoScreen() {
     fetchDevice();
   }, [params.deviceId]);
 
-  // Implement the Automatic Countdown Timer (Core Cooking Logic)
+  // Implement the Automatic Countdown Timer (Lab Maintenance Mode)
   useEffect(() => {
     if (device?.isMuted && device?.muteUntil) {
       const targetTime = new Date(device.muteUntil).getTime();
@@ -95,22 +95,22 @@ export function DeviceInfoScreen() {
   const handleCountdownExpiry = async () => {
     if (!device) return;
     try {
-      const updated = await deviceService.toggleCookingMode(device.id, { enabled: false });
+      const updated = await deviceService.toggleLabMode(device.id, { enabled: false });
       setDevice(updated);
       Alert.alert(
         'Safety Restored',
-        'Cooking Mode has expired. Real-time fire and smoke safety monitoring is now active on this node.'
+        'Lab Maintenance Mode has expired. Real-time fire and smoke safety monitoring is now active on this node.'
       );
     } catch (e) {
-      console.error('Failed to auto-reset cooking mode:', e);
+      console.error('Failed to auto-reset lab maintenance mode:', e);
     }
   };
 
-  const handleDeactivateCookingMode = async () => {
+  const handleDeactivateLabMode = async () => {
     if (!device) return;
     try {
       setIsLoading(true);
-      const updated = await deviceService.toggleCookingMode(device.id, { enabled: false });
+      const updated = await deviceService.toggleLabMode(device.id, { enabled: false });
       setDevice(updated);
       Alert.alert('Success', 'Safety monitoring restored. Real-time alerts are active.');
     } catch (e: any) {
@@ -125,17 +125,17 @@ export function DeviceInfoScreen() {
     try {
       setIsLoading(true);
       const muteUntil = new Date(Date.now() + durationMinutes * 60 * 1000).toISOString();
-      const updated = await deviceService.toggleCookingMode(device.id, {
+      const updated = await deviceService.toggleLabMode(device.id, {
         enabled: true,
         muteUntil,
       });
       setDevice(updated);
       Alert.alert(
-        'Cooking Mode Enabled',
-        `Alerts muted for this device for the next ${durationMinutes} minutes.`
+        'Lab Maintenance Mode Enabled',
+        `Alerts muted for this lab node for the next ${durationMinutes} minutes.`
       );
     } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'Failed to activate Cooking Mode.');
+      Alert.alert('Error', e?.message ?? 'Failed to activate Lab Maintenance Mode.');
     } finally {
       setIsLoading(false);
     }
@@ -273,14 +273,14 @@ export function DeviceInfoScreen() {
         </LinearGradient>
 
         <View style={styles.bodyContent}>
-          {/* Prominent Yellow Warning Notice for Cooking Mode */}
+          {/* Prominent Yellow Warning Notice for Lab Maintenance Mode */}
           {device.isMuted && (
             <View style={styles.noticeBanner}>
               <View style={styles.noticeIconBg}>
                 <Feather name="bell-off" size={18} color="#ea580c" />
               </View>
               <View style={styles.noticeInfo}>
-                <Text style={styles.noticeTitle}>Cooking Mode Active</Text>
+                <Text style={styles.noticeTitle}>Lab Maintenance Mode Active</Text>
                 <Text style={styles.noticeText}>
                   Alerts Muted for the next <Text style={styles.noticeTimer}>{formatTimeLeft(timeLeft)}</Text>
                 </Text>
@@ -386,11 +386,11 @@ export function DeviceInfoScreen() {
             {device.isMuted ? (
               <TouchableOpacity
                 style={[styles.secondaryActionBtn, styles.deactivateMuteBtn]}
-                onPress={handleDeactivateCookingMode}
+                onPress={handleDeactivateLabMode}
                 activeOpacity={0.8}
               >
                 <Feather name="bell" size={16} color="#374151" style={{ marginRight: 8 }} />
-                <Text style={styles.deactivateMuteText}>Enable Alerts / End Cooking Mode</Text>
+                <Text style={styles.deactivateMuteText}>Enable Alerts / End Lab Mode</Text>
               </TouchableOpacity>
             ) : (
               <TouchableOpacity
