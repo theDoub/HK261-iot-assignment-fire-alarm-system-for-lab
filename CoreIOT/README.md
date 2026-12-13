@@ -11,15 +11,16 @@ Cloud configuration and simulation handover for the Lab Fire Alarm System (Thing
    - Import `fire_alarm_detection.json` under **Rule chains** (non-root rule chain).
    - Open the existing **Root Rule Chain**, add a **Rule Chain** flow node pointing to `Fire Alarm Detection`, and connect **Save Timeseries** (`Success`) → **Fire Alarm Detection** so each `POST_TELEMETRY_REQUEST` is routed once while keeping normal timeseries storage intact. Do not replace the Root Rule Chain. `root_rule_chain.json` is the Root Rule Chain exported from the configured CoreIOT tenant, for reference; its Rule Chain node stores that tenant's `Fire Alarm Detection` id, so in another tenant reselect the target chain in that node instead of importing the file as-is.
    - **Calibrate `SMOKE_THRESHOLD`:** In `Calculate Alarm State`, `TEMP_THRESHOLD = 40` and `SMOKE_THRESHOLD = 400` are provisional demo values. Measure the real SEN0570 after a 5-minute warm-up and set the rule chain and firmware thresholds from §3.1; do not copy the simulator's numbers as physical calibration.
-   - **Provision the once-per-incident Notification (T13):** `Notify Fire Alarm` is a genuine `TbNotificationNode` wired to the **`Created`** relation of `Create Fire Alarm`, so one fire episode notifies once and later `Updated` samples never reach it. ThingsBoard stores the template and target as tenant UUIDs, so the portable export keeps all-zero placeholders; provisioning is a manual UI step plus an offline patch:
+   - **Provision the once-per-incident Notification (T13):** Both `Notify Fire Alarm` (`TbNotificationNode`) and `Build Discord Alert` → `Send Discord Notification` (`TbRestApiCallNode`) are wired to the **`Created`** relation of `Create Fire Alarm`, so one fire episode notifies once and later `Updated` samples never reach them. ThingsBoard stores the template/target as tenant UUIDs and the Discord Webhook URL is kept as a placeholder in git; provisioning is a manual UI step plus an offline patch:
      1. In the CoreIOT UI create the `Fire Alarm Critical Notification` **Rule node** notification template and the `Fire Alarm Operators` **platform users** notification target.
-     2. Patch the export offline and import the result under **Rule chains**:
+     2. *(For Discord)* In your Discord server channel, go to **Edit Channel → Integrations → Webhooks → New Webhook** and copy the Webhook URL. Never commit the real Webhook URL.
+     3. Patch the export offline and import the result under **Rule chains**:
         ```bash
-        python3 configure_notifications.py --template-id <template-uuid> --target-id <target-uuid>
+        python3 configure_notifications.py --template-id <template-uuid> --target-id <target-uuid> --discord-webhook "<discord-webhook-url>"
         ```
         The script makes no network calls and touches no tenant state. It writes `fire_alarm_detection.provisioned.json` by default (use `--output <file>` for another path, `--force` to overwrite); `--print-only` is still accepted but is now a no-op.
-     - Manual alternative: open `Notify Fire Alarm`, select the template and target, save.
-     - If you import the committed JSON before provisioning, delete the `Notify Fire Alarm` node first; everything else in the chain is tenant-independent.
+     - Manual alternative: open `Notify Fire Alarm` (select template/target) and `Send Discord Notification` (paste the Discord Webhook URL), then save.
+     - If you import the committed JSON before provisioning, delete `Notify Fire Alarm` or replace the placeholder Discord URL first; everything else in the chain is tenant-independent.
 3. **Import Dashboard (`lab_fire_alarm_system.json`):**
    - Import `lab_fire_alarm_system.json` under **Dashboards**.
    - Every widget binds through two `entityName` aliases (`Fire Sensor` → `Fire_Sensor_Test`, `Fire Actuator` → `Fire_Actuator_Test`), so no hardcoded device UUIDs need manual per-widget rebinding as long as the device names match.

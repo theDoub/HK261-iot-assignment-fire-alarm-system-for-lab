@@ -322,6 +322,53 @@
           "layoutX": 60,
           "layoutY": 875
         }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
+        "name": "Build Discord Alert",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "var details = msg.details || {};\nvar reason = details.reason || \"Three consecutive abnormal readings\";\nvar discordPayload = {\n    content: \"🔥 **[LAB FIRE ALARM] Fire / Overheat Alert Detected!**\\n\" +\n        \"• **Status:** `FIRE_ALARM`\\n\" +\n        \"• **Severity:** `\" + (msg.severity || \"CRITICAL\") + \"`\\n\" +\n        \"• **Trigger:** \" + reason + \"\\n\" +\n        \"Please inspect the laboratory immediately and acknowledge or mute via CoreIOT / Local UI.\"\n};\n\nreturn {\n    msg: discordPayload,\n    metadata: metadata,\n    msgType: msgType\n};",
+          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+        },
+        "additionalInfo": {
+          "description": "Format once-per-incident English alert message for Discord Webhook (T13).",
+          "layoutX": 520,
+          "layoutY": 815
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.rest.TbRestApiCallNode",
+        "name": "Send Discord Notification",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "restEndpointUrlPattern": "https://discord.com/api/webhooks/000000000000000000/REPLACE_WITH_DISCORD_WEBHOOK_TOKEN",
+          "requestMethod": "POST",
+          "useSimpleClientHttpFactory": false,
+          "readTimeoutMs": 5000,
+          "maxParallelRequestsCount": 0,
+          "headers": {
+            "Content-Type": "application/json"
+          },
+          "useRedisQueueForMsgPersistence": false,
+          "trimQueue": false,
+          "maxQueueSize": 0,
+          "credentials": {
+            "type": "anonymous"
+          }
+        },
+        "additionalInfo": {
+          "description": "Send one Discord message per Created fire alarm (T13); patch webhook URL before importing.",
+          "layoutX": 520,
+          "layoutY": 925
+        }
       }
     ],
     "connections": [
@@ -366,6 +413,11 @@
         "type": "Created"
       },
       {
+        "fromIndex": 6,
+        "toIndex": 14,
+        "type": "Created"
+      },
+      {
         "fromIndex": 7,
         "toIndex": 8,
         "type": "True"
@@ -389,6 +441,11 @@
         "fromIndex": 13,
         "toIndex": 9,
         "type": "True"
+      },
+      {
+        "fromIndex": 14,
+        "toIndex": 15,
+        "type": "Success"
       }
     ],
     "ruleChainConnections": null
