@@ -12,8 +12,11 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useDevices } from '@/hooks/useDevices';
-import { deviceService } from '@/api/deviceService';
+import { getErrorMessage } from '@/api/errors';
+import DisableAlertModal from '@/screens/DeviceInfo/DisableAlertModal';
+import { formatMuteCountdown } from '@/utils/alertHelpers';
 import type { Device } from '@/types/device';
+import type { MuteDuration } from '@/types/suppression';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '@/types/navigation';
 import { Feather } from '@expo/vector-icons';
@@ -23,7 +26,7 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 
 export function DevicesScreen() {
   const navigation = useNavigation<Nav>();
-  const { devices, isLoading, refetch } = useDevices();
+  const { devices, isLoading, refetch, deleteDevice, muteDevice, unmuteDevice } = useDevices();
   const insets = useSafeAreaInsets();
   
   useFocusEffect(
@@ -34,16 +37,28 @@ export function DevicesScreen() {
 
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  // Device awaiting a mute duration pick
+  const [muteTarget, setMuteTarget] = useState<Device | null>(null);
 
-  const handleToggleLabMode = async (deviceId: string, currentMutedState: boolean) => {
-    setTogglingId(deviceId);
+  const handleConfirmMute = async (durationMinutes: number) => {
+    if (!muteTarget) return;
+    setTogglingId(muteTarget.id);
     try {
-      await deviceService.toggleLabMode(deviceId, { enabled: !currentMutedState });
-      await refetch();
-      Alert.alert('Success', 'Lab node alert status updated successfully.');
-    } catch (e: any) {
-      const msg = e?.response?.data?.message ?? e?.message ?? 'Failed to update alert state.';
-      Alert.alert('Action Failed', msg);
+      await muteDevice(muteTarget.id, durationMinutes as MuteDuration);
+      Alert.alert('Alerts Disabled', `Alerts muted for ${durationMinutes} minutes.`);
+    } catch (e) {
+      Alert.alert('Action Failed', getErrorMessage(e, 'Failed to disable alerts.'));
+    } finally {
+      setTogglingId(null);
+    }
+  };
+
+  const handleUnmute = async (item: Device) => {
+    setTogglingId(item.id);
+    try {
+      await unmuteDevice(item.id);
+    } catch (e) {
+      Alert.alert('Action Failed', getErrorMessage(e, 'Failed to re-enable alerts.'));
     } finally {
       setTogglingId(null);
     }
@@ -61,10 +76,9 @@ export function DevicesScreen() {
           onPress: async () => {
             setDeletingId(deviceId);
             try {
-              await deviceService.deleteDevice(deviceId);
-              await refetch();
-            } catch (e: any) {
-              Alert.alert('Error', e?.message ?? 'Failed to remove device.');
+              await deleteDevice(deviceId);
+            } catch (e) {
+              Alert.alert('Error', getErrorMessage(e, 'Failed to remove device.'));
             } finally {
               setDeletingId(null);
             }
@@ -135,15 +149,14 @@ export function DevicesScreen() {
           </View>
         </View>
 
-        {/* Dynamic primary trigger button (Mute / Unmute Lab Maintenance Mode) */}
+        {/* Device-scoped timed mute / re-enable alerts */}
         <TouchableOpacity
           style={[
             styles.toggleBtn,
             item.isMuted ? styles.toggleBtnActive : styles.toggleBtnInactive,
-            !isOnline && styles.btnDisabled
           ]}
-          onPress={() => handleToggleLabMode(item.id, item.isMuted)}
-          disabled={!isOnline || isToggling}
+          onPress={() => (item.isMuted ? handleUnmute(item) : setMuteTarget(item))}
+          disabled={isToggling}
           activeOpacity={0.8}
         >
           {isToggling ? (
@@ -152,7 +165,9 @@ export function DevicesScreen() {
             <>
               <Feather name="bell-off" size={14} color={item.isMuted ? '#4caf50' : '#ffffff'} />
               <Text style={[styles.toggleBtnText, { color: item.isMuted ? '#4caf50' : '#ffffff' }]}>
-                {item.isMuted ? 'Acknowledge & Reactivate' : 'Mute Sensor Warnings'}
+                {item.isMuted
+                  ? `Enable Alerts${item.muteUntil ? ` (${formatMuteCountdown(item.muteUntil)})` : ''}`
+                  : 'Mute Sensor Warnings'}
               </Text>
             </>
           )}

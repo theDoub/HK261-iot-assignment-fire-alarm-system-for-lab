@@ -97,9 +97,11 @@ bool AlarmLogic::handleCommand(const char* payload, size_t len, char* ackOut, si
   const JsonVariantConst params = doc["params"];
   const bool isAlarm = method == JsonString("setAlarm");
   const bool isBuzzer = method == JsonString("setBuzzer");
+  const JsonVariantConst muted = params["muted"];
   const bool valid = idOk && (isAlarm ? params.is<JsonObjectConst>() &&
                                           params["buzzerStatus"].is<bool>() &&
-                                          params["ledStatus"].is<bool>()
+                                          params["ledStatus"].is<bool>() &&
+                                          (muted.isUnbound() || muted.is<bool>())
                                     : isBuzzer && params.is<bool>());
   if (!valid) {
     writeFailure(ackOut, ackCap, idOk ? id : JsonVariantConst(), "Invalid RPC command");
@@ -107,7 +109,8 @@ bool AlarmLogic::handleCommand(const char* payload, size_t len, char* ackOut, si
   }
 
   if (isAlarm) {
-    setAlarm(params["buzzerStatus"].as<bool>(), params["ledStatus"].as<bool>());
+    setAlarm(params["buzzerStatus"].as<bool>(), params["ledStatus"].as<bool>(),
+             muted.isUnbound() ? Muted::Keep : muted.as<bool>() ? Muted::On : Muted::Off);
   } else {
     setBuzzer(params.as<bool>());
   }
@@ -127,7 +130,7 @@ void AlarmLogic::onGatewayHeartbeat(uint32_t nowMs) {
 }
 
 // Starts the local alarm when the gateway is offline with enough highs already counted. It is a
-// new episode, so it sounds even over a muted cloud alarm.
+// new local episode of its own, so it sounds even over a muted cloud alarm.
 void AlarmLogic::startFallback() {
   if (!online_ && !localAlarm_ && highCount_ == cfg_.requiredCycles) {
     localAlarm_ = true;
@@ -165,8 +168,9 @@ void AlarmLogic::onSmokeCycle(int smokeMv, uint32_t nowMs) {
     // Counted first, so a normal reading at the stale transition cancels the fallback.
     startFallback();
     if (localAlarm_ && normalCount_ == cfg_.requiredCycles) {
+      // The latch belongs to the cloud layer and a local alarm ignores it, so clearing the local
+      // alarm keeps it: a cloud alarm that is still active stays muted.
       localAlarm_ = false;
-      muted_ = false;
     }
   }
   if (before != key()) revision_++;
@@ -189,11 +193,22 @@ uint8_t AlarmLogic::key() const {
                               (static_cast<int>(fireStatus()) << 4));
 }
 
-void AlarmLogic::setAlarm(bool buzzer, bool led) {
+void AlarmLogic::setAlarm(bool buzzer, bool led, Muted mute) {
   const uint8_t before = key();
   cloudBuzzer_ = buzzer;
   cloudLed_ = led;
-  muted_ = false;
+  // Trimming is not a mute: without a latch from the command, any alarm change clears it.
+  switch (mute) {
+    case Muted::Keep:
+      if (!buzzer && !led) muted_ = false;
+      break;
+    case Muted::On:
+      muted_ = true;
+      break;
+    case Muted::Off:
+      muted_ = false;
+      break;
+  }
   if (before != key()) revision_++;
 }
 

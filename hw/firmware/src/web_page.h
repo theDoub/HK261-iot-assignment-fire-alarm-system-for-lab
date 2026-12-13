@@ -20,8 +20,7 @@ dd{margin:0;text-align:right;font-weight:600}
 .bad{color:#b60}
 .stale dl{opacity:.4}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
-button,input{font:inherit;min-height:44px;padding:8px 12px;border-radius:8px}
-input{flex:1;min-width:0;border:1px solid #999}
+button{font:inherit;min-height:44px;padding:8px 12px;border-radius:8px}
 button{border:0;background:#2563eb;color:#fff}
 button:disabled{opacity:.5}
 #msg{min-height:1.4em}
@@ -39,7 +38,6 @@ button:disabled{opacity:.5}
 <dt>Fire status</dt><dd id="fire">n/a</dd>
 <dt>Gateway</dt><dd id="gw">n/a</dd>
 <dt>Broker</dt><dd id="mqtt">n/a</dd>
-<dt>Broker host</dt><dd id="hostView">n/a</dd>
 <dt>Board IP</dt><dd id="ip">n/a</dd>
 <dt>RSSI</dt><dd id="rssi">n/a</dd>
 <dt>Uptime</dt><dd id="uptime">n/a</dd>
@@ -48,17 +46,10 @@ button:disabled{opacity:.5}
 <button id="mute">Mute Buzzer</button>
 <button id="test">Test Buzzer/LED (2s)</button>
 </div>
-<label for="host">Set broker host</label>
-<div class="row">
-<input id="host" maxlength="63" autocomplete="off" inputmode="url">
-<button id="save">Save</button>
-</div>
 <p id="msg" role="status"></p>
 <script>
 const $ = id => document.getElementById(id);
 const buttons = Array.from(document.querySelectorAll("button"));
-// Edits counts every change to the host field; polling only overwrites it once a save has caught up.
-let edits = 0, savedEdits = 0;
 // A POST bumps gen when it starts and holds busy until it settles: a poll that started
 // earlier is discarded (result or failure), and no poll starts while a POST is in flight.
 let gen = 0, busy = false;
@@ -82,8 +73,6 @@ function show(s) {
   $("gw").className = s.gatewayOnline ? "" : "bad";
   $("mqtt").textContent = s.mqttConnected ? "connected" : "disconnected";
   $("mqtt").className = s.mqttConnected ? "" : "bad";
-  $("hostView").textContent = s.mqttHost;
-  if (edits === savedEdits) $("host").value = s.mqttHost;
   $("ip").textContent = s.ip;
   $("rssi").textContent = s.rssi + " dBm";
   $("uptime").textContent = duration(s.uptimeS);
@@ -115,17 +104,13 @@ async function post(path, body, done) {
   gen++;
   buttons.forEach(b => b.disabled = true);
   try {
-    const rev = edits;
     const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
     if (r.ok) {
-      const s = await r.json();
-      // A save makes the server's host current, unless the user kept typing while it was in flight.
-      if (path === "/api/config") savedEdits = rev;
-      show(s);
+      show(await r.json());
       $("msg").textContent = done;
     } else {
       $("msg").textContent = r.status === 409 ? "alarm active, test refused"
-        : r.status === 400 ? "invalid host" : "Request failed (HTTP " + r.status + ")";
+        : "Request failed (HTTP " + r.status + ")";
     }
   } catch (e) {
     unreachable();
@@ -136,8 +121,6 @@ async function post(path, body, done) {
 
 $("mute").onclick = () => post("/api/mute", {}, "Buzzer muted");
 $("test").onclick = () => post("/api/test", {}, "Testing buzzer and LED for 2 s");
-$("save").onclick = () => post("/api/config", {mqttHost: $("host").value.trim()}, "Broker host saved");
-$("host").oninput = () => edits++;
 poll();
 </script>
 </body>

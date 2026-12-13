@@ -1,3 +1,8 @@
+# Per-client topic grants for gateway/mosquitto.conf. One user per client
+# login in gateway/mosquitto.passwd; there is no anonymous access.
+# Each `topic` line covers exactly one pattern. Keep the monitor grants in
+# step with the gateway's when a topic is added.
+
 user gateway
 topic read tele/lab_node1/#
 topic read lab/node2/#
@@ -28,5 +33,11 @@ topic read cmnd/lab_node1_fb/#
 topic read lab/actuator/cmd
 topic read lab/gateway/heartbeat
 
+# Least privilege: the node topics only. `$SYS/#` and other clients' command
+# topics stay unreadable, and this user has no write grant at all.
 user monitor
-topic read #
+topic read tele/lab_node1/#
+topic read stat/lab_node1/#
+topic read lab/node2/#
+topic read lab/actuator/cmd
+topic read lab/gateway/heartbeat

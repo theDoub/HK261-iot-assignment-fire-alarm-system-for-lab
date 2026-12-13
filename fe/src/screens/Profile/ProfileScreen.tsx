@@ -14,6 +14,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useAuth } from '@/contexts/AuthContext';
 import { Feather } from '@expo/vector-icons';
+import { getErrorMessage } from '@/api/errors';
 
 export function ProfileScreen() {
   const { user, logout, refreshProfile } = useAuth();
@@ -38,8 +39,8 @@ export function ProfileScreen() {
     setRefreshing(true);
     try {
       await refreshProfile();
-    } catch (e: any) {
-      const msg = e?.response?.data?.message ?? e?.message ?? 'Failed to update profile telemetry.';
+    } catch (e) {
+      const msg = getErrorMessage(e, 'Failed to update profile telemetry.');
       Alert.alert('Telemetry Update Failed', msg);
     } finally {
       setRefreshing(false);
@@ -68,7 +69,7 @@ export function ProfileScreen() {
       .substring(0, 2);
   };
 
-  const displayName = user?.fullName ?? user?.name ?? 'Secure User';
+  const displayName = user?.fullName ?? 'Secure User';
 
   return (
     <View style={[styles.safeArea, { paddingTop: insets.top > 0 ? insets.top : 20 }]}>
@@ -115,7 +116,7 @@ export function ProfileScreen() {
             </View>
             <View style={styles.cellContent}>
               <Text style={styles.cellLabel}>Phone</Text>
-              <Text style={styles.cellValue}>+84 901234567</Text>
+              <Text style={styles.cellValue}>{user?.phone || 'Not Available'}</Text>
             </View>
           </View>
         </View>

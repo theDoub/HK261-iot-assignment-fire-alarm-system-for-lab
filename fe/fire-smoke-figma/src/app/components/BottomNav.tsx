@@ -72,7 +72,7 @@ export default function BottomNav() {
             }`}
           >
             <User className="w-6 h-6" />
-            <span className="text-xs font-medium">Profile</span>
+            <span className="text-xs font-medium">Settings</span>
           </Link>
         </div>
       </div>

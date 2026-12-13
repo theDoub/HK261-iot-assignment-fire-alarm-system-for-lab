@@ -13,6 +13,7 @@ import uvicorn
 from dotenv import load_dotenv
 
 from api import create_app
+from backend_bridge import BackendBridge
 from config import GatewayConfig
 from coreiot_client import CoreIotGatewayClient
 from local_client import LocalMqttClient
@@ -49,7 +50,7 @@ class GatewayService:
         self._next_heartbeat = now
         self._next_telemetry = now + config.telemetry_interval_sec
         self._next_reconcile = now + config.reconcile_interval_sec
-        self.coreiot = CoreIotGatewayClient(config, self.state, self._handle_coreiot_rpc, self._publish_health)
+        self.coreiot = CoreIotGatewayClient(config, self.state, self._handle_coreiot_rpc, self._on_cloud_ready)
         self.local = LocalMqttClient(
             config=config,
             state=self.state,
@@ -58,17 +59,18 @@ class GatewayService:
             on_node2_status=self._handle_node2_status,
             on_rpc_ack=self._handle_rpc_ack,
         )
+        self.bridge = BackendBridge.from_env(self.state.snapshot, self.mute)
 
-    def _handle_actuator_state(self, state: Node2State) -> None:
+    def _handle_actuator_state(self, report: Node2State) -> None:
         with self._lock:
-            self.state.update_node2_state(state)
+            self.state.update_node2_state(report)
             self.coreiot.publish_telemetry(
                 self.config.actuator_device_name,
-                {"buzzerStatus": state.buzzer_status, "ledStatus": state.led_status},
+                {"buzzerStatus": report.buzzer_status, "ledStatus": report.led_status},
             )
             self.coreiot.publish_attributes(
                 self.config.actuator_device_name,
-                {"fireStatus": state.fire_status, "muted": state.muted, "gatewayOnline": state.gateway_online},
+                {"fireStatus": report.fire_status, "muted": report.muted, "gatewayOnline": report.gateway_online},
             )
 
     def _publish_health(self) -> None:
@@ -77,6 +79,11 @@ class GatewayService:
             self.coreiot.publish_attributes(self.config.sensor_device_name, sensor)
             self.coreiot.publish_attributes(self.config.actuator_device_name, actuator)
 
+    def _on_cloud_ready(self) -> None:
+        self._publish_health()
+        # The cloud may have cleared or muted while this gateway was offline.
+        self._reconcile(self._clock())
+
     def _handle_node1_status(self, online: bool) -> None:
         with self._lock:
             self.state.set_node1_online(online)
@@ -84,9 +91,9 @@ class GatewayService:
 
     def _handle_node2_status(self, online: bool) -> None:
         with self._lock:
-            just_online = self.state.update_node2_status(online)
+            self.state.update_node2_status(online)
             self.coreiot.publish_attributes(self.config.actuator_device_name, {"node2Online": online})
-            if just_online:
+            if online:
                 now = self._clock()
                 self._expire_pending(now)
                 self._reconcile(now)
@@ -98,16 +105,63 @@ class GatewayService:
             self.coreiot.publish_rpc_response(device, rpc_id, {"success": False, "error": str(exc)})
 
     def mute(self) -> dict[str, object]:
-        cmd_id, sent = self._request_command("setBuzzer", False)
+        with self._lock:
+            self.state.apply_local_mute()
+            cmd_id, sent = self._send("setBuzzer", False)
         return {"queued": sent, "cmdId": cmd_id, "method": "setBuzzer", "params": False}
 
     def _request_command(self, method: str, params: Any, rpc_id: Any = None) -> tuple[str, bool]:
+        """Apply a validated cloud command and answer a repeat without resending it."""
+        with self._lock:
+            if method != "setAlarm":
+                self.state.apply_cloud_command(method, params)
+                return self._send(method, params, rpc_id)
+
+            revision = params.get("revision")
+            if self.state.is_stale_revision(revision):
+                self._reply_repeat(rpc_id, {
+                    "success": False, "stale": True, "revision": revision,
+                    "error": "Stale revision ignored",
+                })
+                return "", False
+            changed = self.state.apply_cloud_command(method, params, revision)
+            if not changed and self.state.is_repeat_revision(revision):
+                # The cloud repeats setAlarm every accepted record; never resend it, reset the mute
+                # latch, or supersede a pending command.
+                self._confirm_repeat(rpc_id, revision)
+                return "", False
+            return self._send(method, self._board_params(method, params), rpc_id)
+
+    def _confirm_repeat(self, rpc_id: Any, revision: Any) -> None:
+        """Answer a repeat with observed state only; otherwise reconcile and report it unconfirmed."""
+        now = self._clock()
+        confirmed = self.state.confirmed_outputs(now)
+        if confirmed is not None and confirmed == self.state.desired_outputs():
+            self._reply_repeat(rpc_id, {"success": True, "buzzerStatus": confirmed[0], "ledStatus": confirmed[1]})
+            return
+        # Offline, pending, or a differing report: reconcile (which never supersedes a sent command)
+        # and tell the cloud the outputs are not confirmed yet.
+        self._reconcile(now)
+        self._reply_repeat(rpc_id, {
+            "success": False, "pending": True, "revision": revision,
+            "error": "Actuator outputs not confirmed yet",
+        })
+
+    def _reply_repeat(self, rpc_id: Any, data: dict[str, Any]) -> None:
+        if rpc_id is not None:
+            self.coreiot.publish_rpc_response(self.config.actuator_device_name, rpc_id, data)
+
+    @staticmethod
+    def _board_params(method: str, params: Any) -> Any:
+        """Drop cloud-only fields; the board only honors its own command contract."""
+        if method == "setAlarm":
+            return {key: value for key, value in params.items() if key != "revision"}
+        return params
+
+    def _send(self, method: str, params: Any, rpc_id: Any = None) -> tuple[str, bool]:
         cmd_id = uuid4().hex
         payload = build_actuator_command(cmd_id, method, params)
-        with self._lock:
-            self.state.update_desired(method, params)
-            sent = self._send_command(cmd_id, payload, rpc_id=rpc_id, supersede=True)
-            return cmd_id, sent
+        return cmd_id, self._send_command(cmd_id, payload, rpc_id=rpc_id, supersede=True)
 
     def _send_command(self, cmd_id: str, payload: str, rpc_id: Any = None, *, supersede: bool) -> bool:
         now = self._clock()
@@ -159,11 +213,11 @@ class GatewayService:
         if desired is None or desired.alarm is None:
             return
         buzzer, led = desired.alarm
+        params: dict[str, Any] = {"buzzerStatus": buzzer, "ledStatus": led}
+        if desired.muted:
+            params["muted"] = True  # One atomic command, so a gettimeofday-free board ack cannot race a mute.
         cmd_id = uuid4().hex
-        payload = build_actuator_command(cmd_id, "setAlarm", {"buzzerStatus": buzzer, "ledStatus": led})
-        if self._send_command(cmd_id, payload, supersede=True) and desired.muted:
-            cmd_id = uuid4().hex
-            self._send_command(cmd_id, build_actuator_command(cmd_id, "setBuzzer", False), supersede=False)
+        self._send_command(cmd_id, build_actuator_command(cmd_id, "setAlarm", params), supersede=True)
 
     def _tick(self) -> None:
         with self._lock:
@@ -173,12 +227,14 @@ class GatewayService:
                 if self.state.cloud_is_alive(now):
                     self.local.publish_heartbeat()
 
-            if now >= self._next_telemetry:
+            telemetry_due = now >= self._next_telemetry
+            if telemetry_due:
                 self._next_telemetry = now + self.config.telemetry_interval_sec
-                if self.state.is_coreiot_connected():
-                    values = self.state.take_sensor_telemetry(now)
-                    if values:
-                        self.coreiot.publish_telemetry(self.config.sensor_device_name, values)
+            if self.state.is_coreiot_connected() and telemetry_due:
+                record, sensor_attributes = self.state.take_sensor_telemetry(now, int(time.time() * 1000))
+                if record:
+                    self.coreiot.publish_telemetry(self.config.sensor_device_name, record)
+                self.coreiot.publish_attributes(self.config.sensor_device_name, sensor_attributes)
 
             fault, changed = self.state.evaluate_temp_fault(now)
             if changed:
@@ -199,8 +255,12 @@ class GatewayService:
         self.coreiot.start()
         self.local.start()
         self._bg_thread.start()
+        if self.bridge is not None:
+            self.bridge.start()
 
     def stop(self) -> None:
+        if self.bridge is not None:
+            self.bridge.stop()
         self._stop_event.set()
         self._bg_thread.join()
         self.local.stop()

@@ -1,7 +1,23 @@
+import { useState } from 'react';
 import { Link } from 'react-router';
-import { ArrowLeft, User, Bell, Shield, Settings, LogOut, ChevronRight, Mail, Phone } from 'lucide-react';
+import { ArrowLeft, Server, KeyRound, Plug, Save, CheckCircle2, XCircle } from 'lucide-react';
+import { gatewayOrigin, gatewayToken, setGatewayOrigin, setGatewayToken } from '../api';
+import { useSession } from '../session';
 
 export default function ProfileScreen() {
+  const { snapshot, connectionError, observedAt, devices } = useSession();
+  const [origin, setOrigin] = useState(gatewayOrigin());
+  const [token, setToken] = useState(gatewayToken());
+  const [saved, setSaved] = useState(false);
+
+  const handleSave = (e: React.FormEvent) => {
+    e.preventDefault();
+    setGatewayOrigin(origin);
+    setGatewayToken(token);
+    setSaved(true);
+    setTimeout(() => setSaved(false), 2000);
+  };
+
   return (
     <div className="min-h-screen bg-gray-50">
       <div className="bg-gradient-to-br from-gray-800 to-gray-900 text-white px-6 pt-12 pb-8 rounded-b-3xl">
@@ -11,68 +27,93 @@ export default function ProfileScreen() {
 
         <div className="text-center">
           <div className="inline-flex items-center justify-center w-20 h-20 bg-white/20 rounded-full mb-4">
-            <User className="w-12 h-12 text-white" />
+            <Server className="w-12 h-12 text-white" />
           </div>
-          <h1 className="text-2xl font-bold mb-1">Van A</h1>
-          <p className="text-gray-300">vanang@gmail.com</p>
+          <h1 className="text-2xl font-bold mb-1">Local IoT Gateway</h1>
+          <p className="text-gray-300 text-sm">
+            {connectionError ? 'Unreachable' : snapshot ? 'Connected to gateway.py' : 'Connecting…'}
+            {observedAt ? ` · ${new Date(observedAt).toLocaleTimeString()}` : ''}
+          </p>
         </div>
       </div>
 
       <div className="px-6 py-6">
         <div className="bg-white rounded-xl shadow-sm mb-6 overflow-hidden">
-          <h2 className="font-bold text-gray-900 px-5 pt-5 pb-3">Account Information</h2>
+          <div className="px-5 pt-5 pb-3 flex items-center gap-2">
+            {connectionError ? <XCircle className="w-5 h-5 text-red-500" /> : <CheckCircle2 className="w-5 h-5 text-green-500" />}
+            <h2 className="font-bold text-gray-900">Link status</h2>
+          </div>
           <div className="divide-y divide-gray-100">
-            <div className="px-5 py-4 flex items-center gap-3">
-              <Mail className="w-5 h-5 text-gray-400" />
-              <div className="flex-1">
-                <p className="text-sm text-gray-500">Email</p>
-                <p className="font-medium text-gray-900">vanang@gmail.com</p>
-              </div>
+            <div className="px-5 py-4 text-sm">
+              <p className="text-gray-500 mb-1">Gateway API</p>
+              <p className="font-medium text-gray-900 break-all">{gatewayOrigin()}</p>
+              {connectionError && <p className="text-red-600 mt-1">{connectionError}</p>}
             </div>
-            <div className="px-5 py-4 flex items-center gap-3">
-              <Phone className="w-5 h-5 text-gray-400" />
-              <div className="flex-1">
-                <p className="text-sm text-gray-500">Phone</p>
-                <p className="font-medium text-gray-900">+1 (555) 123-4567</p>
-              </div>
+            <div className="px-5 py-4 text-sm">
+              <p className="text-gray-500 mb-1">CoreIOT cloud session</p>
+              <p className="font-medium text-gray-900">
+                {snapshot ? (snapshot.coreiotConnected ? 'Connected' : 'Disconnected') : 'unknown'}
+              </p>
             </div>
+            {devices.map(device => (
+              <div key={device.id} className="px-5 py-4 text-sm flex justify-between">
+                <span className="text-gray-500">{device.name}</span>
+                <span className={`font-medium ${
+                  device.readiness === 'fresh' ? 'text-green-600' : device.readiness === 'stale' ? 'text-orange-600' : 'text-gray-500'
+                }`}>
+                  {device.readiness}
+                </span>
+              </div>
+            ))}
           </div>
         </div>
 
-        <div className="bg-white rounded-xl shadow-sm mb-6 overflow-hidden">
-          <h2 className="font-bold text-gray-900 px-5 pt-5 pb-3">Settings</h2>
-          <div className="divide-y divide-gray-100">
-            <button className="w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50 active:bg-gray-100 transition">
-              <div className="flex items-center gap-3">
-                <Bell className="w-5 h-5 text-gray-600" />
-                <span className="font-medium text-gray-900">Notifications</span>
-              </div>
-              <ChevronRight className="w-5 h-5 text-gray-400" />
-            </button>
-            <button className="w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50 active:bg-gray-100 transition">
-              <div className="flex items-center gap-3">
-                <Shield className="w-5 h-5 text-gray-600" />
-                <span className="font-medium text-gray-900">Security</span>
-              </div>
-              <ChevronRight className="w-5 h-5 text-gray-400" />
-            </button>
-            <button className="w-full px-5 py-4 flex items-center justify-between hover:bg-gray-50 active:bg-gray-100 transition">
-              <div className="flex items-center gap-3">
-                <Settings className="w-5 h-5 text-gray-600" />
-                <span className="font-medium text-gray-900">Preferences</span>
-              </div>
-              <ChevronRight className="w-5 h-5 text-gray-400" />
-            </button>
-          </div>
-        </div>
+        <form onSubmit={handleSave} className="bg-white rounded-xl shadow-sm mb-6 overflow-hidden">
+          <h2 className="font-bold text-gray-900 px-5 pt-5 pb-3">Gateway connection</h2>
+          <div className="px-5 pb-5 space-y-4">
+            <label className="block">
+              <span className="flex items-center gap-2 text-sm text-gray-500 mb-2">
+                <Plug className="w-4 h-4" /> API origin
+              </span>
+              <input
+                type="url"
+                value={origin}
+                onChange={(e) => setOrigin(e.target.value)}
+                placeholder="http://127.0.0.1:8000"
+                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-transparent transition"
+                required
+              />
+            </label>
 
-        <button className="w-full bg-red-50 hover:bg-red-100 active:bg-red-200 text-red-600 py-3.5 rounded-xl font-medium transition-all flex items-center justify-center gap-2">
-          <LogOut className="w-5 h-5" />
-          Log Out
-        </button>
+            <label className="block">
+              <span className="flex items-center gap-2 text-sm text-gray-500 mb-2">
+                <KeyRound className="w-4 h-4" /> X-Gateway-Token (optional)
+              </span>
+              <input
+                type="password"
+                autoComplete="off"
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                placeholder="Leave empty when GATEWAY_API_TOKEN is unset"
+                className="w-full px-4 py-3 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-500 focus:border-transparent transition"
+              />
+            </label>
+
+            <button
+              type="submit"
+              className="w-full bg-red-500 hover:bg-red-600 active:bg-red-700 text-white py-3.5 rounded-xl font-medium shadow-lg hover:shadow-xl transition-all transform active:scale-95 flex items-center justify-center gap-2"
+            >
+              {saved ? <CheckCircle2 className="w-5 h-5" /> : <Save className="w-5 h-5" />}
+              {saved ? 'Saved' : 'Save & reconnect'}
+            </button>
+            <p className="text-xs text-gray-500">
+              Stored in this browser's localStorage only. The token is sent as the X-Gateway-Token header; it is never built into the bundle.
+            </p>
+          </div>
+        </form>
 
         <p className="text-center text-sm text-gray-500 mt-8">
-          Smart Fire Alert v1.0.0
+          Fire Alarm Lab · T10 Local Gateway UI
         </p>
       </div>
     </div>

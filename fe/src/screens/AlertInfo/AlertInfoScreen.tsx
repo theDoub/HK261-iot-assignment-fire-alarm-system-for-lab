@@ -13,6 +13,7 @@ import {
 import { useRoute, useNavigation, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { alertService } from '@/api/alertService';
+import { getErrorMessage } from '@/api/errors';
 import { useAlertContext } from '@/contexts/AlertContext';
 import type { RootStackParamList } from '@/types/navigation';
 import type { Alert as AlertModel } from '@/types/alert';
@@ -40,8 +41,8 @@ export function AlertInfoScreen() {
         try {
           const data = await alertService.getAlert(alertId);
           setAlert(data);
-        } catch (e: any) {
-          setErrorText(e?.message ?? 'Failed to load telemetry alert details.');
+        } catch (e) {
+          setErrorText(getErrorMessage(e, 'Failed to load telemetry alert details.'));
         } finally {
           setIsLoading(false);
         }
@@ -77,18 +78,19 @@ export function AlertInfoScreen() {
     };
   }, [severity]);
 
-  const handleAcknowledge = async () => {
+  const handleResolve = async () => {
     try {
       const id = alertId ?? alert?.id;
       if (!id) {
         Alert.alert('Error', 'Unable to resolve dynamic Alert ID.');
         return;
       }
-      await alertService.acknowledgeAlert(id);
+      // The backend has no acknowledgement state; this action resolves the incident.
+      await alertService.updateAlertStatus(id, 'RESOLVED', 'Resolved from mobile app');
       dismissDangerAlert();
       navigation.goBack();
-    } catch (e: any) {
-      Alert.alert('Acknowledgment Failed', e?.response?.data?.message ?? e?.message ?? 'Network error.');
+    } catch (e) {
+      Alert.alert('Resolve Failed', getErrorMessage(e, 'Network error.'));
     }
   };
 
@@ -221,11 +223,11 @@ export function AlertInfoScreen() {
         <View style={styles.actionSection}>
           <TouchableOpacity
             style={[styles.acknowledgeButton, { backgroundColor: themeColor }]}
-            onPress={handleAcknowledge}
+            onPress={handleResolve}
             activeOpacity={0.85}
           >
             <Feather name="check" size={20} color="#ffffff" style={styles.actionIcon} />
-            <Text style={styles.acknowledgeButtonText}>Acknowledge Threat</Text>
+            <Text style={styles.acknowledgeButtonText}>Resolve Incident</Text>
           </TouchableOpacity>
 
           <TouchableOpacity

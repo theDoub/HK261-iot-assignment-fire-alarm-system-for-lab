@@ -14,8 +14,9 @@ local rule.
   applied or rejected command on `lab/node2/ack`.
 - Treats the gateway as alive only while heartbeats keep arriving on `lab/gateway/heartbeat`. Without
   them it raises its own alarm from the smoke rule, and with no alarm it shows the ring dim yellow.
-- Serves a self-contained page on port 80 (status, mute, 2 s self-test, broker host). No external
-  assets, because the hotspot may have no internet.
+- Serves a self-contained page on port 80 (status, mute, 2 s self-test). No external assets, because
+  the hotspot may have no internet. The page cannot change the broker host or the credentials: both
+  are fixed in `secrets.h`, so a hotspot user can never redirect the node's login to another host.
 
 ### Tasks
 
@@ -25,13 +26,21 @@ All values are in `include/config.h`. The safety and ring tasks share core 1 wit
 |---|---|---|---|---|
 | `safety` | 2 | 4096 B | 1 | Smoke sampling (1 s), alarm cycle (5 s), gateway refresh on every wake, self-test timeout (2 s), buzzer |
 | `ring` | 1 | 2048 B | 1 | Waits on a one-slot colour queue and writes the ring |
-| Arduino `loop` (priority 1) | 1 | — | 1 | Web server, MQTT loop, publishes |
+| `web` | 1 | 8192 B | 1 | `server.handleClient()` on its own socket, polled every 10 ms |
+| `mqtt` | 1 | 8192 B | 0 | MQTT connect, `loop()`, publishes and acks |
+| Arduino `loop` (priority 1) | 1 | — | 1 | Idles |
 
 The safety task sleeps until the next sample, the next cycle or the end of a self-test, whichever is
-first, and is also woken by a notification from the loop after a command, a mute or a heartbeat. It
-reads the ADC outside the state mutex and takes every decision time under it. The loop hands the ring
-its colour through `xQueueOverwrite` and never waits for the ring. If the safety or ring task cannot
-be created the board restarts rather than lose the local alarm.
+first, and is also woken by a notification from a network task after a command, a mute or a heartbeat.
+It reads the ADC outside the state mutex and takes every decision time under it. The safety task hands
+the ring its colour through `xQueueOverwrite` and never waits for the ring. If the safety or ring task
+cannot be created the board restarts rather than lose the local alarm.
+
+The web and MQTT tasks own one socket each, on the core the safety task does not use: a connect or a
+packet write blocked on a dead broker stalls the MQTT task only, and the page keeps answering. The web
+task never reads or writes the MQTT socket; the MQTT task publishes the connectivity flag it stores
+under the state mutex. A mute taken from the page wakes the MQTT task, which publishes the new state
+within one poll interval.
 
 ## Wiring
 
@@ -58,12 +67,12 @@ the "TO VERIFY" lines and the wiring order live in [`../hardware_docs/`](../hard
    broker password). Create that login using [`gateway/mosquitto.conf`](../../gateway/mosquitto.conf)
    and flash the board before switching the broker to authenticated mode. The gitignored `secrets.h`
    and both MQTT credential settings are required at build time. An empty username connects
-   anonymously, which this broker rejects. The broker host is only the first-boot default: it is
-   read from NVS afterwards and can be changed from the page.
+   anonymously, which this broker rejects. The broker host is fixed at build time, so the board never
+   sends its login to a host chosen at runtime.
 2. Adjust `include/config.h` for the hardware: pins, `NUM_LEDS`, `BUZZER_ACTIVE_HIGH`,
    `LOCAL_SMOKE_THRESHOLD_MV`, `LED_BRIGHTNESS`. TCP connect and socket timeouts and the MQTT buffer
    size are there too.
-3. Changing the Wi-Fi or MQTT credentials needs a reflash. A new broker host does not.
+3. Changing Wi-Fi, the broker host or the MQTT credentials needs a reflash.
 
 ## Commands
 
@@ -101,7 +110,7 @@ socket timeout 1 s, TCP connect timeout 1 s, clean session.
 
 | Direction | Topic | QoS / retain | Payload |
 |---|---|---|---|
-| Publish | `lab/node2/state` | QoS 0, not retained | `{"smoke":420,"buzzerStatus":false,"ledStatus":false,"fireStatus":"NORMAL","muted":false,"gatewayOnline":true}` |
+| Publish | `lab/node2/state` | QoS 0, not retained | `{"sampleId":"a1f3c9-15000","smoke":420,"buzzerStatus":false,"ledStatus":false,"fireStatus":"NORMAL","muted":false,"gatewayOnline":true}` |
 | Subscribe | `lab/actuator/cmd` | QoS 1 | `{"id":17,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true}}` or `{"id":18,"method":"setBuzzer","params":false}` |
 | Publish | `lab/node2/ack` | QoS 0, not retained | `{"id":17,"success":true,"buzzerStatus":true,"ledStatus":true}` or `{"id":null,"success":false,"error":"Invalid RPC command"}` |
 | Subscribe | `lab/gateway/heartbeat` | QoS 0 | Any payload; only its arrival matters |
@@ -111,6 +120,7 @@ State fields:
 
 | Field | Value |
 |---|---|
+| `sampleId` | Boot id plus the ADC cycle the `smoke` value belongs to, e.g. `a1f3c9-15000`. Unique per boot and cycle; repeated unchanged by every publish until the next cycle, so the gateway records a reading once even when actuator changes publish more often |
 | `smoke` | Last averaged smoke reading in mV, or `-1` before the first sample and when no sample in the batch was valid |
 | `buzzerStatus` / `ledStatus` | Outputs after the mute latch and the local alarm |
 | `fireStatus` | `NORMAL`, `FIRE_ALARM` (cloud outputs on) or `LOCAL_ALARM` (local smoke rule) |
@@ -133,9 +143,13 @@ pass, because its revision was not recorded.
 - Payloads must be **under 512 bytes**. A payload of 512 bytes or more is dropped before parsing, with
   a log line and no ack. The MQTT packet buffer is 534 bytes (`MQTT_BUFFER_SIZE`), which carries the
   16-character topic and QoS 1 framing on top of a 511-byte payload.
-- `setAlarm` needs a `params` object with boolean `buzzerStatus` and `ledStatus`. `setBuzzer` needs a
-  boolean `params`. A JSON root that is not an object, unparsable JSON, or text after the value answers
-  `"Invalid JSON request"`; a wrong `id`, method or params shape answers `"Invalid RPC command"`.
+- `setAlarm` needs a `params` object with boolean `buzzerStatus` and `ledStatus`, plus an optional
+  boolean `muted`. `muted` latches or clears the mute in the same step, so a restore command can set
+  the alarm and its mute atomically and the buzzer never sounds in between. Without `muted`, a
+  `setAlarm` that keeps an alarm active leaves the mute as it is (a repeated telemetry restore must not
+  undo it); one that turns both outputs off clears it. `setBuzzer` needs a boolean `params`. A JSON
+  root that is not an object, unparsable JSON, or text after the value answers `"Invalid JSON
+  request"`; a wrong `id`, method or params shape answers `"Invalid RPC command"`.
 - On success the state is published first, then the ack, on every applied command even when nothing
   changed. **The ack follows a successful state publish only**; when the publish fails the ack is
   withheld (log line) and the gateway's retry or replay covers the command.
@@ -147,12 +161,13 @@ pass, because its revision was not recorded.
 ### What the gateway must do
 
 - Publish `lab/gateway/heartbeat` every 5 s, and only while its cloud session is up. Any payload works;
-  the node timestamps the heartbeat when its loop reads it.
+  the node timestamps the heartbeat when its MQTT task reads it.
 - Publish commands non-retained, each with a valid `id`, and treat a missing ack as retryable.
-- When `lab/node2/status` becomes `online`, replay the last `setAlarm` it forwarded, followed by
-  `setBuzzer(false)` if that alarm was muted. This restores the outputs after a board reset or a
-  command lost while the board was offline.
-- Treat `"smoke": -1` as an invalid reading, not as clean air.
+- When `lab/node2/status` becomes `online`, replay the last `setAlarm` it forwarded with
+  `"muted":true` in the same params when that alarm was muted. This restores the outputs after a board
+  reset or a command lost while the board was offline, without an audible step.
+- Treat `"smoke": -1` as an invalid reading, not as clean air, and record a sample once per
+  `sampleId`: a state publish that only changes the outputs repeats the previous id.
 
 ### Alarm state
 
@@ -162,7 +177,9 @@ counter wrapping.
 
 | Event | Effect |
 |---|---|
-| `setAlarm(b, l)` | `cloudBuzzer = b`, `cloudLed = l`, mute cleared |
+| `setAlarm(b, l)` | `cloudBuzzer = b`, `cloudLed = l`; mute cleared only when both are false |
+| `setAlarm(b, l, muted:true)` | as above, and the mute latched in the same step |
+| `setAlarm(b, l, muted:false)` | as above, and the mute cleared in the same step |
 | `setBuzzer(true)` | `cloudBuzzer = true`, mute cleared |
 | `setBuzzer(false)`, or the page's mute, while an alarm is active | `cloudBuzzer = false`, mute latched |
 | `setBuzzer(false)` or mute with `fireStatus` `NORMAL` | `cloudBuzzer = false`, no latch; `cloudLed` is untouched, so the LED stays on |
@@ -171,7 +188,7 @@ counter wrapping.
 | 5 s cycle, below the threshold | `normalCount++`, `highCount = 0` |
 | Gateway turns stale with 3 highs counted and no local alarm | Local alarm at once, mute cleared: a new episode sounds even over a muted cloud alarm |
 | Cycle with 3 highs counted while the gateway is offline | Same local alarm |
-| Cycle with the local alarm and 3 normal counts | Local alarm cleared, mute cleared; the cloud layer keeps whatever it had |
+| Cycle with the local alarm and 3 normal counts | Local alarm cleared; the mute latch is left to the cloud layer, so a still-active cloud alarm stays muted |
 | Invalid reading (`smokeMv < 0`) in a cycle | Counts unchanged, and it never raises or clears the local alarm; the gateway state is still updated |
 
 Outputs: buzzer = `(cloudBuzzer || localAlarm) && !muted`; LED = `cloudLed || localAlarm`;
@@ -192,29 +209,15 @@ The page and the API share port 80. Every response is `Content-Type: application
 | Method and path | Request | Response |
 |---|---|---|
 | `GET /` | — | 200 `text/html`: the status page, polled every 2 s |
-| `GET /api/status` | — | 200: `{"smoke","buzzerStatus","ledStatus","fireStatus","muted","gatewayOnline","mqttConnected","mqttHost","ip","rssi","uptimeS"}` |
-| `POST /api/mute` | `Content-Type: application/json`, any JSON body | 200 status JSON after the safety pass; cancels a running self-test; publishes `lab/node2/state` if MQTT is connected |
+| `GET /api/status` | — | 200: `{"sampleId","smoke","buzzerStatus","ledStatus","fireStatus","muted","gatewayOnline","mqttConnected","mqttHost","ip","rssi","uptimeS"}` |
+| `POST /api/mute` | `Content-Type: application/json`, any JSON body | 200 status JSON after the safety pass; cancels a running self-test; the MQTT task publishes `lab/node2/state` as soon as it is connected |
 | `POST /api/test` | `Content-Type: application/json`, any JSON body | 200 status JSON, or 409 `{"error":"alarm active"}` unless `fireStatus` is `NORMAL`. Buzzer on and ring red for 2 s; not published as state |
-| `POST /api/config` | `{"mqttHost":"192.0.2.20"}` | 200 status JSON, or 400 `{"error":"invalid host"}`, or 500 `{"error":"storage failed"}` |
 | Wrong method on a known path | — | 405 with an `Allow` header and `{"error":"method not allowed"}` |
 | Missing `Content-Type: application/json` on a POST | — | 415 `{"error":"unsupported media type"}` |
 | Unknown path | — | 404 `{"error":"not found"}` |
 
-`/api/config` details:
-
-- The host goes in the **request body only** — no query arguments; a request with any query argument,
-  an empty body, or a body whose length disagrees with `Content-Length` is a 400. An empty
-  `mqttHost` string resets to `MQTT_HOST_DEFAULT`. A host is 1–63 characters of `[A-Za-z0-9.-]`, and
-  nothing may follow the JSON object in the body.
-- The host is written to NVS (`firealarm` / `mqtt_host`) **before** anything live changes. A storage
-  failure returns 500 and keeps the current broker.
-- On a host change the board publishes retained `offline` to `lab/node2/status` on the **old** broker
-  first, then disconnects; if that write fails it closes the socket and lets the broker publish the
-  will instead. The loop then connects to the new host on its next attempt, at most 5 s later.
-- A successful config POST leaves the alarm outputs and the self-test state unchanged.
-
-The self-test ends after 2 s, earlier when an alarm starts, and at once when any command or a mute
-arrives.
+The self-test ends after 2 s, earlier when an alarm starts, and at once when an accepted command or a
+mute arrives. A rejected command changes nothing, so it cannot cancel the self-test.
 
 ## Test recipes
 
@@ -255,15 +258,13 @@ POST with the JSON content type (the page's mute button; omit `-H` to see the 41
 
 ```sh
 curl -s -X POST -H 'Content-Type: application/json' -d '{}' "http://$BOARD_IP/api/mute"
-curl -s -X POST -H 'Content-Type: application/json' -d '{"mqttHost":"192.0.2.20"}' "http://$BOARD_IP/api/config"
-curl -s -X POST -H 'Content-Type: application/json' -d '{"mqttHost":""}' "http://$BOARD_IP/api/config"
 ```
 
 Commands (non-retained, so no `-r`):
 
 ```sh
 mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":1,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true}}'
-mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":2,"method":"setBuzzer","params":false}'
+mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":2,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true,"muted":true}}'
 mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '[]'
 mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":3,"method":"explode","params":{}}'
 ```
@@ -278,8 +279,9 @@ Fallback tests:
 1. **Clean start, no gateway.** Boot with the heartbeat simulator stopped. The state flips
    `gatewayOnline` to false and the ring to dim yellow about 15 s after boot, with no alarm.
 2. **Local alarm over a muted cloud alarm.** With the heartbeat simulator running, hold the sensor
-   high through three consecutive 5 s cycles so three highs are counted, send `setAlarm` with both
-   flags true and then `setBuzzer(false)` to mute it (state shows `muted: true`), and only then stop
+   high through three consecutive 5 s cycles so three highs are counted, then send one `setAlarm`
+   with both flags true and `"muted":true` so the buzzer never sounds (state shows `muted: true`), and
+   only then stop
    the heartbeat simulator while the smoke stays high. The fallback needs those three highs already
    counted: stopping the heartbeats alone, with no high smoking, never sounds the buzzer. The buzzer
    returns as `LOCAL_ALARM` when the gateway goes stale, and the ring is red.
@@ -299,9 +301,8 @@ Fallback tests:
    up, `wifi: connected ip=<board-ip>`.
 2. If the hotspot changed, the Wi-Fi credentials changed too — reflash with the new `secrets.h`
    (`pio run -e yolo_uno -t upload`).
-3. If only the laptop's address changed, open `http://$BOARD_IP/` in a browser, type the new broker
-   host into the broker host field, press Save. The page answers with the new `mqttHost`, and the
-   board reconnects within 5 s. Leave the field empty and Save to go back to the compiled-in default.
+3. If the laptop's address changed, update `MQTT_HOST_DEFAULT` in `secrets.h` and reflash; the page
+   has no broker field, so nothing reachable over the hotspot can redirect the node's login.
 4. Check the page: smoke in mV, gateway online, broker connected, and the ring green.
 5. Start the heartbeat simulator if the gateway is not running; otherwise the node is in local mode
    and will alarm from smoke alone.
@@ -317,8 +318,9 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
 
 ## Security notes
 
-- The HTTP API has **no authentication**. Anyone on the hotspot can mute, run the self-test, read the
-  status and change the broker host. Accepted for an isolated classroom demo.
+- The HTTP API has **no authentication**. Anyone on the hotspot can mute, run the self-test and read
+  the status. Accepted for an isolated classroom demo. It cannot change the broker host or the
+  credentials: those live only in the flashed `secrets.h`.
 - Run it on the hotspot only, never on a shared or campus network.
 - The `Content-Type: application/json` guard on every POST blocks drive-by form posts from a page a
   hotspot user opens; it is not a substitute for authentication. The page renders every value with
@@ -328,14 +330,18 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
 
 ## Known limits
 
-- The heartbeat is timestamped when the network loop reads it, so a loop stalled by a web request or a
-  socket wait stamps it late and the gateway looks younger than it is.
-- A loop stall can merge intermediate state publishes: a state that changed twice between two loop
-  passes is published once, in its latest form. The ack still follows a successful publish.
+- The heartbeat is timestamped when the MQTT task reads it, so it is never delayed by the web task. A
+  stalled MQTT socket can still stamp it late, which only makes the gateway look younger.
+- An MQTT stall can merge intermediate state publishes: a state that changed twice between two passes
+  is published once, in its latest form. The ack still follows a successful publish.
+- A state publish the broker refuses is retried after 250 ms, so a half-open socket does not spin the
+  MQTT task; a mute taken meanwhile still supersedes that retry.
 - The ring may draw a moment after the buzzer, because the ring task runs below the safety task.
 - The MQTT buffer is allocated once at boot. When `setBufferSize` fails, MQTT stays disabled for the
   whole run — no connect, no commands, no acks — while the alarm logic, the ring and the page keep
   working.
-- A board reset drops the cloud outputs; recovery relies on the gateway replay rule.
+- A board reset drops the cloud outputs; recovery relies on the gateway replay of `setAlarm` with its
+  `muted` flag, so a muted alarm comes back silent.
+- The broker host is a build-time constant; pointing the board at a new laptop needs a reflash.
 - Pin numbers, LED count, buzzer polarity and the smoke threshold are design candidates until the
   bench checks are recorded in [`../hardware_docs/`](../hardware_docs/).

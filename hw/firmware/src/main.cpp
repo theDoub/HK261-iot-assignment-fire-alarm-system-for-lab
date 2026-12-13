@@ -1,7 +1,7 @@
 // Sensor node firmware. A safety task samples the smoke sensor, runs the alarm cycle and drives the
-// buzzer, while the Arduino loop serves the web page and MQTT. A stalled network call can delay
-// messages, never an alarm or the buzzer.
-// Every decision lives in alarm_logic; this file only wires it to the hardware and the network.
+// buzzer. The web page and MQTT each have their own task: a stalled MQTT connection or loop, or a
+// stalled web request, can delay messages, never the alarm or the buzzer. Every decision lives in
+// alarm_logic; this file only wires it to the hardware and the network.
 
 #if !__has_include("secrets.h")
 #error "secrets.h is missing: copy include/secrets.example.h to include/secrets.h and fill in the values"
@@ -9,11 +9,9 @@
 
 #include <Arduino.h>
 #include <ArduinoJson.h>
-#include <Preferences.h>
 #include <PubSubClient.h>
 #include <WebServer.h>
 #include <WiFi.h>
-#include <ctype.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -25,7 +23,9 @@
 
 #include "alarm_logic.h"
 #include "config.h"
+#include "fast_connect.h"
 #include "hardware_io.h"
+#include "sampling.h"
 #include "secrets.h"
 #include "web_page.h"
 
@@ -37,12 +37,6 @@
 constexpr uint16_t WEB_PORT = 80;
 constexpr unsigned long SERIAL_BAUD = 115200;
 
-// NVS namespace and key holding the broker host set from the web page.
-constexpr char PREFS_NAMESPACE[] = "firealarm";
-constexpr char PREFS_KEY_HOST[] = "mqtt_host";
-
-// Longest broker host accepted from the web page, without the terminator.
-constexpr size_t MQTT_HOST_LENGTH = 63;
 // Length of the buzzer and LED self-test started from the web page, in milliseconds.
 constexpr unsigned long SELF_TEST_MS = 2000;
 
@@ -51,37 +45,52 @@ constexpr char JSON_CONTENT_TYPE[] = "application/json";
 constexpr size_t STATUS_JSON_SIZE = 384;
 // Room for an ack whose id of MAX_ID_LENGTH bytes consists entirely of characters JSON escapes.
 constexpr size_t ACK_SIZE = 160;
+// Length of the boot id, in characters, and the longest sample id made from it.
+constexpr size_t BOOT_ID_LENGTH = 8;
+constexpr size_t SAMPLE_ID_LENGTH = BOOT_ID_LENGTH + 16;
 
-// Both tasks below must share the core of the loop task: a notification from the loop hands over at
-// once, because each of them outranks or yields to the loop as described where they are created.
-static_assert(SAFETY_TASK_CORE == ARDUINO_RUNNING_CORE && RING_TASK_CORE == ARDUINO_RUNNING_CORE,
-              "the safety and ring tasks must run on the loop task's core");
+// The two cores: the safety task and the web task share the loop task's core, so a notification from
+// the loop hands over at once; the MQTT task owns the other core, so a stalled socket never delays
+// either of them.
+static_assert(SAFETY_TASK_CORE == ARDUINO_RUNNING_CORE,
+              "the safety task must run on the loop task's core");
+static_assert(WEB_TASK_CORE == SAFETY_TASK_CORE, "the web task must run on the safety task's core");
+static_assert(MQTT_TASK_CORE != ARDUINO_RUNNING_CORE,
+              "the MQTT task must not share the loop task's core");
 
 AlarmConfig makeAlarmConfig() {
   return AlarmConfig{static_cast<int>(LOCAL_SMOKE_THRESHOLD_MV), GATEWAY_STALE_MS,
                      static_cast<uint8_t>(REQUIRED_CYCLES), static_cast<size_t>(MAX_ID_LENGTH)};
 }
 
-NetworkClient networkClient;
+// The broker host is fixed at build time, and the MQTT task is the only code that touches the client,
+// its socket and the web server's socket belongs to the web task alone.
+MqttNetworkClient networkClient;
 PubSubClient mqtt(networkClient);
 WebServer server(WEB_PORT);
-Preferences prefs;
 
-// State shared by the safety task and the network loop. Every access takes stateMutex and holds it
-// only for work that cannot block: never across a socket call, a Serial print, an NVS access or an
-// ADC read. A reader copies the state under the lock and works on the copy.
+// State shared by the safety task, the network tasks and the web task. Every access takes stateMutex
+// and holds it only for work that cannot block: never across a socket call, a Serial print or an ADC
+// read. A reader copies the state under the lock and works on the copy.
 SemaphoreHandle_t stateMutex = nullptr;
 
 // The heartbeat timer starts at boot, when nothing else is running yet.
 AlarmLogic alarmLogic(makeAlarmConfig(), 0);
-// Latest smoke reading in millivolts, or -1 before the first sample and when it is not valid.
+// Latest smoke reading in millivolts, or -1 before the first sample and when it is not valid, and the
+// sample id of the cycle it belongs to. An actuator-only change keeps both.
 int smokeMv = -1;
+char bootId[BOOT_ID_LENGTH + 1] = "0";
+char sampleId[SAMPLE_ID_LENGTH];
 
 bool selfTestActive = false;
 uint32_t selfTestStartedMs = 0;
+// Increases on every mute. A publish compares it with the one it sent, so a mute is published even
+// when no other value changes.
+uint32_t muteCount = 0;
 
 TaskHandle_t safetyTaskHandle = nullptr;
 TaskHandle_t ringTaskHandle = nullptr;
+TaskHandle_t mqttTaskHandle = nullptr;
 // Carries the colour the safety task wants on the ring to the ring task. Writing never waits: a
 // colour that was not taken yet is replaced by the newer one.
 QueueHandle_t ringColorQueue = nullptr;
@@ -92,16 +101,21 @@ QueueHandle_t ringColorQueue = nullptr;
 bool buzzerDrawn = false;
 RingColor ringColorDrawn = RingColor::Off;
 
-// PubSubClient keeps the pointer handed to setServer, so the host lives here for good.
-char mqttHost[MQTT_HOST_LENGTH + 1];
+// Written under the state lock by the MQTT task, so the web task reports connectivity without
+// touching the MQTT socket.
+bool mqttLinkUp = false;
+
+// The MQTT task's own copy of the publish bookkeeping: the revision and mute last accepted, when, and
+// the earliest retry after a refused publish.
+uint32_t publishedRevision = 0;
+uint32_t publishedMuteCount = 0;
+uint32_t lastStatePublishMs = 0;
+uint32_t nextPublishMs = 0;
+// Starts one interval in the past, so the first attempt runs as soon as Wi-Fi is up.
+uint32_t lastAttemptMs = 0u - RECONNECT_INTERVAL_MS;
+
 char clientId[20];
 
-uint32_t lastAttemptMs = 0;
-// Revision of the last state document that the broker accepted, and when that was.
-uint32_t publishedRevision = 0;
-uint32_t lastStatePublishMs = 0;
-
-bool webStarted = false;
 // False when the MQTT packet buffer could not be allocated; MQTT then stays off.
 bool mqttEnabled = false;
 
@@ -122,12 +136,20 @@ struct Snapshot {
   int smokeMv;
   bool selfTestActive;
   uint32_t revision;
+  char sampleId[SAMPLE_ID_LENGTH];
+  uint32_t muteCount;
+  bool mqttConnected;
 };
 
 // The caller holds the state lock.
 Snapshot snapshotLocked() {
-  return Snapshot{alarmLogic.outputs(), alarmLogic.fireStatus(), alarmLogic.muted(),
-                  alarmLogic.gatewayOnline(millis()), smokeMv, selfTestActive, alarmLogic.revision()};
+  Snapshot state{alarmLogic.outputs(),  alarmLogic.fireStatus(),
+                 alarmLogic.muted(),    alarmLogic.gatewayOnline(millis()),
+                 smokeMv,               selfTestActive,
+                 alarmLogic.revision(), {},
+                 muteCount,             mqttLinkUp};
+  strlcpy(state.sampleId, sampleId, sizeof state.sampleId);
+  return state;
 }
 
 Snapshot takeSnapshot() {
@@ -169,8 +191,10 @@ const char* resetReasonName(esp_reset_reason_t reason) {
   }
 }
 
-// Adds the keys of the published state document.
+// Adds the keys of the published state document. The sample id names the smoke reading, not the
+// document, so an actuator-only publish repeats the last one and the gateway records it once.
 void addStateKeys(JsonDocument& doc, const Snapshot& state) {
+  doc["sampleId"] = state.sampleId;
   doc["smoke"] = state.smokeMv;
   doc["buzzerStatus"] = state.outputs.buzzer;
   doc["ledStatus"] = state.outputs.led;
@@ -189,8 +213,8 @@ size_t buildStateJson(const Snapshot& state, char* buf, size_t cap) {
 size_t buildStatusJson(const Snapshot& state, char* buf, size_t cap) {
   JsonDocument doc;
   addStateKeys(doc, state);
-  doc["mqttConnected"] = mqtt.connected();
-  doc["mqttHost"] = mqttHost;
+  doc["mqttConnected"] = state.mqttConnected;
+  doc["mqttHost"] = MQTT_HOST_DEFAULT;
   doc["ip"] = WiFi.localIP().toString();
   doc["rssi"] = WiFi.RSSI();
   doc["uptimeS"] = millis() / 1000;
@@ -203,28 +227,35 @@ void sendStatus(int code, const Snapshot& state) {
   server.send(code, JSON_CONTENT_TYPE, buf);
 }
 
-// Publishes the state document built from one snapshot and reports whether the write succeeded.
-// Its revision is recorded only on success, so a state that failed to go out is published again.
+// Publishes the state document built from one snapshot and reports whether the write succeeded. Its
+// revision and mute are recorded only on success, so a state that failed to go out is published
+// again. Runs in the MQTT task only.
 bool publishState(const Snapshot& state) {
   char buf[MQTT_BUFFER_SIZE];
   buildStateJson(state, buf, sizeof buf);
   if (!mqtt.publish(TOPIC_STATE, buf)) {
     Serial.printf("mqtt: publish to %s failed (state %d)\n", TOPIC_STATE, mqtt.state());
+    nextPublishMs = millis() + MQTT_PUBLISH_RETRY_MS;
     return false;
   }
   publishedRevision = state.revision;
+  publishedMuteCount = state.muteCount;
   lastStatePublishMs = millis();
   return true;
 }
 
-// Publishes the state once per cycle and whenever it changed since the last successful publish. A
-// state that changed twice between two loop passes is published once, in its latest form.
+// Publishes the state once per cycle, whenever it changed since the last successful publish, and
+// after every mute. A state that changed twice between two passes is published once, in its latest
+// form. Runs in the MQTT task only.
 void publishStateIfDue() {
   if (!mqtt.connected()) {
     return;  // The current state goes out when the next connect succeeds.
   }
+  if ((int32_t)(millis() - nextPublishMs) < 0) {
+    return;  // A refused publish is retried after the backoff, not on every pass.
+  }
   const Snapshot state = takeSnapshot();
-  if (state.revision != publishedRevision ||
+  if (state.revision != publishedRevision || state.muteCount != publishedMuteCount ||
       (uint32_t)(millis() - lastStatePublishMs) >= CYCLE_INTERVAL_MS) {
     publishState(state);
   }
@@ -236,46 +267,46 @@ void logFailure(const char* action, const char* topic, bool ok) {
   }
 }
 
-// About 2 s when the broker is down: DNS for a host that is not an IP literal, then the TCP
-// connect (MQTT_CONNECT_TIMEOUT_MS), then the CONNACK wait (MQTT_SOCKET_TIMEOUT_S). Not a hard
-// bound: every socket write waits up to 10 s when the peer accepts nothing, and the connect
-// packet, two subscribes and two publishes each add one such write.
+// Connects to the broker.
 void connectMqtt() {
-  lastAttemptMs = millis();
   const char* username = MQTT_USERNAME[0] ? MQTT_USERNAME : nullptr;
   if (!mqtt.connect(clientId, username, username ? MQTT_PASSWORD : nullptr, TOPIC_STATUS, 0, true,
                     "offline")) {
     // -2 is a failed TCP connect and -4 a CONNACK that did not arrive in time.
-    Serial.printf("mqtt: connect to %s failed (state %d)\n", mqttHost, mqtt.state());
+    Serial.printf("mqtt: connect to %s failed (state %d)\n", MQTT_HOST_DEFAULT, mqtt.state());
     return;
   }
-  Serial.printf("mqtt: connected to %s\n", mqttHost);
+  Serial.printf("mqtt: connected to %s\n", MQTT_HOST_DEFAULT);
   logFailure("subscribe", TOPIC_COMMAND, mqtt.subscribe(TOPIC_COMMAND, 1));
   logFailure("subscribe", TOPIC_GATEWAY_HEARTBEAT, mqtt.subscribe(TOPIC_GATEWAY_HEARTBEAT));
   logFailure("publish", TOPIC_STATUS, mqtt.publish(TOPIC_STATUS, "online", true));
+  // A reconnect republishes the current state at once.
+  nextPublishMs = 0;
   publishState(takeSnapshot());
 }
 
 // Hands the outputs to the safety task. It has the higher priority on this core, so it preempts the
-// loop at once and sets the buzzer while the loop is still in this call; the ring is drawn by the
+// caller at once and sets the buzzer while the caller is still in this call; the ring is drawn by the
 // ring task a moment later. The one exception is a safety task that is inside a short ADC driver
 // lock: a notification only wakes a task that waits for one, so the reply can then precede the
 // buzzer write by the length of that lock.
 void wakeSafetyTask() { xTaskNotifyGive(safetyTaskHandle); }
 
 // Applies one MQTT command under the lock and writes its ack, empty when it did not fit. Reports
-// whether the command was applied.
+// whether the command was applied. A rejected command ends nothing, so a running self-test keeps
+// showing its outputs; an applied one ends the self-test, so the outputs show its effect.
 bool applyCommand(const char* command, size_t length, char* ack, size_t ackCap) {
   StateLock lock;
   const bool applied = alarmLogic.handleCommand(command, length, ack, ackCap);
-  // Any command ends a running self-test, so the outputs show the command's effect.
-  selfTestActive = false;
+  if (applied) {
+    selfTestActive = false;
+  }
   return applied;
 }
 
-// Replaces the outputs in a success ack with those of the snapshot and reports whether the result
-// is complete. The id and success fields are kept; an ack that cannot be parsed, or does not fit
-// the buffer afterwards, stays unpublished rather than going out with stale outputs.
+// Replaces the outputs in a success ack with those of the snapshot and reports whether the result is
+// complete. The id and success fields are kept; an ack that cannot be parsed, or does not fit the
+// buffer afterwards, stays unpublished rather than going out with stale outputs.
 bool setAckOutputs(char* ack, size_t ackCap, const Snapshot& state) {
   JsonDocument doc;
   if (deserializeJson(doc, ack)) {
@@ -294,8 +325,7 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   if (strcmp(topic, TOPIC_GATEWAY_HEARTBEAT) == 0) {
     {
       StateLock lock;
-      // The heartbeat counts from the moment the loop reads it. A loop stalled by a web request or
-      // a socket wait can therefore make a heartbeat look younger than it is.
+      // The heartbeat counts from the moment the MQTT task reads it, which is when it arrived.
       alarmLogic.onGatewayHeartbeat(millis());
     }
     wakeSafetyTask();
@@ -396,14 +426,15 @@ void routeMute() {
     // A mute ends a running self-test.
     selfTestActive = false;
     alarmLogic.mute();
+    muteCount++;
   }
+  // The buzzer is silenced before the response, so the page sees the muted state at once. The MQTT
+  // task is woken to publish it, and compares the mute count even without the notification.
   wakeSafetyTask();
-  // The reply describes the state after the safety pass that applies the mute.
-  const Snapshot state = takeSnapshot();
-  if (mqtt.connected()) {
-    publishState(state);
+  if (mqttTaskHandle != nullptr) {
+    xTaskNotifyGive(mqttTaskHandle);
   }
-  sendStatus(200, state);
+  sendStatus(200, takeSnapshot());
 }
 
 // Starts the self-test and reports false when an alarm is active.
@@ -431,107 +462,6 @@ void routeTest() {
   sendStatus(200, takeSnapshot());
 }
 
-// Reports how far the JSON parser got, so text after the JSON value can be rejected.
-struct CountingReader {
-  const char* data;
-  size_t len;
-  size_t pos = 0;
-
-  int read() { return pos < len ? static_cast<unsigned char>(data[pos++]) : -1; }
-};
-
-bool isBlank(const char* s, size_t len) {
-  for (size_t i = 0; i < len; i++) {
-    const char c = s[i];
-    if (c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-      return false;
-    }
-  }
-  return true;
-}
-
-// Copies the requested broker host, or the compiled-in default for an exactly empty string. A host
-// has 1 to MQTT_HOST_LENGTH characters from letters, digits, dots and hyphens. A NUL inside the
-// decoded string is rejected: string handling would otherwise see only the characters before it.
-bool copyHost(const JsonString& requested, char* host) {
-  const size_t length = requested.size();
-  if (requested.isNull() || length > MQTT_HOST_LENGTH ||
-      memchr(requested.c_str(), '\0', length) != nullptr) {
-    return false;
-  }
-  if (length == 0) {
-    strlcpy(host, MQTT_HOST_DEFAULT, MQTT_HOST_LENGTH + 1);
-    return true;
-  }
-  for (size_t i = 0; i < length; i++) {
-    const unsigned char c = static_cast<unsigned char>(requested.c_str()[i]);
-    if (!isalnum(c) && c != '.' && c != '-') {
-      return false;
-    }
-  }
-  memcpy(host, requested.c_str(), length);
-  host[length] = '\0';
-  return true;
-}
-
-// Ends the session on the current broker before the host changes. A graceful disconnect cancels the
-// will, so the retained offline marker is published first. When that write fails, the socket closes
-// without a disconnect packet and the broker publishes the will instead.
-void leaveBroker() {
-  if (!mqtt.connected()) {
-    return;
-  }
-  if (mqtt.publish(TOPIC_STATUS, "offline", true)) {
-    mqtt.disconnect();
-  } else {
-    networkClient.stop();
-  }
-}
-
-void routeConfig() {
-  if (server.method() != HTTP_POST) {
-    return rejectMethod("POST");
-  }
-  if (!acceptJsonPost()) {
-    return;
-  }
-  // The web server parses the query string first and then adds the body as an argument named
-  // "plain", so a query argument would be found by name first. The body alone is accepted, and it
-  // must be the whole request body: an absent body leaves only query arguments, and a body with an
-  // embedded NUL byte reaches the handler shortened.
-  const String body = server.arg("plain");
-  const int bodyLength = server.clientContentLength();
-  if (server.args() != 1 || bodyLength <= 0 || static_cast<size_t>(bodyLength) != body.length()) {
-    return sendError(400, "invalid host");
-  }
-  // The whole body must be the one JSON object: nothing may follow it.
-  CountingReader reader{body.c_str(), body.length()};
-  JsonDocument doc;
-  char host[MQTT_HOST_LENGTH + 1];
-  if (deserializeJson(doc, reader) || !doc.is<JsonObjectConst>() ||
-      !isBlank(body.c_str() + reader.pos, body.length() - reader.pos) ||
-      !copyHost(doc["mqttHost"].as<JsonString>(), host)) {
-    return sendError(400, "invalid host");
-  }
-
-  // The host is stored before anything live changes, so a failed write leaves both the live host and
-  // the MQTT session as they are. putString returns the stored length, or 0 when the write or its
-  // commit failed; the stored host is never empty.
-  const bool stored =
-      prefs.begin(PREFS_NAMESPACE, false) && prefs.putString(PREFS_KEY_HOST, host) > 0;
-  prefs.end();
-  if (!stored) {
-    return sendError(500, "storage failed");
-  }
-  if (strcmp(host, mqttHost) != 0) {
-    leaveBroker();
-    // The MQTT client keeps a pointer to the host, so it is replaced in place.
-    strlcpy(mqttHost, host, sizeof mqttHost);
-    Serial.printf("mqtt: broker host set to %s\n", mqttHost);
-  }
-  sendStatus(200, takeSnapshot());
-}
-
 void routeNotFound() { sendError(404, "not found"); }
 
 void registerRoutes() {
@@ -544,25 +474,7 @@ void registerRoutes() {
   server.on("/api/status", HTTP_ANY, routeStatus);
   server.on("/api/mute", HTTP_ANY, routeMute);
   server.on("/api/test", HTTP_ANY, routeTest);
-  server.on("/api/config", HTTP_ANY, routeConfig);
   server.onNotFound(routeNotFound);
-}
-
-void loadMqttHost() {
-  // A read-only open fails when the namespace does not exist yet, which leaves the default.
-  if (prefs.begin(PREFS_NAMESPACE, true)) {
-    const String stored = prefs.getString(PREFS_KEY_HOST, MQTT_HOST_DEFAULT);
-    prefs.end();
-    strlcpy(mqttHost, stored.c_str(), sizeof mqttHost);
-    return;
-  }
-  strlcpy(mqttHost, MQTT_HOST_DEFAULT, sizeof mqttHost);
-}
-
-void startWeb() {
-  server.begin();
-  Serial.printf("wifi: connected ip=%s broker_host=%s\n", WiFi.localIP().toString().c_str(),
-                mqttHost);
 }
 
 // Drives the buzzer from one snapshot and hands the ring its colour. The buzzer write only happens
@@ -599,9 +511,8 @@ void ringTask(void*) {
 }
 
 // Samples the smoke sensor, runs the alarm cycle and drives the buzzer. It is the only code that
-// reads the ADC and writes the buzzer, so a stalled web or MQTT call in the loop, or a stalled ring,
-// cannot delay an alarm. It never writes to Serial: a USB serial write can block for about two
-// seconds.
+// reads the ADC and writes the buzzer, so a stalled web or MQTT task, or a stalled ring, cannot delay
+// an alarm. It never writes to Serial: a USB serial write can take about two seconds.
 void safetyTask(void*) {
   uint32_t lastSampleMs = 0;
   uint32_t lastCycleMs = 0;
@@ -609,7 +520,6 @@ void safetyTask(void*) {
     // The sample schedule may use a time taken outside the lock.
     const uint32_t sampledAt = millis();
     const bool sampleDue = (uint32_t)(sampledAt - lastSampleMs) >= SAMPLE_INTERVAL_MS;
-    const bool cycleDue = (uint32_t)(sampledAt - lastCycleMs) >= CYCLE_INTERVAL_MS;
     // The read is the slowest step of a pass and writes nothing shared, so it runs outside the lock.
     const int reading = sampleDue ? readSmokeMv() : 0;
     uint32_t waitMs;
@@ -617,10 +527,16 @@ void safetyTask(void*) {
     {
       StateLock lock;
       // Every decision time is read under the lock, right before use: a time taken earlier can be
-      // older than a heartbeat the loop recorded meanwhile, and the age would wrap.
+      // older than a heartbeat the MQTT task recorded meanwhile, and the age would wrap.
       const uint32_t now = millis();
+      const bool cycleDue = (uint32_t)(now - lastCycleMs) >= CYCLE_INTERVAL_MS;
       if (sampleDue) {
         lastSampleMs = sampledAt;
+        // The reading and the id of its window are stamped in the same critical section, so a state
+        // change cannot publish one reading under two ids or the next one under the old id. The
+        // window is measured from boot, so a late wake neither skips nor repeats one.
+        formatSampleId(sampleId, sizeof sampleId, bootId,
+                       cycleForSample(sampledAt, 0, CYCLE_INTERVAL_MS));
         smokeMv = reading;
       }
       if (cycleDue) {
@@ -643,17 +559,81 @@ void safetyTask(void*) {
       }
     }
     render(state);
-    // A notification from the network loop ends the wait early; otherwise the next deadline does.
+    // A notification from a network task ends the wait early; otherwise the next deadline does.
     ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(waitMs));
+  }
+}
+
+// Serves the page. Only this task touches the web server and its socket, so an MQTT connect or a
+// packet write never delays a browser.
+void webTask(void*) {
+  bool started = false;
+  for (;;) {
+    if (!started && WiFi.status() == WL_CONNECTED) {
+      started = true;
+      server.begin();
+      Serial.printf("wifi: connected ip=%s broker_host=%s\n", WiFi.localIP().toString().c_str(),
+                    MQTT_HOST_DEFAULT);
+    }
+    if (started) {
+      server.handleClient();
+    }
+    vTaskDelay(pdMS_TO_TICKS(NETWORK_POLL_INTERVAL_MS));
+  }
+}
+
+// Connects, loops and publishes. Only this task touches the MQTT client and its socket, so the web
+// task never waits for, or disturbs, an MQTT connection attempt, and a mute or a command wakes it
+// at once.
+void mqttTask(void*) {
+  const TickType_t idle = pdMS_TO_TICKS(NETWORK_POLL_INTERVAL_MS);
+  for (;;) {
+    if (!mqttEnabled || WiFi.status() != WL_CONNECTED) {
+      {
+        StateLock lock;
+        mqttLinkUp = false;
+      }
+      ulTaskNotifyTake(pdTRUE, idle);
+      continue;
+    }
+    if (mqtt.connected()) {
+      mqtt.loop();
+      publishStateIfDue();
+    } else if ((uint32_t)(millis() - lastAttemptMs) >= RECONNECT_INTERVAL_MS) {
+      lastAttemptMs = millis();
+      connectMqtt();
+    }
+    // The link state is shared under the lock, so the web task never reads the MQTT socket.
+    {
+      StateLock lock;
+      mqttLinkUp = mqtt.connected();
+    }
+    // A notification from a mute ends the wait early; otherwise the poll interval does.
+    ulTaskNotifyTake(pdTRUE, idle);
   }
 }
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
 
-  // The alarm work starts first, before anything that can stall: storage, Wi-Fi and the boot log.
-  // Without it the board would have no local alarm, so a failure restarts the board.
-  // The buzzer is ready before any task can drive it.
+  // The identity is read from efuse before any task starts, so the safety task always formats a
+  // sample id from a boot id that is already set. Neither call joins the network.
+  WiFi.mode(WIFI_STA);
+  WiFi.setSleep(false);
+  uint8_t mac[6];
+  WiFi.macAddress(mac);
+  snprintf(clientId, sizeof clientId, "node2-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2],
+           mac[3], mac[4], mac[5]);
+  // The boot id changes on every boot, so a sample id is unique across reboots even when the cycle
+  // counter starts over. The station MAC keeps two boards apart.
+  snprintf(bootId, sizeof bootId, "%02x%06lx", mac[5],
+           static_cast<unsigned long>(esp_random() & 0xFFFFFF));
+  // Before the first sample there is no reading to name, and this id never repeats a cycle's.
+  snprintf(sampleId, sizeof sampleId, "%s-boot", bootId);
+
+  // The alarm work starts first, before anything that can stall: the Wi-Fi association and the boot
+  // log. Without it the board would have no local alarm, so a failure restarts the board. The buzzer
+  // is ready before any task can drive it.
   buzzerBegin();
 
   stateMutex = xSemaphoreCreateMutex();
@@ -669,8 +649,10 @@ void setup() {
     Serial.println("boot: could not start the alarm tasks, restarting");
     ESP.restart();
   }
-  loadMqttHost();
-  mqtt.setServer(mqttHost, MQTT_PORT);
+
+  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+
+  mqtt.setServer(MQTT_HOST_DEFAULT, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
   // Without the buffer the client would write through a null pointer, so MQTT stays off while the
   // safety task, the ring task and the web server keep running.
@@ -680,41 +662,26 @@ void setup() {
   }
   mqtt.setSocketTimeout(MQTT_SOCKET_TIMEOUT_S);
   mqtt.setKeepAlive(MQTT_KEEPALIVE_S);
-  // Bounds the TCP connect that PubSubClient's connect() waits for.
-  networkClient.setConnectionTimeout(MQTT_CONNECT_TIMEOUT_MS);
-
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-  // The station MAC exists once the station interface is up, and the broker uses it to
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
-  snprintf(clientId, sizeof clientId, "node2-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2],
-           mac[3], mac[4], mac[5]);
 
   registerRoutes();
+  const bool networkStarted =
+      xTaskCreatePinnedToCore(webTask, "web", WEB_TASK_STACK_BYTES, nullptr, 1, nullptr,
+                              WEB_TASK_CORE) == pdPASS &&
+      xTaskCreatePinnedToCore(mqttTask, "mqtt", MQTT_TASK_STACK_BYTES, nullptr, MQTT_TASK_PRIORITY,
+                              &mqttTaskHandle, MQTT_TASK_CORE) == pdPASS;
+  if (!networkStarted) {
+    Serial.println("boot: could not start the network tasks, restarting");
+    ESP.restart();
+  }
 
   Serial.printf("boot: reset_reason=%s smoke_pin=%d buzzer_pin=%d led_ring_pin=%d "
                 "wifi_sleep=%s broker_host=%s built=%s %s\n",
                 resetReasonName(esp_reset_reason()), SMOKE_PIN, BUZZER_PIN, LED_RING_PIN,
-                WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on", mqttHost, __DATE__, __TIME__);
+                WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on", MQTT_HOST_DEFAULT, __DATE__,
+                __TIME__);
 }
 
 void loop() {
-  if (WiFi.status() == WL_CONNECTED && !webStarted) {
-    webStarted = true;
-    startWeb();
-    // Lets the first connection attempt run as soon as Wi-Fi is up.
-    lastAttemptMs = millis() - RECONNECT_INTERVAL_MS;
-  }
-  server.handleClient();
-  mqtt.loop();
-
-  // Waits RECONNECT_INTERVAL_MS between attempts, measured from the start of the last one.
-  if (mqttEnabled && WiFi.status() == WL_CONNECTED && !mqtt.connected() &&
-      (uint32_t)(millis() - lastAttemptMs) >= RECONNECT_INTERVAL_MS) {
-    connectMqtt();
-  }
-
-  publishStateIfDue();
+  // Web, MQTT and alarm work all run in their own tasks; this one only keeps the Arduino loop alive.
+  vTaskDelay(pdMS_TO_TICKS(NETWORK_POLL_INTERVAL_MS));
 }

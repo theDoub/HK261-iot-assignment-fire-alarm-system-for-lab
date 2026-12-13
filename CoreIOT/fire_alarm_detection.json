@@ -11,7 +11,7 @@
     }
   },
   "metadata": {
-    "version": 16,
+    "version": 17,
     "firstNodeIndex": 0,
     "nodes": [
       {
@@ -27,11 +27,11 @@
         "configurationVersion": 0,
         "configuration": {
           "scriptLang": "JS",
-          "jsScript": "return msgType === \"POST_TELEMETRY_REQUEST\"\n    && metadata.deviceName === \"Fire_Sensor_Test\"\n    && typeof msg.temperature === \"number\"\n    && typeof msg.smoke === \"number\";",
+          "jsScript": "var hasTemp = typeof msg.temperature === \"number\" && isFinite(msg.temperature);\nvar hasSmoke = typeof msg.smoke === \"number\" && isFinite(msg.smoke) && msg.smoke >= 0;\nreturn msgType === \"POST_TELEMETRY_REQUEST\"\n    && metadata.deviceName === \"Fire_Sensor_Test\"\n    && (hasTemp || hasSmoke);",
           "tbelScript": ""
         },
         "additionalInfo": {
-          "description": "Filter temperature and smoke telemetry from the fire monitoring device.",
+          "description": "Accept sparse sensor telemetry with at least one valid channel; drop the invalid smoke sentinel and messages with no usable reading.",
           "layoutX": 309,
           "layoutY": 154
         }
@@ -49,7 +49,13 @@
           "clientAttributeNames": [],
           "sharedAttributeNames": [],
           "serverAttributeNames": [
-            "abnormalCount"
+            "abnormalCount",
+            "normalCount",
+            "fireStatus",
+            "lastSampleTs",
+            "alarmRevision",
+            "triggerTemp",
+            "triggerSmoke"
           ],
           "latestTsKeyNames": [],
           "getLatestValueWithTs": false
@@ -69,13 +75,31 @@
         "configurationVersion": 0,
         "configuration": {
           "scriptLang": "JS",
-          "jsScript": "var temperature = msg.temperature;\nvar smoke = msg.smoke;\n\n// Test thresholds\nvar TEMP_THRESHOLD = 40;\nvar SMOKE_THRESHOLD = 400;\nvar REQUIRED_COUNT = 3;\n\n// Read previous counter\nvar count = Number(metadata.ss_abnormalCount || 0);\n\n// Check abnormal condition\nvar abnormal = temperature >= TEMP_THRESHOLD\n            || smoke >= SMOKE_THRESHOLD;\n\n// Update counter\nif (abnormal) {\n    count = Math.min(count + 1, REQUIRED_COUNT);\n} else {\n    count = 0;\n}\n\n// Determine alarm state\nvar fireStatus = \"NORMAL\";\n\nif (count >= REQUIRED_COUNT) {\n    fireStatus = \"FIRE_ALARM\";\n} else if (count > 0) {\n    fireStatus = \"WARNING\";\n}\n\n// Prepare attributes to save\nmsg = {\n    abnormalCount: count,\n    fireStatus: fireStatus\n};\n\nmetadata.scope = \"SERVER_SCOPE\";\n\nreturn {\n    msg: msg,\n    metadata: metadata,\n    msgType: \"POST_ATTRIBUTES_REQUEST\"\n};",
+          "jsScript": "var MIN_STEP_MS = 4000;       // a shorter step is a duplicate publish of the same slot\nvar MAX_STEP_MS = 7000;       // one 5 s slot plus jitter; longer means a missed tick\n\n// Provisional demonstration thresholds (calibrate SMOKE_THRESHOLD against the SEN0570\n// mV baseline together with LOCAL_SMOKE_THRESHOLD_MV in hw/firmware/include/config.h)\nvar TEMP_THRESHOLD = 40;\nvar SMOKE_THRESHOLD = 400;\nvar REQUIRED_COUNT = 3;\nvar REQUIRED_RECOVERY_COUNT = 3;\n\nvar hasTemp = typeof msg.temperature === \"number\" && isFinite(msg.temperature);\nvar hasSmoke = typeof msg.smoke === \"number\" && isFinite(msg.smoke) && msg.smoke >= 0;\n\nvar sampleTs = Number(msg.sampleTs);\nif (!isFinite(sampleTs) || sampleTs <= 0) {\n    sampleTs = Number(metadata.ts);\n}\nif (!isFinite(sampleTs) || sampleTs <= 0) {\n    sampleTs = Date.now();\n}\n\nvar prevTs = Number(metadata.ss_lastSampleTs);\nvar abnormalCount = Number(metadata.ss_abnormalCount);\nvar normalCount = Number(metadata.ss_normalCount);\nvar fireStatus = metadata.ss_fireStatus || \"NORMAL\";\nvar alarmRevision = Number(metadata.ss_alarmRevision);\nvar triggerTemp = metadata.ss_triggerTemp === \"true\" || metadata.ss_triggerTemp === true;\nvar triggerSmoke = metadata.ss_triggerSmoke === \"true\" || metadata.ss_triggerSmoke === true;\nif (!isFinite(abnormalCount) || abnormalCount < 0) abnormalCount = 0;\nif (!isFinite(normalCount) || normalCount < 0) normalCount = 0;\nif (!isFinite(alarmRevision) || alarmRevision < 0) alarmRevision = 0;\n\nvar accepted = hasTemp || hasSmoke;\nvar abnormal = (hasTemp && msg.temperature >= TEMP_THRESHOLD)\n            || (hasSmoke && msg.smoke >= SMOKE_THRESHOLD);\n\n// One sample counts once: a faster step is a duplicate publish of the same slot.\nif (accepted && isFinite(prevTs) && prevTs > 0) {\n    var step = sampleTs - prevTs;\n    if (step < MIN_STEP_MS) {\n        accepted = false;\n    } else if (step > MAX_STEP_MS) {\n        // A missed tick expires WARNING and restarts the run, but never clears an active alarm.\n        abnormalCount = 0;\n        normalCount = 0;\n        if (fireStatus !== \"FIRE_ALARM\") {\n            fireStatus = \"NORMAL\";\n            triggerTemp = false;\n            triggerSmoke = false;\n        }\n    }\n}\n\nif (accepted) {\n    if (fireStatus === \"FIRE_ALARM\") {\n        if (!triggerTemp && !triggerSmoke) {\n            // Legacy FIRE_ALARM without trigger evidence: fail safe, require both channels.\n            triggerTemp = true;\n            triggerSmoke = true;\n        }\n        if (abnormal) {\n            normalCount = 0;\n            abnormalCount = REQUIRED_COUNT;\n            if (hasTemp && msg.temperature >= TEMP_THRESHOLD) triggerTemp = true;\n            if (hasSmoke && msg.smoke >= SMOKE_THRESHOLD) triggerSmoke = true;\n        } else {\n            // Recovery needs fresh normal evidence from every channel that raised this episode.\n            var normalTemp = hasTemp && msg.temperature < TEMP_THRESHOLD;\n            var normalSmoke = hasSmoke && msg.smoke < SMOKE_THRESHOLD;\n            var covered = (!triggerTemp || normalTemp) && (!triggerSmoke || normalSmoke);\n            if (covered) {\n                normalCount = Math.min(normalCount + 1, REQUIRED_RECOVERY_COUNT);\n                if (normalCount >= REQUIRED_RECOVERY_COUNT) {\n                    fireStatus = \"NORMAL\";\n                    abnormalCount = 0;\n                    normalCount = 0;\n                    alarmRevision = Math.max(sampleTs, alarmRevision + 1);\n                    triggerTemp = false;\n                    triggerSmoke = false;\n                }\n            }\n        }\n    } else if (abnormal) {\n        abnormalCount = Math.min(abnormalCount + 1, REQUIRED_COUNT);\n        normalCount = 0;\n        if (hasTemp && msg.temperature >= TEMP_THRESHOLD) triggerTemp = true;\n        if (hasSmoke && msg.smoke >= SMOKE_THRESHOLD) triggerSmoke = true;\n        if (abnormalCount >= REQUIRED_COUNT) {\n            fireStatus = \"FIRE_ALARM\";\n            alarmRevision = Math.max(sampleTs, alarmRevision + 1);\n        } else {\n            fireStatus = \"WARNING\";\n        }\n    } else {\n        abnormalCount = 0;\n        normalCount = 0;\n        fireStatus = \"NORMAL\";\n        triggerTemp = false;\n        triggerSmoke = false;\n    }\n}\n\nmetadata.sampleAccepted = accepted ? \"true\" : \"false\";\nmetadata.scope = \"SERVER_SCOPE\";\n\nreturn {\n    msg: {\n        abnormalCount: abnormalCount,\n        normalCount: normalCount,\n        fireStatus: fireStatus,\n        lastSampleTs: sampleTs,\n        alarmRevision: alarmRevision,\n        triggerTemp: triggerTemp,\n        triggerSmoke: triggerSmoke\n    },\n    metadata: metadata,\n    msgType: \"POST_ATTRIBUTES_REQUEST\"\n};",
           "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
         },
         "additionalInfo": {
-          "description": "Detect abnormal readings and update the consecutive abnormal reading counter.",
+          "description": "Debounce one reading per 5 s slot, ignore duplicate or invalid readings, reset after a missed tick, and require normal evidence from every triggering channel before clearing.",
           "layoutX": 259,
           "layoutY": 381
+        }
+      },
+      {
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "Check Accepted Sample",
+        "debugSettings": null,
+        "singletonMode": false,
+        "queueName": null,
+        "configurationVersion": 0,
+        "configuration": {
+          "scriptLang": "JS",
+          "jsScript": "return metadata.sampleAccepted === \"true\";",
+          "tbelScript": ""
+        },
+        "additionalInfo": {
+          "description": "Only a unique accepted cadence sample may change stored state or re-send RPC sync.",
+          "layoutX": 265,
+          "layoutY": 445
         }
       },
       {
@@ -95,7 +119,7 @@
           "updateAttributesOnlyOnValueChange": false
         },
         "additionalInfo": {
-          "description": "Persist abnormalCount and fireStatus as server-side attributes for subsequent alarm evaluation.",
+          "description": "Persist counters, fireStatus, the last accepted sample time, channel triggers and the alarm revision.",
           "layoutX": 265,
           "layoutY": 489
         }
@@ -109,8 +133,8 @@
         "configurationVersion": 0,
         "configuration": {
           "scriptLang": "JS",
-          "jsScript": "return msg.abnormalCount >= 3\n    && msg.fireStatus === \"FIRE_ALARM\";",
-          "tbelScript": "return msg.temperature > 20;"
+          "jsScript": "return Number(msg.abnormalCount) >= 3\n    && msg.fireStatus === \"FIRE_ALARM\";",
+          "tbelScript": ""
         },
         "additionalInfo": {
           "description": "Check whether three consecutive abnormal readings have been detected.",
@@ -127,7 +151,7 @@
         "configurationVersion": 0,
         "configuration": {
           "scriptLang": "JS",
-          "alarmDetailsBuildJs": "return {\n    abnormalCount: msg.abnormalCount,\n    fireStatus: msg.fireStatus,\n    reason: \"Three consecutive abnormal readings\"\n};",
+          "alarmDetailsBuildJs": "return {\n    abnormalCount: msg.abnormalCount,\n    fireStatus: msg.fireStatus,\n    revision: msg.alarmRevision,\n    reason: \"Three consecutive abnormal readings\"\n};",
           "alarmDetailsBuildTbel": "var details = {};\nif (metadata.prevAlarmDetails != null) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    metadata.remove('prevAlarmDetails');\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
           "useMessageAlarmData": false,
           "overwriteAlarmDetails": false,
@@ -140,7 +164,7 @@
           "dynamicSeverity": false
         },
         "additionalInfo": {
-          "description": "Create a critical fire alarm when three consecutive abnormal readings are detected.",
+          "description": "Create a critical fire alarm when three consecutive abnormal readings are detected. Only the Created relation leaves this node, so one episode notifies once.",
           "layoutX": 221,
           "layoutY": 725
         }
@@ -154,11 +178,11 @@
         "configurationVersion": 0,
         "configuration": {
           "scriptLang": "JS",
-          "jsScript": "return msg.abnormalCount === 0\n    && msg.fireStatus === \"NORMAL\";",
-          "tbelScript": "return msg.temperature > 20;"
+          "jsScript": "return Number(msg.abnormalCount) === 0\n    && msg.fireStatus === \"NORMAL\";",
+          "tbelScript": ""
         },
         "additionalInfo": {
-          "description": "Check whether sensor readings have returned to normal.",
+          "description": "Check whether three consecutive normal readings have cleared the alarm.",
           "layoutX": 474,
           "layoutY": 726
         }
@@ -172,7 +196,7 @@
         "configurationVersion": 0,
         "configuration": {
           "scriptLang": "JS",
-          "alarmDetailsBuildJs": "var details = JSON.parse(\n    metadata.prevAlarmDetails || \"{}\"\n);\n\ndetails.recoveryReason = \"Sensor readings returned to normal\";\n\nreturn details;",
+          "alarmDetailsBuildJs": "var details = JSON.parse(\n    metadata.prevAlarmDetails || \"{}\"\n);\n\ndetails.recoveryReason = \"Sensor readings returned to normal\";\ndetails.revision = msg.alarmRevision;\n\nreturn details;",
           "alarmDetailsBuildTbel": "var details = {};\nif (metadata.prevAlarmDetails != null) {\n    details = JSON.parse(metadata.prevAlarmDetails);\n    //remove prevAlarmDetails from metadata\n    metadata.remove('prevAlarmDetails');\n    //now metadata is the same as it comes IN this rule node\n}\n\n\nreturn details;",
           "alarmType": "Fire Alarm"
         },
@@ -184,7 +208,7 @@
       },
       {
         "type": "org.thingsboard.rule.engine.transform.TbChangeOriginatorNode",
-        "name": "Select Fire Actuator",
+        "name": "Select Sync Actuator",
         "debugSettings": {
           "failuresEnabled": false,
           "allEnabled": false,
@@ -203,7 +227,7 @@
             "maxLevel": 1,
             "filters": [
               {
-                "relationType": "\tControls",
+                "relationType": "Controls",
                 "entityTypes": [
                   "DEVICE"
                 ]
@@ -219,7 +243,7 @@
       },
       {
         "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
-        "name": "Build Alarm RPC Command",
+        "name": "Build Versioned Alarm RPC",
         "debugSettings": {
           "failuresEnabled": false,
           "allEnabled": false,
@@ -230,18 +254,18 @@
         "configurationVersion": 0,
         "configuration": {
           "scriptLang": "JS",
-          "jsScript": "var rpcMessage = {\n    method: \"setAlarm\",\n    params: {\n        buzzerStatus: true,\n        ledStatus: true\n    }\n};\n\nreturn {\n    msg: rpcMessage,\n    metadata: metadata,\n    msgType: msgType\n};",
+          "jsScript": "var active = msg.fireStatus === \"FIRE_ALARM\";\nvar revision = Number(msg.alarmRevision);\n\n// Re-sent on every accepted sample after the first incident: a lost Created or Cleared\n// delivery converges as soon as one later sample arrives. revision changes only on\n// enter/clear, so the gateway can ignore stale copies and honor a mute at equal revision.\nreturn {\n    msg: {\n        method: \"setAlarm\",\n        params: {\n            buzzerStatus: active,\n            ledStatus: active,\n            revision: revision\n        }\n    },\n    metadata: metadata,\n    msgType: msgType\n};",
           "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
         },
         "additionalInfo": {
-          "description": "Build an RPC command to activate the buzzer and LED.",
+          "description": "Build the versioned setAlarm sync payload for the current desired output state.",
           "layoutX": 119,
           "layoutY": 944
         }
       },
       {
         "type": "org.thingsboard.rule.engine.rpc.TbSendRPCRequestNode",
-        "name": "Activate Buzzer and LED",
+        "name": "Sync Buzzer and LED",
         "debugSettings": {
           "failuresEnabled": false,
           "allEnabled": false,
@@ -254,73 +278,49 @@
           "timeoutInSeconds": 30
         },
         "additionalInfo": {
-          "description": "Send an RPC command to activate the buzzer and LED when a new fire alarm is created.",
+          "description": "Send setAlarm with the current revision on every accepted sample after the first incident.",
           "layoutX": 124,
           "layoutY": 1037
         }
       },
       {
-        "type": "org.thingsboard.rule.engine.transform.TbChangeOriginatorNode",
-        "name": "Select Recovery Actuator",
+        "type": "org.thingsboard.rule.engine.notification.TbNotificationNode",
+        "name": "Notify Fire Alarm",
         "debugSettings": null,
         "singletonMode": false,
         "queueName": null,
         "configurationVersion": 0,
         "configuration": {
-          "originatorSource": "ENTITY",
-          "entityType": "DEVICE",
-          "entityNamePattern": "Fire_Actuator_Test",
-          "relationsQuery": {
-            "direction": "FROM",
-            "maxLevel": 1,
-            "filters": [
-              {
-                "relationType": "Contains",
-                "entityTypes": [],
-                "negate": false
-              }
-            ],
-            "fetchLastLevelOnly": false
-          }
+          "templateId": {
+            "entityType": "NOTIFICATION_TEMPLATE",
+            "id": "00000000-0000-0000-0000-000000000000"
+          },
+          "targets": [
+            "00000000-0000-0000-0000-000000000000"
+          ]
         },
         "additionalInfo": {
-          "description": "Select the actuator device for automatic recovery.",
-          "layoutX": 438,
-          "layoutY": 913
+          "description": "Runs only from the Created relation of Create Fire Alarm. The all-zero template and target UUIDs are tenant-specific placeholders: create the Fire Alarm Critical Notification rule-node template and Fire Alarm Operators platform-users target in the CoreIOT UI, then run configure_notifications.py --template-id <uuid> --target-id <uuid> offline and import the patched file.",
+          "layoutX": 620,
+          "layoutY": 780
         }
       },
       {
-        "type": "org.thingsboard.rule.engine.transform.TbTransformMsgNode",
-        "name": "Build Recovery RPC Command",
+        "type": "org.thingsboard.rule.engine.filter.TbJsFilterNode",
+        "name": "Check Sync Needed",
         "debugSettings": null,
         "singletonMode": false,
         "queueName": null,
         "configurationVersion": 0,
         "configuration": {
           "scriptLang": "JS",
-          "jsScript": "var rpcMessage = {\n    method: \"setAlarm\",\n    params: {\n        buzzerStatus: false,\n        ledStatus: false\n    }\n};\n\nreturn {\n    msg: rpcMessage,\n    metadata: metadata,\n    msgType: msgType\n};",
-          "tbelScript": "return {msg: msg, metadata: metadata, msgType: msgType};"
+          "jsScript": "// No sync before the first incident: revision 0 means nothing to converge.\nvar revision = Number(msg.alarmRevision);\nreturn isFinite(revision) && revision > 0;",
+          "tbelScript": ""
         },
         "additionalInfo": {
-          "description": "Build an RPC command to deactivate the buzzer and LED.",
-          "layoutX": 420,
-          "layoutY": 1004
-        }
-      },
-      {
-        "type": "org.thingsboard.rule.engine.rpc.TbSendRPCRequestNode",
-        "name": "Deactivate Buzzer and LED",
-        "debugSettings": null,
-        "singletonMode": false,
-        "queueName": null,
-        "configurationVersion": 0,
-        "configuration": {
-          "timeoutInSeconds": 30
-        },
-        "additionalInfo": {
-          "description": "Turn off the buzzer and LED after alarm recovery",
-          "layoutX": 398,
-          "layoutY": 1094
+          "description": "Gate the versioned setAlarm sync to samples after the first incident.",
+          "layoutX": 60,
+          "layoutY": 875
         }
       }
     ],
@@ -343,37 +343,32 @@
       {
         "fromIndex": 3,
         "toIndex": 4,
-        "type": "Success"
+        "type": "True"
       },
       {
         "fromIndex": 4,
         "toIndex": 5,
-        "type": "True"
-      },
-      {
-        "fromIndex": 4,
-        "toIndex": 6,
-        "type": "False"
+        "type": "Success"
       },
       {
         "fromIndex": 5,
-        "toIndex": 8,
-        "type": "Created"
-      },
-      {
-        "fromIndex": 6,
-        "toIndex": 7,
+        "toIndex": 6,
         "type": "True"
       },
       {
-        "fromIndex": 7,
-        "toIndex": 11,
-        "type": "Cleared"
+        "fromIndex": 5,
+        "toIndex": 7,
+        "type": "False"
       },
       {
-        "fromIndex": 8,
-        "toIndex": 9,
-        "type": "Success"
+        "fromIndex": 6,
+        "toIndex": 12,
+        "type": "Created"
+      },
+      {
+        "fromIndex": 7,
+        "toIndex": 8,
+        "type": "True"
       },
       {
         "fromIndex": 9,
@@ -381,14 +376,19 @@
         "type": "Success"
       },
       {
-        "fromIndex": 11,
-        "toIndex": 12,
+        "fromIndex": 10,
+        "toIndex": 11,
         "type": "Success"
       },
       {
-        "fromIndex": 12,
+        "fromIndex": 4,
         "toIndex": 13,
         "type": "Success"
+      },
+      {
+        "fromIndex": 13,
+        "toIndex": 9,
+        "type": "True"
       }
     ],
     "ruleChainConnections": null

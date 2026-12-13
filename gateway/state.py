@@ -8,7 +8,7 @@ from typing import Any, Callable
 
 from config import GatewayConfig
 from desired_state import DesiredAlarm
-from parsers import Node2State, TasmotaReading
+from parsers import Node2State, TasmotaReading, is_valid_revision
 
 
 class GatewayState:
@@ -24,6 +24,7 @@ class GatewayState:
         self._node1_online = False
         self._node2_state: Node2State | None = None
         self._last_node2_at: float | None = None
+        self._sample_id: str | None = None
         self._new_smoke = False
         self._node2_online: bool | None = None
         self._coreiot_connected = False
@@ -77,32 +78,76 @@ class GatewayState:
             return online and not was_online
 
     def update_node2_state(self, state: Node2State) -> None:
+        """Store a board report; actuator-only republishes keep the last sample's identity."""
         with self._lock:
+            # A repeated sampleId is an actuator-only republish: same ADC sample, no new smoke.
+            if state.sample_id is None or state.sample_id != self._sample_id:
+                self._sample_id = state.sample_id
+                self._new_smoke = True
             self._node2_state = state
             self._last_node2_at = self._clock()
             if self._node2_online is None:
                 self._node2_online = True
-            self._new_smoke = True
-            if state.fire_status == "FIRE_ALARM" and state.muted and self._desired.active:
-                self._set_desired(DesiredAlarm(self._desired.alarm, muted=True))
+            if (state.fire_status == "FIRE_ALARM" and state.muted and self._desired.active
+                    and not self._desired.muted):
+                # A mute made on the board survives a gateway restart like a cloud/gateway mute.
+                self._set_desired(self._desired.save(self._config.state_file, muted=True))
             self._clear_ack_if_inactive()
 
-    def update_desired(self, method: str, params: Any) -> None:
-        """Apply a validated cloud command or local mute, even if the board is unreachable."""
+    def is_stale_revision(self, revision: Any) -> bool:
+        """True when a valid cloud revision was already superseded. Command handling is serialized."""
+        return is_valid_revision(revision) and revision < self._desired.revision
+
+    def is_repeat_revision(self, revision: Any) -> bool:
+        """True when the cloud resent the revision already applied. Command handling is serialized."""
+        return is_valid_revision(revision) and revision == self._desired.revision
+
+    def apply_cloud_command(self, method: str, params: Any, revision: Any = None) -> bool:
+        """Record a validated cloud command and report whether the desired outputs changed.
+
+        A revision at or below the stored one is a cloud repeat: the mute latch from the original
+        command is kept, so a resend cannot undo a local mute or a delivered clear.
+        """
         with self._lock:
-            if method == "setAlarm":
-                self._set_desired(DesiredAlarm((params["buzzerStatus"], params["ledStatus"])))
-            elif params:
-                led = self._desired.alarm[1] if self._desired.alarm is not None else False
-                self._set_desired(DesiredAlarm((True, led)))
-            elif self._desired.active:
-                self._set_desired(DesiredAlarm(self._desired.alarm, muted=True))
+            before = (self._desired.alarm, self._desired.muted)
+            if method != "setAlarm":
+                self._apply_local_desired(params)
+                self._clear_ack_if_inactive()
+                return before != (self._desired.alarm, self._desired.muted)
+
+            newer = is_valid_revision(revision)
+            if newer and revision < self._desired.revision:
+                return False
+            repeat = newer and revision == self._desired.revision
+            target = DesiredAlarm(
+                (bool(params["buzzerStatus"]), bool(params["ledStatus"])),
+                self._desired.muted if repeat else bool(params.get("muted", False)),
+                revision if newer else self._desired.revision,
+            )
+            if target != self._desired:
+                self._set_desired(self._desired.save(
+                    self._config.state_file, alarm=target.alarm, muted=target.muted, revision=target.revision,
+                ))
             self._clear_ack_if_inactive()
+            return before != (target.alarm, target.muted)
+
+    def apply_local_mute(self) -> None:
+        """Mute a fully active alarm, keeping its LED intent."""
+        with self._lock:
+            self._apply_local_desired(False)
+            self._clear_ack_if_inactive()
+
+    def _apply_local_desired(self, buzzer: bool) -> None:
+        if buzzer:
+            self._set_desired(self._desired.save(
+                self._config.state_file, alarm=(True, self._desired.alarm[1] if self._desired.alarm else False),
+                muted=False,
+            ))
+        elif self._desired.active:
+            self._set_desired(self._desired.save(self._config.state_file, muted=True))
 
     def _set_desired(self, desired: DesiredAlarm) -> None:
-        if desired != self._desired:
-            self._desired = desired
-            desired.save(self._config.state_file)
+        self._desired = desired
 
     def desired_mismatch(self, now: float) -> DesiredAlarm | None:
         with self._lock:
@@ -115,24 +160,48 @@ class GatewayState:
                 return desired
             return None
 
+    def desired_outputs(self) -> tuple[bool, bool, bool]:
+        """Desired (buzzer, LED, muted) with the mute applied to the buzzer."""
+        with self._lock:
+            alarm, muted = self._desired.alarm, self._desired.muted
+            return (alarm[0] and not muted, alarm[1], muted) if alarm else (False, False, False)
+
+    def confirmed_outputs(self, now: float) -> tuple[bool, bool, bool] | None:
+        """Outputs from a fresh online board report, or None when the board cannot confirm them."""
+        with self._lock:
+            n2 = self._node2_state
+            if n2 is None or not self._node2_online or not self._node2_is_fresh(now):
+                return None
+            return (n2.buzzer_status, n2.led_status, n2.muted)
+
     def _node2_is_fresh(self, now: float) -> bool:
         return self._last_node2_at is not None and now - self._last_node2_at <= self._config.node2_state_stale_sec
 
-    def take_sensor_telemetry(self, now: float) -> dict[str, float]:
-        """Consume new samples once, omitting stale, offline, and invalid channels."""
+    def take_sensor_telemetry(
+        self, now: float, sample_ts: int,
+    ) -> tuple[dict[str, Any], dict[str, bool]]:
+        """Consume new samples once.
+
+        Returns this tick's record for the cloud and the client attributes that mark each channel
+        valid. Stale or offline channels are omitted from the record and marked invalid.
+        """
         with self._lock:
-            values: dict[str, float] = {}
-            if (self._new_temp and self._reading is not None and self._last_temp_at is not None
-                    and now - self._last_temp_at < self._config.temp_fault_timeout_sec):
+            values: dict[str, Any] = {}
+            smoke_fresh = self._new_smoke and bool(self._node2_online) and self._node2_is_fresh(now)
+            temp_fresh = (self._new_temp and self._reading is not None and self._last_temp_at is not None
+                          and now - self._last_temp_at < self._config.temp_fault_timeout_sec)
+            if temp_fresh:
                 values["temperature"] = self._reading.temperature
                 if self._reading.humidity is not None:
                     values["humidity"] = self._reading.humidity
-            if self._new_smoke and self._node2_online and self._node2_is_fresh(now):
+            if smoke_fresh:
                 smoke = self._node2_state.smoke if self._node2_state is not None else None
                 if smoke is not None:
                     values["smoke"] = smoke
             self._new_temp = self._new_smoke = False
-            return values
+            if values:
+                values["sampleTs"] = sample_ts
+            return values, {"tempValid": temp_fresh, "smokeValid": smoke_fresh}
 
     def _alarm_active(self) -> bool:
         return self._desired.active or (self._node2_state is not None and self._node2_state.fire_status != "NORMAL")
@@ -164,6 +233,7 @@ class GatewayState:
             reading, n2 = self._reading, self._node2_state
             return {
                 "coreiotConnected": self._coreiot_connected,
+                "alarmActive": self._alarm_active(),
                 **self._ack_snapshot(now),
                 "node1": {
                     "online": self._node1_online,

@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from config import (  # noqa: E402
     GatewayConfig,
     TOPIC_ACTUATOR_CMD,
+    TOPIC_COREIOT_ATTRIBUTES,
     TOPIC_COREIOT_RPC,
     TOPIC_COREIOT_TELEMETRY,
     TOPIC_NODE1_SENSOR,
@@ -104,11 +105,14 @@ class Harness:
             reading["Humidity"] = humidity
         self.local.receive(TOPIC_NODE1_SENSOR, {"TempUnit": "C", "AHT2X": reading})
 
-    def node2(self, smoke=100, buzzer=False, led=False, muted=False, status=None):
-        self.local.receive(TOPIC_NODE2_STATE, {
+    def node2(self, smoke=100, buzzer=False, led=False, muted=False, status=None, sample_id=None):
+        payload = {
             "smoke": smoke, "buzzerStatus": buzzer, "ledStatus": led, "muted": muted,
             "fireStatus": status or ("FIRE_ALARM" if buzzer or led else "NORMAL"), "gatewayOnline": True,
-        })
+        }
+        if sample_id is not None:
+            payload["sampleId"] = sample_id
+        self.local.receive(TOPIC_NODE2_STATE, payload)
 
     def presence(self, online):
         self.local.receive(TOPIC_NODE2_STATUS, b"online" if online else b"offline")
@@ -136,7 +140,20 @@ class Harness:
     @property
     def sensor_records(self):
         sensor = self.service.config.sensor_device_name
-        return [body[sensor][0]["values"] for body in self.cloud.bodies(TOPIC_COREIOT_TELEMETRY) if sensor in body]
+        records = [body[sensor][0]["values"] for body in self.cloud.bodies(TOPIC_COREIOT_TELEMETRY) if sensor in body]
+        return [{key: value for key, value in record.items() if key != "sampleTs"} for record in records]
+
+    @property
+    def sensor_timestamps(self):
+        sensor = self.service.config.sensor_device_name
+        return [body[sensor][0]["values"].get("sampleTs")
+                for body in self.cloud.bodies(TOPIC_COREIOT_TELEMETRY) if sensor in body]
+
+    @property
+    def sensor_attributes(self):
+        sensor = self.service.config.sensor_device_name
+        return [body[sensor] for body in self.cloud.bodies(TOPIC_COREIOT_ATTRIBUTES)
+                if sensor in body and "tempValid" in body[sensor]]
 
 
 @pytest.fixture

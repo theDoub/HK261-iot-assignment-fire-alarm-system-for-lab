@@ -1,135 +1,92 @@
 /**
  * api/deviceService.ts
- * Interfaces with DeviceController (/api/devices)
- * Manages Lab ESP32 nodes and Lab Maintenance Mode toggle.
+ * Interfaces with DeviceController + InfoController (/api/devices).
+ * isMuted/muteUntil are derived from /devices/:id/suppressions?isActive=true.
  */
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import client from './client';
-import { DEVICES } from './endpoints';
-import type { Device, CreateDevicePayload, UpdateDevicePayload, LabModePayload } from '@/types/device';
+import { DEVICES, INFOS } from './endpoints';
+import type { Device, CreateDevicePayload, UpdateDevicePayload } from '@/types/device';
 
-let mockDevices: Device[] = [
-  {
-    id: 'dev-high',
-    name: 'Lab Temperature Node (AM2301B)',
-    location: 'Lab H6-402 — Bench A',
-    macAddress: '00:B0:D0:63:C2:26',
-    status: 'ONLINE',
-    isMuted: false,
-    lastSeenAt: new Date(Date.now() - 60000).toISOString(),
-    createdAt: new Date(Date.now() - 3600000 * 24 * 10).toISOString(),
-  },
-  {
-    id: 'dev-med',
-    name: 'Lab Smoke & Actuator Node (YoloUNO)',
-    location: 'Lab H6-402 — Soldering Station',
-    macAddress: 'AA:BB:CC:DD:EE:FF',
-    status: 'ONLINE',
-    isMuted: true,
-    lastSeenAt: new Date(Date.now() - 120000).toISOString(),
-    createdAt: new Date(Date.now() - 3600000 * 24 * 10).toISOString(),
-  },
-  {
-    id: 'dev-low',
-    name: 'Lab Backup Sensor Node',
-    location: 'Lab H6-402 — Chemical Cabinet',
-    macAddress: '11:22:33:44:55:66',
-    status: 'OFFLINE',
-    isMuted: false,
-    lastSeenAt: new Date(Date.now() - 3600000 * 4).toISOString(),
-    createdAt: new Date(Date.now() - 3600000 * 24 * 10).toISOString(),
-  },
-];
+export type DeviceInfoSnapshot = {
+  id: string;
+  temperature: number | null;
+  smoke: number | null;
+  gas: number | null;
+  recordedAt: string | null;
+};
+
+type DeviceResponse = Omit<Device, 'isMuted' | 'muteUntil'>;
+
+type ActiveSuppression = { endTime: string; isActive: boolean };
+
+/** Server OffsetDateTime values have no zone suffix; UTC is the backend's time zone. */
+export function parseServerTime(value?: string | null): number | null {
+  if (!value) return null;
+  const ms = Date.parse(value);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+/** The latest suppression whose window still covers `now` (0 when none). */
+export function pickActiveMute(suppressions: ActiveSuppression[], now = Date.now()): number {
+  return suppressions.reduce((latest, s) => {
+    const end = parseServerTime(s.endTime);
+    return s.isActive && end !== null && end > now ? Math.max(latest, end) : latest;
+  }, 0);
+}
+
+async function withMuteState(device: DeviceResponse): Promise<Device> {
+  try {
+    const { data } = await client.get<ActiveSuppression[]>(`/devices/${device.id}/suppressions`, {
+      params: { isActive: true },
+    });
+    const muteUntilMs = pickActiveMute(data);
+    return muteUntilMs
+      ? { ...device, isMuted: true, muteUntil: new Date(muteUntilMs).toISOString() }
+      : { ...device, isMuted: false };
+  } catch {
+    // Device is still usable when the suppression probe fails; don't blank the list.
+    return { ...device, isMuted: false };
+  }
+}
 
 export const deviceService = {
   async getDevices(): Promise<Device[]> {
-    const token = await AsyncStorage.getItem('access_token');
-    if (token === 'mock_access_token') {
-      return Promise.resolve(mockDevices);
-    }
-    const { data } = await client.get<Device[]>(DEVICES.LIST);
-    return data;
+    const { data } = await client.get<DeviceResponse[]>(DEVICES.LIST);
+    return Promise.all(data.map(withMuteState));
   },
 
   async getDevice(id: string): Promise<Device> {
-    const token = await AsyncStorage.getItem('access_token');
-    if (token === 'mock_access_token') {
-      const device = mockDevices.find(d => d.id === id);
-      if (device) return Promise.resolve(device);
-      throw new Error('Device not found');
-    }
-    const { data } = await client.get<Device>(DEVICES.DETAIL(id));
-    return data;
+    const { data } = await client.get<DeviceResponse>(DEVICES.DETAIL(id));
+    return withMuteState(data);
   },
 
   async createDevice(payload: CreateDevicePayload): Promise<Device> {
-    const token = await AsyncStorage.getItem('access_token');
-    if (token === 'mock_access_token') {
-      const newDev: Device = {
-        id: `dev-${Math.random().toString(36).substr(2, 9)}`,
-        name: payload.name,
-        location: payload.location,
-        macAddress: payload.macAddress,
-        status: 'ONLINE',
-        isMuted: false,
-        lastSeenAt: new Date().toISOString(),
-        createdAt: new Date().toISOString(),
-      };
-      mockDevices.push(newDev);
-      return Promise.resolve(newDev);
-    }
-    const { data } = await client.post<Device>(DEVICES.CREATE, payload);
-    return data;
+    const { data } = await client.post<DeviceResponse>(DEVICES.CREATE, payload);
+    return { ...data, isMuted: false };
   },
 
   async updateDevice(id: string, payload: UpdateDevicePayload): Promise<Device> {
-    const token = await AsyncStorage.getItem('access_token');
-    if (token === 'mock_access_token') {
-      const idx = mockDevices.findIndex(d => d.id === id);
-      if (idx !== -1) {
-        mockDevices[idx] = {
-          ...mockDevices[idx],
-          name: payload.name ?? mockDevices[idx].name,
-          location: payload.location ?? mockDevices[idx].location,
-          status: (payload as any).status ?? mockDevices[idx].status,
-        };
-        return Promise.resolve(mockDevices[idx]);
-      }
-      throw new Error('Device not found');
-    }
-    const { data } = await client.put<Device>(DEVICES.UPDATE(id), payload);
-    return data;
+    const { data } = await client.put<DeviceResponse>(DEVICES.UPDATE(id), payload);
+    return withMuteState(data);
+  },
+
+  /** Remote power switch — PATCH /devices/:id/toggle */
+  async toggleDevice(id: string, isEnabled: boolean): Promise<Device> {
+    const { data } = await client.patch<DeviceResponse>(DEVICES.TOGGLE(id), { isEnabled });
+    return withMuteState(data);
   },
 
   async deleteDevice(id: string): Promise<void> {
-    const token = await AsyncStorage.getItem('access_token');
-    if (token === 'mock_access_token') {
-      mockDevices = mockDevices.filter(d => d.id !== id);
-      return Promise.resolve();
-    }
     await client.delete(DEVICES.DELETE(id));
   },
 
-  /**
-   * Toggle Lab Maintenance Mode on a specific ESP32 node.
-   * PATCH /api/devices/:id/lab-mode
-   * Body: { enabled: boolean }
-   */
-  async toggleLabMode(id: string, payload: LabModePayload): Promise<Device> {
-    const token = await AsyncStorage.getItem('access_token');
-    if (token === 'mock_access_token') {
-      const idx = mockDevices.findIndex(d => d.id === id);
-      if (idx !== -1) {
-        mockDevices[idx] = {
-          ...mockDevices[idx],
-          isMuted: payload.enabled,
-          muteUntil: payload.enabled ? payload.muteUntil ?? new Date(Date.now() + 3600000).toISOString() : undefined,
-        };
-        return Promise.resolve(mockDevices[idx]);
-      }
-      throw new Error('Device not found');
+  /** Latest sensor row for the detail screen; null when the node never reported. */
+  async getLatestInfo(id: string): Promise<DeviceInfoSnapshot | null> {
+    try {
+      const { data } = await client.get(INFOS.LATEST(id));
+      return data ?? null;
+    } catch {
+      return null;
     }
-    const { data } = await client.patch<Device>(DEVICES.TOGGLE_LAB_MODE(id), payload);
-    return data;
   },
 };

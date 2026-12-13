@@ -100,10 +100,10 @@ def _muted_alarm(gateway):
 
 
 def _assert_alarm_then_mute(commands):
+    # One atomic setAlarm carries the mute, so a board ack cannot race a separate setBuzzer.
     assert [(cmd["method"], cmd["params"]) for cmd in commands] == [
-        ("setAlarm", {"buzzerStatus": True, "ledStatus": True}), ("setBuzzer", False),
+        ("setAlarm", {"buzzerStatus": True, "ledStatus": True, "muted": True}),
     ]
-    assert commands[0]["id"] != commands[1]["id"]
 
 
 def test_device_side_mute_is_restored_after_reboot(gateway):
@@ -118,7 +118,8 @@ def test_device_side_mute_is_restored_after_reboot(gateway):
     for command in gateway.commands[1:]:
         gateway.ack(command)
     gateway.tick(6)
-    assert len(gateway.commands) == 3
+    gateway.tick(9)
+    assert len(gateway.commands) == 2
 
 
 def test_reconcile_restores_muted_alarm_when_offline_was_missed(gateway):
@@ -143,7 +144,7 @@ def test_reconcile_on_online_uses_a_fresh_report(gateway):
 
 def test_gateway_restart_reloads_desired_alarm_and_mute(gateway, config):
     _muted_alarm(gateway)
-    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": True}
+    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": True, "revision": 0}
     restored = Harness(config)
     restored.presence(True)
     restored.node2()
@@ -152,7 +153,11 @@ def test_gateway_restart_reloads_desired_alarm_and_mute(gateway, config):
     assert not set(cmd["id"] for cmd in gateway.commands) & set(cmd["id"] for cmd in restored.commands)
 
 
-@pytest.mark.parametrize("contents", ["{", '{"alarm":[1,true],"muted":true}'])
+@pytest.mark.parametrize("contents", [
+    "{",
+    '{"alarm":[1,true],"muted":true,"revision":0}',
+    '{"alarm":[true,true],"muted":false,"revision":-1}',
+])
 def test_corrupt_state_is_ignored_and_warned(fake_mqtt, config, caplog, contents):
     config.state_file.write_text(contents)
     gateway = Harness(config)
@@ -196,7 +201,7 @@ def test_buzzer_on_clears_mute_and_updates_desired_alarm(gateway, config):
     gateway.ack(gateway.commands[-1])
     gateway.rpc(3, "setBuzzer", True)
     gateway.ack(gateway.commands[-1])
-    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": False}
+    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": False, "revision": 0}
     gateway.node2()
     gateway.tick(3)
     assert len(gateway.commands) == 4
@@ -268,14 +273,19 @@ def test_cloud_reconnect_registers_children_then_republishes_current_health(gate
 
 def test_temperature_fault_starts_at_boot_and_recovery_is_published(gateway, config):
     gateway.cloud.published.clear()
+
+    def fault_bodies():
+        return [body for body in gateway.cloud.bodies(TOPIC_COREIOT_ATTRIBUTES)
+                if "tempSensorFault" in body.get(config.sensor_device_name, {})]
+
     gateway.tick(29.99)
-    assert gateway.cloud.bodies(TOPIC_COREIOT_ATTRIBUTES) == []
+    assert fault_bodies() == []
     gateway.tick(30)
     gateway.temperature()
     assert gateway.service.state.snapshot()["node1"]["sensorFault"] is True
     gateway.tick(30.1)
     gateway.tick(31)
-    assert gateway.cloud.bodies(TOPIC_COREIOT_ATTRIBUTES) == [
+    assert fault_bodies() == [
         {config.sensor_device_name: {"tempSensorFault": True}},
         {config.sensor_device_name: {"tempSensorFault": False}},
     ]
@@ -299,3 +309,121 @@ def test_mqtt_credentials_keepalive_and_graceful_stop(fake_mqtt, config):
     gateway.local.events.clear()
     gateway.service.local.stop()
     assert gateway.local.events == [("disconnect",), ("loop_stop",)]
+
+def test_repeated_cloud_revision_acknowledges_without_resending_or_unmuting(gateway):
+    params = {"buzzerStatus": True, "ledStatus": True, "revision": 1_000}
+    gateway.rpc(1, "setAlarm", params)
+    gateway.ack(gateway.commands[-1])
+    gateway.node2(buzzer=True, led=True)
+    gateway.rpc(2, "setBuzzer", False)  # A local mute through the legacy method.
+    gateway.ack(gateway.commands[-1])
+    gateway.node2(led=True, muted=True)
+    gateway.rpc(3, "setAlarm", params)  # The cloud repeats the applied revision.
+    assert len(gateway.commands) == 2
+    assert gateway.replies[3] == {"success": True, "buzzerStatus": False, "ledStatus": True}
+    gateway.tick(12)
+    assert len(gateway.commands) == 2
+
+
+def test_older_revision_is_acknowledged_stale_and_never_delivered(gateway):
+    gateway.rpc(1, "setAlarm", {"buzzerStatus": True, "ledStatus": True, "revision": 2_000})
+    gateway.ack(gateway.commands[-1])
+    gateway.rpc(2, "setAlarm", {"buzzerStatus": False, "ledStatus": False, "revision": 1_999})
+    assert len(gateway.commands) == 1
+    assert gateway.replies[2] == {
+        "success": False, "stale": True, "revision": 1_999, "error": "Stale revision ignored",
+    }
+    gateway.node2()
+    gateway.tick(6)
+    assert gateway.commands[-1]["params"] == {"buzzerStatus": True, "ledStatus": True}
+
+
+def test_revision_survives_restart_and_old_cloud_clear_is_ignored(gateway, config):
+    gateway.rpc(1, "setAlarm", {"buzzerStatus": True, "ledStatus": True, "revision": 3_000})
+    gateway.ack(gateway.commands[-1])
+    restored = Harness(config)
+    restored.presence(True)
+    restored.rpc(1, "setAlarm", {"buzzerStatus": False, "ledStatus": False, "revision": 2_999})
+    assert restored.replies[1]["stale"] is True
+    assert restored.commands == []
+    restored.node2()
+    restored.tick(3)
+    assert restored.commands[-1]["params"] == {"buzzerStatus": True, "ledStatus": True}
+
+
+def test_legacy_set_alarm_without_revision_still_controls_the_board(gateway):
+    gateway.rpc(1, "setAlarm", {"buzzerStatus": True, "ledStatus": True})
+    assert gateway.commands[-1]["params"] == {"buzzerStatus": True, "ledStatus": True}
+    gateway.ack(gateway.commands[-1], buzzerStatus=True, ledStatus=True)
+    assert gateway.replies[1] == {"success": True, "buzzerStatus": True, "ledStatus": True}
+
+
+def test_repeated_sample_id_after_a_command_does_not_republish_smoke(gateway):
+    gateway.presence(True)
+    gateway.node2(smoke=310, sample_id="boot-1")
+    gateway.tick(5)
+    gateway.alarm(1)
+    gateway.ack(gateway.commands[-1])
+    gateway.node2(smoke=310, sample_id="boot-1")  # Actuator-only republish of the same ADC cycle.
+    gateway.tick(10)
+    gateway.node2(smoke=330, sample_id="boot-2")
+    gateway.tick(15)
+    assert gateway.sensor_records == [{"smoke": 310}, {"smoke": 330}]
+
+
+def test_sensor_record_carries_sample_timestamp_and_channel_valid_attributes(gateway):
+    gateway.presence(True)
+    gateway.temperature()
+    gateway.node2(smoke=250)
+    gateway.tick(5)
+    assert gateway.sensor_records == [{"temperature": 42.5, "humidity": 55.0, "smoke": 250}]
+    assert all(isinstance(ts, int) and ts > 0 for ts in gateway.sensor_timestamps)
+    assert gateway.sensor_attributes == [{"tempValid": True, "smokeValid": True}]
+    gateway.now = 20.01
+    gateway.tick(20.01)
+    assert gateway.sensor_attributes[-1] == {"tempValid": False, "smokeValid": False}
+    assert gateway.sensor_records == [{"temperature": 42.5, "humidity": 55.0, "smoke": 250}]
+
+def test_repeat_while_board_offline_reports_pending_and_keeps_mute(gateway, config):
+    params = {"buzzerStatus": True, "ledStatus": True, "revision": 500}
+    gateway.rpc(1, "setAlarm", params)
+    gateway.ack(gateway.commands[-1], buzzerStatus=True, ledStatus=True)
+    gateway.node2(buzzer=True, led=True)
+    gateway.rpc(2, "setBuzzer", False)
+    gateway.ack(gateway.commands[-1], buzzerStatus=False, ledStatus=True)
+    gateway.presence(False)
+    commands = len(gateway.commands)
+    gateway.rpc(3, "setAlarm", params)
+    assert gateway.replies[3] == {
+        "success": False, "pending": True, "revision": 500, "error": "Actuator outputs not confirmed yet",
+    }
+    assert len(gateway.commands) == commands
+    assert json.loads(config.state_file.read_text())["muted"] is True
+
+
+def test_repeat_while_ack_is_pending_does_not_supersede_or_resend(gateway):
+    params = {"buzzerStatus": True, "ledStatus": True, "revision": 700}
+    gateway.rpc(1, "setAlarm", params)  # Command is sent, no board report yet.
+    gateway.rpc(2, "setAlarm", params)
+    assert len(gateway.commands) == 1
+    assert gateway.replies[2] == {
+        "success": False, "pending": True, "revision": 700, "error": "Actuator outputs not confirmed yet",
+    }
+    assert 1 not in gateway.replies  # The pending command was not superseded.
+    gateway.ack(gateway.commands[-1], buzzerStatus=True, ledStatus=True)
+    assert gateway.replies[1] == {"success": True, "buzzerStatus": True, "ledStatus": True}
+
+
+def test_repeat_with_differing_observation_reconciles_the_mute(gateway):
+    gateway.presence(True)
+    params = {"buzzerStatus": True, "ledStatus": True, "revision": 800}
+    gateway.rpc(1, "setAlarm", params)
+    gateway.ack(gateway.commands[-1])
+    gateway.node2(buzzer=True, led=True)
+    gateway.rpc(2, "setBuzzer", False)
+    gateway.ack(gateway.commands[-1])
+    gateway.node2(led=True, muted=True)
+    gateway.node2(buzzer=True, led=True)  # Board reports the buzzer back on, mute lost.
+    gateway.rpc(3, "setAlarm", params)
+    assert gateway.replies[3]["pending"] is True
+    assert gateway.commands[-1]["params"] == {"buzzerStatus": True, "ledStatus": True, "muted": True}

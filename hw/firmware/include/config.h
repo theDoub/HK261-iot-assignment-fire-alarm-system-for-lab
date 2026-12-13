@@ -27,13 +27,29 @@ constexpr unsigned long SAMPLE_INTERVAL_MS = 1000;
 // re-evaluated on every wake of the safety task, so at least once per SAMPLE_INTERVAL_MS.
 constexpr unsigned long CYCLE_INTERVAL_MS = 5000;
 // Priority of the safety task, which samples the smoke sensor, runs the alarm cycle and drives the
-// buzzer. The Arduino loop task, which serves the web page and MQTT, runs at priority 1.
+// buzzer. Every network task runs at priority 1.
 constexpr int SAFETY_TASK_PRIORITY = 2;
 // Stack of the safety task in bytes. The ADC reads keep their buffers off the stack.
 constexpr int SAFETY_TASK_STACK_BYTES = 4096;
-// Core the safety task and the ring task run on: the one the Arduino loop task runs on. Sharing
-// the core lets the safety task take over as soon as the loop task notifies it.
+// Core the safety and ring tasks run on: the one the Arduino loop task runs on. Sharing the core
+// lets the safety task take over as soon as a network task notifies it.
 constexpr int SAFETY_TASK_CORE = 1;
+// Priority of the MQTT task, which connects, loops and publishes. It runs on the other core and
+// shares it with the web task, which runs at priority 1. The CONNACK wait and the packet writes of
+// a dead broker can stall it for a few seconds; the web page keeps answering meanwhile, and the
+// safety task samples and alarms unchanged.
+constexpr int MQTT_TASK_PRIORITY = 1;
+// Stack of the MQTT task in bytes. It resolves the broker host and formats packets.
+constexpr int MQTT_TASK_STACK_BYTES = 8192;
+// Core of the MQTT task: not the loop task's, so a stalled socket never delays the web server's polls.
+constexpr int MQTT_TASK_CORE = 0;
+// Stack of the web task in bytes. It parses one request and serialises one response at a time.
+constexpr int WEB_TASK_STACK_BYTES = 8192;
+// Core of the web task: the loop task's, so the two network tasks never starve each other.
+constexpr int WEB_TASK_CORE = 1;
+// Longest sleep between two web-server polls and between two MQTT loop passes, in milliseconds. A
+// mute notification wakes the MQTT task sooner; polling keeps both off the CPU.
+constexpr unsigned long NETWORK_POLL_INTERVAL_MS = 10;
 // Priority of the ring task, which writes the ring. It is below the safety task, so a stalled ring
 // write cannot delay an alarm.
 constexpr int RING_TASK_PRIORITY = 1;
@@ -47,10 +63,14 @@ constexpr unsigned long RECONNECT_INTERVAL_MS = 5000;
 // TCP connect timeout used by the MQTT network client, in milliseconds.
 constexpr unsigned long MQTT_CONNECT_TIMEOUT_MS = 1000;
 
-// PubSubClient socket timeout, in seconds.
+// PubSubClient socket timeout, in seconds. It bounds the CONNACK wait and every packet write and
+// read, including the keep-alive ping's reply, so a packet keeps flowing from a sleeping laptop.
 constexpr unsigned int MQTT_SOCKET_TIMEOUT_S = 1;
-// PubSubClient keep-alive interval, in seconds.
+// PubSubClient keep-alive interval, in seconds. Above the gateway's 5 s heartbeat and telemetry.
 constexpr unsigned int MQTT_KEEPALIVE_S = 5;
+// Delay before retrying a state publish the broker refused, in milliseconds, so a half-open socket
+// is not spun on every pass. A successful publish or a reconnect resets it.
+constexpr unsigned long MQTT_PUBLISH_RETRY_MS = 250;
 
 // Consecutive high or normal cycles needed to set or clear the local alarm.
 constexpr int REQUIRED_CYCLES = 3;

@@ -1,10 +1,14 @@
 /**
  * hooks/useDevices.ts
- * CRUD operations + Lab Maintenance Mode toggle for ESP32 device list.
+ * Device CRUD + timed mute (AlertSuppression) for the ESP32 node list.
  */
 import { useState, useEffect, useCallback } from 'react';
 import { deviceService } from '@/api/deviceService';
-import type { Device, CreateDevicePayload, UpdateDevicePayload, LabModePayload } from '@/types/device';
+import { suppressionService } from '@/api/suppressionService';
+import { getErrorMessage } from '@/api/errors';
+import { futureIso } from '@/utils/dateHelpers';
+import type { Device, CreateDevicePayload, UpdateDevicePayload } from '@/types/device';
+import type { MuteDuration } from '@/types/suppression';
 
 interface UseDevicesResult {
   devices: Device[];
@@ -14,7 +18,10 @@ interface UseDevicesResult {
   createDevice: (payload: CreateDevicePayload) => Promise<void>;
   updateDevice: (id: string, payload: UpdateDevicePayload) => Promise<void>;
   deleteDevice: (id: string) => Promise<void>;
-  toggleLabMode: (id: string, payload: LabModePayload) => Promise<void>;
+  /** Mute this device for N minutes (device-specific suppression). */
+  muteDevice: (id: string, durationMinutes: MuteDuration) => Promise<void>;
+  /** End the active mute on this device now. */
+  unmuteDevice: (id: string) => Promise<void>;
 }
 
 export function useDevices(): UseDevicesResult {
@@ -27,8 +34,8 @@ export function useDevices(): UseDevicesResult {
     setError(null);
     try {
       setDevices(await deviceService.getDevices());
-    } catch (e: any) {
-      setError(e?.message ?? 'Failed to load devices');
+    } catch (e) {
+      setError(getErrorMessage(e, 'Failed to load devices'));
     } finally {
       setIsLoading(false);
     }
@@ -38,7 +45,7 @@ export function useDevices(): UseDevicesResult {
 
   const createDevice = async (payload: CreateDevicePayload) => {
     await deviceService.createDevice(payload);
-    fetch();
+    await fetch();
   };
 
   const updateDevice = async (id: string, payload: UpdateDevicePayload) => {
@@ -51,10 +58,19 @@ export function useDevices(): UseDevicesResult {
     setDevices((prev) => prev.filter((d) => d.id !== id));
   };
 
-  const toggleLabMode = async (id: string, payload: LabModePayload) => {
-    const updated = await deviceService.toggleLabMode(id, payload);
-    setDevices((prev) => prev.map((d) => (d.id === id ? updated : d)));
+  const muteDevice = async (id: string, durationMinutes: MuteDuration) => {
+    await suppressionService.createSuppression(id, {
+      startTime: futureIso(0),
+      endTime: futureIso(durationMinutes),
+    });
+    setDevices(await deviceService.getDevices());
   };
 
-  return { devices, isLoading, error, refetch: fetch, createDevice, updateDevice, deleteDevice, toggleLabMode };
+  const unmuteDevice = async (id: string) => {
+    const active = await suppressionService.getActiveSuppression(id);
+    if (active) await suppressionService.deactivateSuppression(active.id);
+    setDevices(await deviceService.getDevices());
+  };
+
+  return { devices, isLoading, error, refetch: fetch, createDevice, updateDevice, deleteDevice, muteDevice, unmuteDevice };
 }

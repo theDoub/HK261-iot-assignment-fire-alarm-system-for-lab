@@ -211,7 +211,9 @@ is lost. After the reboot, confirm on the console that `SENSOR` messages appear
 about every 5 s.
 
 The broker address is the laptop's hotspot address and can change. When it
-does, update it with `MqttHost <LAPTOP_IP>`.
+does, update it with `MqttHost <LAPTOP_IP>` over the console. That is a device
+setting, not a firmware change; nothing in this repository patches a board's
+host or credentials at run time.
 
 ## 8. MQTT contract for the gateway
 
@@ -274,8 +276,10 @@ mosquitto_sub -h <HOTSPOT_IP> -t tele/lab_node1/SENSOR -t tele/lab_node1/LWT -v
 ```
 
 `<HOTSPOT_IP>` is the laptop's own Wi-Fi address on the phone hotspot (step 1
-below). Once the listener is bound to it, `-h localhost` no longer connects;
-while the shipped `listener 1883 0.0.0.0` is in use, `-h localhost` works too.
+below), and the command runs after the trusted hotspot listener is enabled as
+described there. The shipped config listens on loopback only, and a listener
+bound to one address does not answer on another: before the hotspot listener
+exists, use `-h 127.0.0.1`.
 
 Expected:
 
@@ -285,13 +289,19 @@ Expected:
   apart;
 - plausible room values, about 20–35 °C.
 
+Access control is part of the acceptance run, not an optional hardening:
+`mosquitto_sub` without credentials must be refused, and the `monitor` login
+must fail to publish to any node topic (its ACL grants reads only). These are
+checks to perform on the real broker with the real hotspots, not claims about
+the shipped configuration.
+
 ### Broker listener: keep port 1883 on the hotspot
 
-[`../gateway/mosquitto.conf`](../gateway/mosquitto.conf) ships with
-`listener 1883 0.0.0.0`, password authentication and per-user ACLs. MQTT here
-has no TLS. If the laptop is also on another network (campus Wi-Fi, home LAN,
-wired), bind the listener to the hotspot address so port 1883 is not reachable
-from that network.
+[`../gateway/mosquitto.conf`](../gateway/mosquitto.conf) ships with a default
+listener on `127.0.0.1:1883`, password authentication and per-user ACLs. MQTT
+here has no TLS. The boards reach the broker through a second listener that
+must name the hotspot address; by default that line is commented, so port 1883
+is reachable from no other host.
 
 The laptop joins a phone hotspot, so its hotspot address is the address of its
 Wi-Fi adapter, not of an adapter the laptop publishes itself.
@@ -302,11 +312,15 @@ Wi-Fi adapter, not of an adapter the laptop publishes itself.
      `ipconfig getifaddr en0`, when Wi-Fi is `en0`.
    - Windows: run `ipconfig` and read the **IPv4 Address** of the **Wi-Fi**
      adapter.
-2. Edit `gateway/mosquitto.conf` and replace `listener 1883 0.0.0.0` with
-   `listener 1883 <HOTSPOT_IP>`.
+2. In `gateway/mosquitto.conf`, uncomment `listener 1883 <HOTSPOT_IP>` and
+   fill in the address, keeping the loopback listener above it. The
+   `allow_anonymous false`, `password_file` and `acl_file` options are global,
+   so both listeners require the same logins and ACL; if `per_listener_settings`
+   is ever set to `true`, those three options must follow every listener.
 3. Restart the broker and confirm:
-   `lsof -nP -iTCP:1883 -sTCP:LISTEN` shows `<HOTSPOT_IP>:1883` only, and a
-   client on the other network cannot connect.
+   `lsof -nP -iTCP:1883 -sTCP:LISTEN` shows `127.0.0.1:1883` and
+   `<HOTSPOT_IP>:1883`, a client on the other network cannot connect, and a
+   client on the hotspot without credentials is refused.
 4. Use `-h <HOTSPOT_IP>` in every `mosquitto_sub` and `mosquitto_pub` on the
    laptop, section 9 included: a listener bound to one address does not answer
    on `127.0.0.1`.

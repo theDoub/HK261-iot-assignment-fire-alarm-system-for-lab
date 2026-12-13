@@ -1,7 +1,7 @@
 /**
  * screens/AddDevice/AddDeviceScreen.tsx
  * Provision a new ESP32 hardware node.
- * Calls deviceService.createDevice() — works in mock mode and with real backend.
+ * Calls deviceService.createDevice() -> POST /devices { name, location, serialNum }.
  */
 import React, { useState } from 'react';
 import {
@@ -25,6 +25,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { deviceService } from '@/api/deviceService';
+import { getErrorMessage } from '@/api/errors';
 import type { RootStackParamList } from '@/types/navigation';
 
 type NavProp = NativeStackNavigationProp<RootStackParamList>;
@@ -99,13 +100,12 @@ export function AddDeviceScreen() {
       const created = await deviceService.createDevice({
         name: deviceName.trim(),
         location: location.trim(),
-        macAddress: macAddress.toUpperCase(),
+        serialNum: macAddress.toUpperCase(),
       });
       setAddedDeviceName(created.name);
       setShowSuccess(true);
-    } catch (e: any) {
-      const msg = e?.response?.data?.message ?? e?.message ?? 'Failed to add device. Please try again.';
-      setServerError(msg);
+    } catch (e) {
+      setServerError(getErrorMessage(e, 'Failed to add device. Please try again.'));
     } finally {
       setIsLoading(false);
     }
@@ -136,7 +136,7 @@ export function AddDeviceScreen() {
             <Text style={styles.successTitle}>Device Added!</Text>
             <Text style={styles.successSubtitle}>
               <Text style={styles.successDeviceName}>{addedDeviceName}</Text>
-              {' '}has been provisioned and is now online.
+              {' '}has been registered. It reports online once its first telemetry arrives.
             </Text>
             <TouchableOpacity style={styles.successBtn} onPress={handleSuccessClose} activeOpacity={0.85}>
               <Text style={styles.successBtnText}>Go to Devices</Text>

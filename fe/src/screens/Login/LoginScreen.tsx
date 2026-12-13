@@ -18,6 +18,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useAuth } from '@/contexts/AuthContext';
 import { Feather } from '@expo/vector-icons';
+import { getErrorMessage } from '@/api/errors';
 import { LinearGradient } from 'expo-linear-gradient';
 import type { AuthStackParamList } from '@/types/navigation';
 
@@ -83,8 +84,8 @@ export function LoginScreen() {
     try {
       await login({ email: email.trim(), password });
       // Upon successful login, navigation guard automatically transitions to AppStack
-    } catch (e: any) {
-      const msg = e?.response?.data?.message ?? e?.message ?? 'Invalid email or password. Please try again.';
+    } catch (e) {
+      const msg = getErrorMessage(e, 'Invalid email or password. Please try again.');
       setServerError(msg);
     } finally {
       setIsLoading(false);

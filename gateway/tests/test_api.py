@@ -42,7 +42,7 @@ def test_token_is_enforced_and_local_mute_supersedes_cloud_rpc(fake_mqtt, config
         assert len(gateway.commands) == 2
         assert gateway.commands[-1] == {"id": result.json()["cmdId"], "method": "setBuzzer", "params": False}
         assert gateway.replies == {1: {"success": False, "error": "Superseded by a newer command"}}
-    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": True}
+    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": True, "revision": 0}
 
 
 def test_alarm_endpoint_is_removed(gateway):

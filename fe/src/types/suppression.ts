@@ -1,27 +1,24 @@
 /**
- * types/suppression.ts — AlertSuppression (Cooking Mode) domain types
+ * types/suppression.ts — AlertSuppression (timed mute) domain types.
+ * Mirrors be AlertSuppressionResponse.
  */
 
 export interface Suppression {
   id: string;
   deviceId: string;
-  deviceName: string;
-  /** Whether the mute timer is currently active */
-  isMuted: boolean;
+  /** ISO-8601 datetime when the mute starts */
+  startTime: string;
   /** ISO-8601 datetime when the mute expires */
-  muteUntil: string;
+  endTime: string;
+  isActive: boolean;
   createdAt: string;
-  updatedAt: string;
 }
 
 export interface CreateSuppressionPayload {
-  device_id: string;
   /** ISO-8601 datetime */
-  mute_until: string;
-}
-
-export interface UpdateSuppressionPayload {
-  mute_until: string;
+  startTime: string;
+  /** ISO-8601 datetime */
+  endTime: string;
 }
 
 /** Duration options for the UI toggle picker (in minutes) */
