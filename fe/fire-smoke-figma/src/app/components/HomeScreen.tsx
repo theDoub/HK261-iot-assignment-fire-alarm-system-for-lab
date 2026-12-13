@@ -1,38 +1,97 @@
 import { Link } from 'react-router';
-import { Shield, AlertTriangle, Wifi, BellOff, Bell, Settings, ChevronRight } from 'lucide-react';
-import { mockAlerts, mockDevices } from './mockData';
+import { Shield, AlertTriangle, Wifi, WifiOff, Bell, BellOff, Settings, ChevronRight, Check, Thermometer, Droplets, Wind, Loader2 } from 'lucide-react';
+import { NODE2_ID } from '../api';
+import { formatAge, formatTime, incidentAlarmActive, useSession } from '../session';
+
+function DeviceCard({ id }: { id: string }) {
+  const { devices, snapshot } = useSession();
+  const device = devices.find(d => d.id === id);
+  const node = snapshot?.[id === 'sensor' ? 'node1' : 'node2'];
+  const online = device?.online ?? false;
+  const stale = device?.readiness !== 'fresh';
+  const fresh = online && !stale;
+  const sensor = id === 'sensor';
+
+  return (
+    <Link
+      to={`/devices/${id}`}
+      className="block bg-white rounded-xl p-4 shadow-sm hover:shadow-md active:shadow-lg transition"
+    >
+      <div className="flex items-center justify-between mb-2">
+        <span className="font-bold text-gray-900">{device?.name ?? (id === 'sensor' ? 'YoloUNO Sensor' : 'YoloUNO Actuator')}</span>
+        <span className={`flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-full ${
+          !online ? 'bg-gray-100 text-gray-600' : stale ? 'bg-orange-100 text-orange-700' : 'bg-green-100 text-green-700'
+        }`}>
+          {online ? <Wifi className="w-3 h-3" /> : <WifiOff className="w-3 h-3" />}
+          {!online ? 'Offline' : stale ? 'Stale' : 'Online'}
+        </span>
+      </div>
+      <div className="flex items-center gap-4 text-sm">
+        {sensor ? (
+          <>
+            <span className={`flex items-center gap-1 ${fresh ? 'text-gray-900' : 'text-gray-400'}`}>
+              <Thermometer className="w-4 h-4 text-red-500" />
+              {snapshot?.node1.temperature != null ? `${snapshot.node1.temperature.toFixed(1)}°C` : '—'}
+            </span>
+            <span className={`flex items-center gap-1 ${fresh ? 'text-gray-900' : 'text-gray-400'}`}>
+              <Droplets className="w-4 h-4 text-blue-500" />
+              {snapshot?.node1.humidity != null ? `${snapshot.node1.humidity.toFixed(0)}%` : '—'}
+            </span>
+          </>
+        ) : (
+          <span className={`flex items-center gap-1 ${fresh ? 'text-gray-900' : 'text-gray-400'}`}>
+            <Wind className="w-4 h-4 text-orange-500" />
+            {snapshot?.node2.smoke != null ? `${Math.round(snapshot.node2.smoke)} mV` : 'invalid sample'}
+          </span>
+        )}
+        <span className="text-gray-500 ml-auto">seen {formatAge(node?.lastSeenAgoSec ?? null)}</span>
+      </div>
+    </Link>
+  );
+}
 
 export default function HomeScreen() {
-  const activeAlerts = mockAlerts.filter(a => a.status === 'active');
-  const highAlerts = activeAlerts.filter(a => a.level === 'high');
-  const onlineDevices = mockDevices.filter(d => d.status === 'online');
-  const disabledAlerts = mockDevices.filter(d => d.alertsDisabled).length;
-
-  const latestAlert = activeAlerts[0];
+  const { snapshot, devices, alerts, connectionError, observedAt, muteState, ackState, ack, mute } = useSession();
+  const onlineDevices = devices.filter(d => d.online);
+  const alarmActive = incidentAlarmActive(snapshot);
+  const activeAlerts = alerts.filter(a => a.status !== 'resolved');
+  const latestAlert = alerts[0];
+  const canMute = alarmActive && !muteState.pending && !ackState.pending;
+  const canAck = alarmActive && !ackState.pending && !muteState.pending;
 
   return (
     <div className="min-h-screen bg-gray-50">
       <div className="bg-gradient-to-br from-red-500 to-orange-600 text-white px-6 pt-12 pb-8 rounded-b-3xl">
         <div className="flex items-center justify-between mb-6">
           <div>
-            <p className="text-red-100 text-sm">Welcome back,</p>
-            <h1 className="text-2xl font-bold">Van A</h1>
+            <p className="text-red-100 text-sm">Local IoT Gateway</p>
+            <h1 className="text-2xl font-bold">Lab Monitoring</h1>
+            <p className="text-red-100 text-xs mt-1">
+              {observedAt ? `Updated ${formatTime(observedAt)}` : 'Waiting for /api/state'}
+            </p>
           </div>
-          <Link to="/profile" className="w-10 h-10 bg-white/20 rounded-full flex items-center justify-center hover:bg-white/30 active:bg-white/40 transition">
+          <Link to="/profile" className="w-10 h-10 bg-white/20 rounded-full flex items-center justify-center hover:bg-white/30 active:bg-white/40 transition" aria-label="Gateway settings">
             <Settings className="w-5 h-5" />
           </Link>
         </div>
 
         <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-5 border border-white/20">
           <div className="flex items-center gap-3 mb-2">
-            <Shield className={`w-8 h-8 ${highAlerts.length > 0 ? 'text-red-200' : 'text-green-300'}`} />
+            <Shield className={`w-8 h-8 ${activeAlerts.length > 0 ? 'text-red-200' : 'text-green-300'}`} />
             <div>
               <p className="text-sm text-white/80">Safety Status</p>
               <p className="text-xl font-bold">
-                {highAlerts.length > 0 ? 'Alert Active' : 'All Clear'}
+                {connectionError ? 'Gateway Unreachable' : !snapshot ? 'Connecting…' : activeAlerts.length > 0 ? 'Alert Active' : 'All Clear'}
+                {!connectionError && activeAlerts.length > 0 && snapshot?.acknowledged && ' · Acknowledged'}
               </p>
             </div>
           </div>
+          {snapshot && (
+            <p className="text-xs text-white/80">
+              {snapshot.node2.fireStatus} · buzzer {snapshot.node2.buzzerStatus ? 'ON' : 'off'} · LED {snapshot.node2.ledStatus ? 'ON' : 'off'}
+              {snapshot.node2.muted ? ' · muted' : ''}
+            </p>
+          )}
         </div>
       </div>
 
@@ -58,9 +117,53 @@ export default function HomeScreen() {
             <div className="flex items-center justify-center w-10 h-10 bg-orange-100 rounded-full mb-2 mx-auto">
               <BellOff className="w-5 h-5 text-orange-600" />
             </div>
-            <p className="text-2xl font-bold text-center text-gray-900">{disabledAlerts}</p>
-            <p className="text-xs text-gray-500 text-center mt-1">Disabled</p>
+            <p className="text-2xl font-bold text-center text-gray-900">{devices.length}</p>
+            <p className="text-xs text-gray-500 text-center mt-1">Devices</p>
           </div>
+        </div>
+
+        {connectionError && (
+          <div className="bg-red-50 border border-red-200 rounded-xl p-4 mb-6 text-sm text-red-800">
+            <p className="font-bold mb-1">Cannot reach gateway.py</p>
+            <p>{connectionError}. Check that the gateway is running and that your origin and token are correct (Profile → Gateway connection).</p>
+          </div>
+        )}
+
+        {snapshot && (alarmActive || snapshot.acknowledged) && (
+          <div className="bg-white rounded-xl p-5 shadow-sm mb-6">
+            <h2 className="font-bold text-gray-900 mb-3">Alarm Controls</h2>
+            <div className="flex gap-3">
+              <button
+                onClick={() => void ack()}
+                disabled={!canAck}
+                className="flex-1 py-3 rounded-xl font-medium text-sm bg-gray-900 hover:bg-gray-800 active:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition flex items-center justify-center gap-2"
+              >
+                {ackState.pending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                Acknowledge
+              </button>
+              <button
+                onClick={() => void mute()}
+                disabled={!canMute}
+                className="flex-1 py-3 rounded-xl font-medium text-sm bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition flex items-center justify-center gap-2"
+              >
+                {muteState.pending ? <Loader2 className="w-4 h-4 animate-spin" /> : <BellOff className="w-4 h-4" />}
+                Mute Buzzer
+              </button>
+            </div>
+            {ackState.error && <p className="text-sm text-red-600 mt-3">{ackState.error}</p>}
+            {muteState.error && <p className="text-sm text-red-600 mt-3">{muteState.error}</p>}
+            {muteState.confirmedAt && <p className="text-sm text-green-700 mt-3">Actuator reported a silenced buzzer ({formatTime(muteState.confirmedAt)}).</p>}
+            {ackState.confirmedAt && <p className="text-sm text-green-700 mt-3">Acknowledged by the gateway ({formatTime(ackState.confirmedAt)}).</p>}
+            {snapshot.acknowledged && snapshot.ackAgoSec != null && (
+              <p className="text-xs text-gray-500 mt-2">Acknowledged {formatAge(snapshot.ackAgoSec)}; the buzzer and LED stay on until the alarm clears or is muted.</p>
+            )}
+          </div>
+        )}
+
+        <h2 className="text-lg font-bold text-gray-900 mb-3">Devices</h2>
+        <div className="space-y-3 mb-6">
+          <DeviceCard id="sensor" />
+          <DeviceCard id={NODE2_ID} />
         </div>
 
         {latestAlert && (
@@ -73,26 +176,22 @@ export default function HomeScreen() {
             </div>
             <Link to={`/alerts/${latestAlert.id}`} className="block">
               <div className={`bg-white rounded-xl p-5 shadow-sm border-l-4 ${
-                latestAlert.level === 'high' ? 'border-red-500' :
-                latestAlert.level === 'medium' ? 'border-orange-500' : 'border-green-500'
+                latestAlert.level === 'high' ? 'border-red-500' : 'border-orange-500'
               } hover:shadow-md active:shadow-lg transition`}>
                 <div className="flex items-start justify-between mb-3">
                   <div className="flex-1">
                     <div className="flex items-center gap-2 mb-1">
                       <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${
-                        latestAlert.level === 'high' ? 'bg-red-100 text-red-700' :
-                        latestAlert.level === 'medium' ? 'bg-orange-100 text-orange-700' : 'bg-green-100 text-green-700'
+                        latestAlert.level === 'high' ? 'bg-red-100 text-red-700' : 'bg-orange-100 text-orange-700'
                       }`}>
                         {latestAlert.level.toUpperCase()}
                       </span>
+                      <span className="text-xs px-2.5 py-1 rounded-full bg-gray-100 text-gray-700">{latestAlert.status}</span>
                     </div>
                     <h3 className="font-bold text-gray-900">{latestAlert.deviceName}</h3>
-                    <p className="text-sm text-gray-500">{latestAlert.timestamp}</p>
+                    <p className="text-sm text-gray-500">{formatTime(latestAlert.startedAt)}</p>
                   </div>
-                  <AlertTriangle className={`w-6 h-6 ${
-                    latestAlert.level === 'high' ? 'text-red-500' :
-                    latestAlert.level === 'medium' ? 'text-orange-500' : 'text-green-500'
-                  }`} />
+                  <AlertTriangle className={`w-6 h-6 ${latestAlert.level === 'high' ? 'text-red-500' : 'text-orange-500'}`} />
                 </div>
               </div>
             </Link>

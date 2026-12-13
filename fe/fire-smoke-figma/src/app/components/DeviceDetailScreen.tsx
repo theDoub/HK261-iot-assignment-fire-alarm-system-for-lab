@@ -1,27 +1,44 @@
-import { useState } from 'react';
 import { Link, useParams } from 'react-router';
-import { ArrowLeft, Power, MapPin, Wifi, WifiOff, AlertTriangle, BellOff, Flame, Wind, Thermometer, Volume2, Sun } from 'lucide-react';
-import { mockDevices, mockAlerts } from './mockData';
-import DisableAlertModal from './DisableAlertModal';
+import { ArrowLeft, MapPin, Wifi, WifiOff, AlertTriangle, BellOff, Flame, Droplets, Thermometer, Volume2, Sun, Check, Loader2, Wind } from 'lucide-react';
+import { STALE_AFTER_SEC } from '../api';
+import { formatAge, formatTime, incidentAlarmActive, useSession } from '../session';
+
+const ROLE_TEXT = {
+  sensor: 'YoloUNO #1 · Tasmota · AM2301B temperature & humidity',
+  actuator: 'YoloUNO #2 · SEN0570 smoke (mV) · buzzer + WS2812 ring',
+} as const;
 
 export default function DeviceDetailScreen() {
   const { id } = useParams();
-  const [showDisableModal, setShowDisableModal] = useState(false);
-  const [device, setDevice] = useState(mockDevices.find(d => d.id === id));
+  const { snapshot, devices, alerts, muteState, ackState, ack, mute } = useSession();
+  const device = devices.find(d => d.id === id);
 
   if (!device) {
     return (
-      <div className="min-h-screen bg-gray-50 flex items-center justify-center">
+      <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center gap-3">
         <p className="text-gray-500">Device not found</p>
+        <Link to="/devices" className="text-blue-600">Back to devices</Link>
       </div>
     );
   }
 
-  const deviceAlerts = mockAlerts.filter(a => a.deviceId === device.id).slice(0, 3);
+  const sensor = device.role === 'sensor';
+  const alarmActive = incidentAlarmActive(snapshot);
+  const node2 = snapshot?.node2;
+  const deviceAlerts = alerts.filter(a => a.deviceId === device.id).slice(0, 3);
+  const fresh = device.readiness === 'fresh';
 
-  const handleToggle = () => {
-    setDevice({ ...device, powerState: device.powerState === 'on' ? 'off' : 'on' });
-  };
+  const reading = (label: string, icon: typeof Flame, color: string, bg: string, value: string) => (
+    <div key={label} className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
+      <div className={`w-10 h-10 ${bg} rounded-full flex items-center justify-center`}>
+        {(() => { const Icon = icon; return <Icon className={`w-5 h-5 ${color}`} />; })()}
+      </div>
+      <div>
+        <p className="text-xs text-gray-500">{label}</p>
+        <p className={`font-bold ${fresh ? 'text-gray-900' : 'text-gray-400'}`}>{value}</p>
+      </div>
+    </div>
+  );
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -35,15 +52,15 @@ export default function DeviceDetailScreen() {
             <Flame className="w-12 h-12 text-white" />
           </div>
           <h1 className="text-2xl font-bold mb-1">{device.name}</h1>
-          <div className="flex items-center justify-center gap-2 text-blue-100">
+          <div className="flex items-center justify-center gap-2 text-blue-100 text-sm">
             <MapPin className="w-4 h-4" />
-            <span>{device.location}</span>
+            <span>{ROLE_TEXT[device.role]}</span>
           </div>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
           <div className="bg-white/10 backdrop-blur-sm rounded-xl p-4 text-center border border-white/20">
-            {device.status === 'online' ? (
+            {fresh ? (
               <>
                 <Wifi className="w-6 h-6 text-green-300 mx-auto mb-2" />
                 <p className="text-sm font-medium">Online</p>
@@ -51,67 +68,82 @@ export default function DeviceDetailScreen() {
             ) : (
               <>
                 <WifiOff className="w-6 h-6 text-red-300 mx-auto mb-2" />
-                <p className="text-sm font-medium">Offline</p>
+                <p className="text-sm font-medium">{device.readiness === 'stale' ? 'Stale' : 'Offline'}</p>
               </>
             )}
+            <p className="text-xs text-blue-100 mt-1">seen {formatAge(device.lastSeenAgoSec)}</p>
           </div>
           <div className="bg-white/10 backdrop-blur-sm rounded-xl p-4 text-center border border-white/20">
-            <Power className="w-6 h-6 text-white mx-auto mb-2" />
-            <p className="text-sm font-medium capitalize">{device.powerState}</p>
+            <Sun className="w-6 h-6 text-white mx-auto mb-2" />
+            <p className="text-sm font-medium">{sensor ? (snapshot?.coreiotConnected ? 'Cloud linked' : 'Cloud down') : (node2?.gatewayOnline ? 'Gateway linked' : 'Gateway link down')}</p>
+            <p className="text-xs text-blue-100 mt-1">{sensor ? 'CoreIOT MQTT' : 'MQTT heartbeat'}</p>
           </div>
         </div>
       </div>
 
       <div className="px-6 py-6">
         <div className="bg-white rounded-xl p-5 shadow-sm mb-6">
-          <h2 className="font-bold text-gray-900 mb-4">Sensor Readings</h2>
+          <h2 className="font-bold text-gray-900 mb-4">Live Readings</h2>
           <div className="grid grid-cols-2 gap-4">
-            <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
-              <div className="w-10 h-10 bg-orange-100 rounded-full flex items-center justify-center">
-                <Flame className="w-5 h-5 text-orange-600" />
-              </div>
-              <div>
-                <p className="text-xs text-gray-500">Smoke</p>
-                <p className="font-bold text-gray-900">Normal</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
-              <div className="w-10 h-10 bg-blue-100 rounded-full flex items-center justify-center">
-                <Wind className="w-5 h-5 text-blue-600" />
-              </div>
-              <div>
-                <p className="text-xs text-gray-500">Gas</p>
-                <p className="font-bold text-gray-900">Normal</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
-              <div className="w-10 h-10 bg-red-100 rounded-full flex items-center justify-center">
-                <Thermometer className="w-5 h-5 text-red-600" />
-              </div>
-              <div>
-                <p className="text-xs text-gray-500">Temp</p>
-                <p className="font-bold text-gray-900">22°C</p>
-              </div>
-            </div>
-            <div className="flex items-center gap-3 p-3 bg-gray-50 rounded-lg">
-              <div className="w-10 h-10 bg-purple-100 rounded-full flex items-center justify-center">
-                <Volume2 className="w-5 h-5 text-purple-600" />
-              </div>
-              <div>
-                <p className="text-xs text-gray-500">Sound</p>
-                <p className="font-bold text-gray-900">45 dB</p>
-              </div>
-            </div>
+            {sensor ? (
+              <>
+                {reading('Temperature', Thermometer, 'text-red-600', 'bg-red-100',
+                  snapshot?.node1.temperature != null ? `${snapshot.node1.temperature.toFixed(1)}°C` : snapshot?.node1.sensorFault ? 'Sensor fault' : 'No reading')}
+                {reading('Humidity', Droplets, 'text-blue-600', 'bg-blue-100',
+                  snapshot?.node1.humidity != null ? `${snapshot.node1.humidity.toFixed(0)} %` : '—')}
+              </>
+            ) : (
+              <>
+                {reading('Smoke', Wind, 'text-orange-600', 'bg-orange-100',
+                  node2?.smoke != null ? `${Math.round(node2.smoke)} mV` : 'Invalid sample')}
+                {reading('Fire status', Flame, 'text-red-600', 'bg-red-100', node2?.fireStatus ?? 'UNKNOWN')}
+                {reading('Buzzer', Volume2, 'text-purple-600', 'bg-purple-100',
+                  node2 ? (node2.buzzerStatus ? 'ON' : 'OFF') + (node2.muted ? ' (muted)' : '') : '—')}
+                {reading('LED ring', Sun, 'text-yellow-600', 'bg-yellow-100', node2 ? (node2.ledStatus ? 'ON' : 'OFF') : '—')}
+              </>
+            )}
           </div>
+          <p className="text-xs text-gray-500 mt-4">
+            Readings are reported by the gateway's /api/state. A reading older than {STALE_AFTER_SEC[device.id]} s is shown greyed out.
+          </p>
         </div>
+
+        {node2 && !sensor && (
+          <div className="bg-white rounded-xl p-5 shadow-sm mb-6">
+            <h2 className="font-bold text-gray-900 mb-3">Alarm Controls</h2>
+            <div className="grid grid-cols-2 gap-3">
+              <button
+                onClick={() => void ack()}
+                disabled={!alarmActive || ackState.pending || muteState.pending}
+                className="py-3.5 rounded-xl font-medium bg-gray-900 hover:bg-gray-800 active:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-all transform active:scale-95 flex items-center justify-center gap-2"
+              >
+                {ackState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Check className="w-5 h-5" />}
+                Acknowledge
+              </button>
+              <button
+                onClick={() => void mute()}
+                disabled={!alarmActive || ackState.pending || muteState.pending}
+                className="py-3.5 rounded-xl font-medium bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-all transform active:scale-95 flex items-center justify-center gap-2"
+              >
+                {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <BellOff className="w-5 h-5" />}
+                Mute Buzzer
+              </button>
+            </div>
+            {ackState.error && <p className="text-sm text-red-600 mt-3">{ackState.error}</p>}
+            {muteState.error && <p className="text-sm text-red-600 mt-3">{muteState.error}</p>}
+            {muteState.confirmedAt && <p className="text-sm text-green-700 mt-3">Buzzer silenced and confirmed by the board ({formatTime(muteState.confirmedAt)}).</p>}
+            {ackState.confirmedAt && <p className="text-sm text-green-700 mt-3">Acknowledged ({formatTime(ackState.confirmedAt)}); outputs are unchanged.</p>}
+            <p className="text-xs text-gray-500 mt-3">
+              Mute is confirmed only when YoloUNO #2 reports <span className="font-medium">buzzerStatus=false</span>; LED stays on while the alarm is active.
+            </p>
+          </div>
+        )}
 
         {deviceAlerts.length > 0 && (
           <div className="bg-white rounded-xl p-5 shadow-sm mb-6">
             <div className="flex items-center justify-between mb-4">
               <h2 className="font-bold text-gray-900">Recent Alerts</h2>
-              <Link to="/alerts" className="text-sm text-blue-600 hover:text-blue-700">
-                View All
-              </Link>
+              <Link to="/alerts" className="text-sm text-blue-600 hover:text-blue-700">View All</Link>
             </div>
             <div className="space-y-3">
               {deviceAlerts.map((alert) => (
@@ -121,18 +153,12 @@ export default function DeviceDetailScreen() {
                   className="flex items-center justify-between p-3 bg-gray-50 rounded-lg hover:bg-gray-100 active:bg-gray-200 transition"
                 >
                   <div className="flex items-center gap-3">
-                    <AlertTriangle className={`w-5 h-5 ${
-                      alert.level === 'high' ? 'text-red-500' :
-                      alert.level === 'medium' ? 'text-orange-500' : 'text-green-500'
-                    }`} />
+                    <AlertTriangle className={`w-5 h-5 ${alert.level === 'high' ? 'text-red-500' : 'text-orange-500'}`} />
                     <div>
-                      <p className={`text-xs font-bold ${
-                        alert.level === 'high' ? 'text-red-700' :
-                        alert.level === 'medium' ? 'text-orange-700' : 'text-green-700'
-                      }`}>
-                        {alert.level.toUpperCase()}
+                      <p className={`text-xs font-bold ${alert.level === 'high' ? 'text-red-700' : 'text-orange-700'}`}>
+                        {alert.level.toUpperCase()} · {alert.status}
                       </p>
-                      <p className="text-sm text-gray-600">{alert.timestamp}</p>
+                      <p className="text-sm text-gray-600">{formatTime(alert.startedAt)}</p>
                     </div>
                   </div>
                 </Link>
@@ -141,7 +167,7 @@ export default function DeviceDetailScreen() {
           </div>
         )}
 
-        <div className="bg-white rounded-xl p-5 shadow-sm mb-6">
+        <div className="bg-white rounded-xl p-5 shadow-sm">
           <h2 className="font-bold text-gray-900 mb-3">Device Information</h2>
           <div className="space-y-2 text-sm">
             <div className="flex justify-between py-2 border-b border-gray-100">
@@ -149,47 +175,16 @@ export default function DeviceDetailScreen() {
               <span className="font-medium text-gray-900">{device.id}</span>
             </div>
             <div className="flex justify-between py-2 border-b border-gray-100">
-              <span className="text-gray-500">Last Updated</span>
-              <span className="font-medium text-gray-900">{device.lastUpdated}</span>
+              <span className="text-gray-500">Role</span>
+              <span className="font-medium text-gray-900 capitalize">{device.role}</span>
             </div>
             <div className="flex justify-between py-2">
-              <span className="text-gray-500">Alerts Disabled</span>
-              <span className="font-medium text-gray-900">{device.alertsDisabled ? 'Yes' : 'No'}</span>
+              <span className="text-gray-500">Last seen</span>
+              <span className="font-medium text-gray-900">{formatAge(device.lastSeenAgoSec)}</span>
             </div>
           </div>
         </div>
-
-        <div className="space-y-3">
-          <button
-            onClick={handleToggle}
-            disabled={device.status === 'offline'}
-            className={`w-full py-3.5 rounded-xl font-medium shadow-sm hover:shadow-md transition-all transform active:scale-95 flex items-center justify-center gap-2 ${
-              device.powerState === 'on'
-                ? 'bg-red-500 hover:bg-red-600 active:bg-red-700 text-white'
-                : 'bg-green-500 hover:bg-green-600 active:bg-green-700 text-white'
-            } ${device.status === 'offline' ? 'opacity-50 cursor-not-allowed' : ''}`}
-          >
-            <Power className="w-5 h-5" />
-            {device.powerState === 'on' ? 'Turn Off Device' : 'Turn On Device'}
-          </button>
-
-          <button
-            onClick={() => setShowDisableModal(true)}
-            className="w-full bg-orange-500 hover:bg-orange-600 active:bg-orange-700 text-white py-3.5 rounded-xl font-medium shadow-sm hover:shadow-md transition-all transform active:scale-95 flex items-center justify-center gap-2"
-          >
-            <BellOff className="w-5 h-5" />
-            Temporarily Disable Alerts
-          </button>
-        </div>
       </div>
-
-      {showDisableModal && (
-        <DisableAlertModal
-          deviceId={device.id}
-          deviceName={device.name}
-          onClose={() => setShowDisableModal(false)}
-        />
-      )}
     </div>
   );
 }

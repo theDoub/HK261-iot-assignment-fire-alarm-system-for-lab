@@ -1,18 +1,12 @@
-import { useState } from 'react';
 import { Link } from 'react-router';
-import { ArrowLeft, Power, Wifi, WifiOff, MapPin } from 'lucide-react';
-import { mockDevices } from './mockData';
+import { ArrowLeft, Wifi, WifiOff, MapPin } from 'lucide-react';
+import { formatAge, useSession } from '../session';
+
+const roleLabel = { sensor: 'Temperature & humidity (Tasmota)', actuator: 'Smoke sensor & alarm (YoloUNO)' } as const;
+
 
 export default function DevicesScreen() {
-  const [devices, setDevices] = useState(mockDevices);
-
-  const handleToggle = (deviceId: string) => {
-    setDevices(devices.map(device =>
-      device.id === deviceId
-        ? { ...device, powerState: device.powerState === 'on' ? 'off' : 'on' }
-        : device
-    ));
-  };
+  const { devices, connectionError } = useSession();
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -28,7 +22,7 @@ export default function DevicesScreen() {
       <div className="px-6 py-4">
         <div className="grid grid-cols-2 gap-3 mb-6">
           <div className="bg-white rounded-xl p-4 shadow-sm text-center">
-            <p className="text-2xl font-bold text-gray-900">{devices.filter(d => d.status === 'online').length}</p>
+            <p className="text-2xl font-bold text-gray-900">{devices.filter(d => d.online).length}</p>
             <p className="text-sm text-gray-500">Online</p>
           </div>
           <div className="bg-white rounded-xl p-4 shadow-sm text-center">
@@ -38,58 +32,42 @@ export default function DevicesScreen() {
         </div>
 
         <div className="space-y-3">
+          {devices.length === 0 && (
+            <div className="text-center py-12">
+              <p className="text-gray-500">{connectionError ? 'Gateway unreachable' : 'Waiting for the gateway…'}</p>
+              {connectionError && <p className="text-sm text-red-600 mt-2">{connectionError}</p>}
+            </div>
+          )}
           {devices.map((device) => (
-            <div
+            <Link
               key={device.id}
-              className="bg-white rounded-xl p-5 shadow-sm hover:shadow-md transition"
+              to={`/devices/${device.id}`}
+              className="block bg-white rounded-xl p-5 shadow-sm hover:shadow-md active:shadow-lg transition"
             >
-              <Link to={`/devices/${device.id}`} className="block mb-4">
-                <div className="flex items-start justify-between mb-3">
-                  <div className="flex-1">
-                    <h3 className="font-bold text-gray-900 mb-1">{device.name}</h3>
-                    <div className="flex items-center gap-1.5 text-sm text-gray-500 mb-2">
-                      <MapPin className="w-4 h-4" />
-                      <span>{device.location}</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {device.status === 'online' ? (
-                        <span className="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 bg-green-100 text-green-700 rounded-full">
-                          <Wifi className="w-3.5 h-3.5" />
-                          Online
-                        </span>
-                      ) : (
-                        <span className="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 bg-gray-100 text-gray-700 rounded-full">
-                          <WifiOff className="w-3.5 h-3.5" />
-                          Offline
-                        </span>
-                      )}
-                      <span className={`text-xs font-medium px-2.5 py-1 rounded-full ${
-                        device.powerState === 'on' ? 'bg-blue-100 text-blue-700' : 'bg-gray-100 text-gray-700'
-                      }`}>
-                        {device.powerState === 'on' ? 'Active' : 'Inactive'}
+              <div className="flex items-start justify-between mb-3">
+                <div className="flex-1">
+                  <h3 className="font-bold text-gray-900 mb-1">{device.name}</h3>
+                  <div className="flex items-center gap-1.5 text-sm text-gray-500 mb-2">
+                    <MapPin className="w-4 h-4" />
+                    <span>{roleLabel[device.role]}</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {device.readiness === 'fresh' ? (
+                      <span className="flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 bg-green-100 text-green-700 rounded-full">
+                        <Wifi className="w-3.5 h-3.5" /> Online
                       </span>
-                    </div>
+                    ) : (
+                      <span className={`flex items-center gap-1.5 text-xs font-medium px-2.5 py-1 rounded-full ${
+                        device.readiness === 'stale' ? 'bg-orange-100 text-orange-700' : 'bg-gray-100 text-gray-700'
+                      }`}>
+                        <WifiOff className="w-3.5 h-3.5" /> {device.readiness === 'stale' ? 'Stale' : 'Offline'}
+                      </span>
+                    )}
                   </div>
                 </div>
-                <p className="text-xs text-gray-400">Last updated: {device.lastUpdated}</p>
-              </Link>
-
-              <button
-                onClick={(e) => {
-                  e.preventDefault();
-                  handleToggle(device.id);
-                }}
-                disabled={device.status === 'offline'}
-                className={`w-full py-3 rounded-xl font-medium text-sm transition-all transform active:scale-95 flex items-center justify-center gap-2 ${
-                  device.powerState === 'on'
-                    ? 'bg-green-500 hover:bg-green-600 active:bg-green-700 text-white shadow-sm'
-                    : 'bg-gray-200 hover:bg-gray-300 active:bg-gray-400 text-gray-700'
-                } ${device.status === 'offline' ? 'opacity-50 cursor-not-allowed' : ''}`}
-              >
-                <Power className="w-4 h-4" />
-                {device.powerState === 'on' ? 'Turn Off' : 'Turn On'}
-              </button>
-            </div>
+              </div>
+              <p className="text-xs text-gray-400">Last seen: {formatAge(device.lastSeenAgoSec)}</p>
+            </Link>
           ))}
         </div>
       </div>

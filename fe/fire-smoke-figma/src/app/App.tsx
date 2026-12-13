@@ -1,6 +1,5 @@
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router';
-import { useState } from 'react';
-import LoginScreen from './components/LoginScreen';
+import { GatewaySession } from './session';
 import HomeScreen from './components/HomeScreen';
 import AlertsScreen from './components/AlertsScreen';
 import AlertDetailScreen from './components/AlertDetailScreen';
@@ -10,15 +9,12 @@ import HistoryScreen from './components/HistoryScreen';
 import ProfileScreen from './components/ProfileScreen';
 import BottomNav from './components/BottomNav';
 
+// The local LAN UI has no auth of its own: gateway.py's token (if configured) is set in Settings.
 export default function App() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-
   return (
-    <BrowserRouter>
-      <div className="min-h-screen bg-gray-50">
-        {!isAuthenticated ? (
-          <LoginScreen onLogin={() => setIsAuthenticated(true)} />
-        ) : (
+    <GatewaySession>
+      <BrowserRouter>
+        <div className="min-h-screen bg-gray-50">
           <div className="pb-20 max-w-md mx-auto">
             <Routes>
               <Route path="/" element={<HomeScreen />} />
@@ -32,8 +28,8 @@ export default function App() {
             </Routes>
             <BottomNav />
           </div>
-        )}
-      </div>
-    </BrowserRouter>
+        </div>
+      </BrowserRouter>
+    </GatewaySession>
   );
 }
