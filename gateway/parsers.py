@@ -43,6 +43,8 @@ class Node2State:
     fire_status: str
     muted: bool
     gateway_online: bool
+    # Unique per boot and ADC cycle; constant across actuator-only publishes.
+    sample_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -103,10 +105,13 @@ def parse_node2_state(raw_payload: bytes | str) -> Node2State | None:
     fire_status = data.get("fireStatus")
     muted = data.get("muted")
     gateway_online = data.get("gatewayOnline")
+    sample_id = data.get("sampleId")
 
     if not (_is_number(raw_smoke) and isinstance(buzzer, bool) and isinstance(led, bool)):
         return None
     if not (isinstance(fire_status, str) and isinstance(muted, bool) and isinstance(gateway_online, bool)):
+        return None
+    if not (sample_id is None or (isinstance(sample_id, str) and 1 <= len(sample_id) <= 64)):
         return None
 
     raw_smoke_val = float(raw_smoke)
@@ -119,6 +124,7 @@ def parse_node2_state(raw_payload: bytes | str) -> Node2State | None:
         fire_status=fire_status,
         muted=muted,
         gateway_online=gateway_online,
+        sample_id=sample_id,
     )
 
 
@@ -147,16 +153,27 @@ def parse_node2_ack(raw_payload: bytes | str) -> Node2Ack | None:
     )
 
 
+def is_valid_revision(revision: Any) -> bool:
+    """Revisions are positive epoch milliseconds."""
+    return type(revision) is int and revision > 0
+
+
 def validate_rpc_command(method: Any, params: Any) -> tuple[bool, str | None]:
-    """Validate supported actuator RPC methods and parameter shapes."""
+    """Validate supported actuator RPC methods and parameter shapes.
+
+    Legacy ``setAlarm`` without ``muted``/``revision`` stays valid; a supplied value must be well
+    formed, so old dashboards keep working beside the revisioned cloud command.
+    """
     if method == "setAlarm":
         if (
             isinstance(params, dict)
             and isinstance(params.get("buzzerStatus"), bool)
             and isinstance(params.get("ledStatus"), bool)
+            and isinstance(params.get("muted", False), bool)
+            and (params.get("revision") is None or is_valid_revision(params.get("revision")))
         ):
             return True, None
-        return False, "setAlarm requires boolean buzzerStatus and ledStatus"
+        return False, "setAlarm requires boolean buzzerStatus, ledStatus, and optional muted/revision"
 
     if method == "setBuzzer":
         if isinstance(params, bool):

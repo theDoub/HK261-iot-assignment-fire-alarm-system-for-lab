@@ -7,7 +7,9 @@ import json
 import logging
 import os
 import time
+from itertools import count
 from typing import Any
+from uuid import uuid4
 
 import paho.mqtt.client as mqtt
 
@@ -43,13 +45,23 @@ def apply_command(state: dict[str, Any], payload: bytes) -> dict[str, Any]:
     if method == "setAlarm":
         state["buzzerStatus"] = params["buzzerStatus"]
         state["ledStatus"] = params["ledStatus"]
-        state["muted"] = False
+        state["muted"] = params.get("muted", False)
     else:
         state["muted"] = not params and state["fireStatus"] == "FIRE_ALARM"
         state["buzzerStatus"] = params
     buzzer, led = state["buzzerStatus"], state["ledStatus"]
     state["fireStatus"] = "FIRE_ALARM" if buzzer or led else "NORMAL"
     return {"id": cmd_id, "success": True, "buzzerStatus": buzzer, "ledStatus": led}
+
+
+# Monotonic boot id shared by every sample of this run.
+BOOT_ID = uuid4().hex[:8]
+_cycle = count()
+
+
+def next_sample_id() -> str:
+    """New id for a fresh ADC cycle; state republished between cycles reuses `state["sampleId"]`."""
+    return f"{BOOT_ID}-{next(_cycle)}"
 
 
 def main() -> None:
@@ -69,6 +81,7 @@ def main() -> None:
         "fireStatus": "NORMAL",
         "muted": False,
         "gatewayOnline": True,
+        "sampleId": next_sample_id(),
     }
     last_heartbeat = time.monotonic()
 
@@ -116,6 +129,7 @@ def main() -> None:
                 "TempUnit": "C",
             }
             client.publish(TOPIC_NODE1_SENSOR, json.dumps(tasmota_msg), qos=0, retain=False)
+            state["sampleId"] = next_sample_id()
             publish_node2_state()
             print(f"[SIM] Published temp={args.temp}C smoke={state['smoke']}mV buzzer={state['buzzerStatus']}")
             time.sleep(5)

@@ -13,6 +13,7 @@ from parsers import (
     parse_node2_ack,
     parse_node2_state,
     parse_tasmota_sensor,
+    validate_rpc_command,
 )
 
 
@@ -88,3 +89,27 @@ def test_parse_node2_ack() -> None:
     assert ack.success is True
     assert ack.buzzer_status is False
     assert ack.led_status is True
+
+def test_parse_node2_state_carries_optional_sample_id() -> None:
+    base = {
+        "smoke": 420, "buzzerStatus": False, "ledStatus": False,
+        "fireStatus": "NORMAL", "muted": False, "gatewayOnline": True,
+    }
+    assert parse_node2_state(json.dumps(base)).sample_id is None
+    assert parse_node2_state(json.dumps({**base, "sampleId": "a1b2-7"})).sample_id == "a1b2-7"
+    assert parse_node2_state(json.dumps({**base, "sampleId": ""})) is None
+    assert parse_node2_state(json.dumps({**base, "sampleId": 7})) is None
+
+
+def test_validate_rpc_command_accepts_legacy_muted_and_revision() -> None:
+    assert validate_rpc_command("setAlarm", {"buzzerStatus": True, "ledStatus": False}) == (True, None)
+    assert validate_rpc_command(
+        "setAlarm", {"buzzerStatus": True, "ledStatus": False, "muted": True, "revision": 1_700_000_000_000},
+    ) == (True, None)
+    assert validate_rpc_command("setBuzzer", False) == (True, None)
+    assert validate_rpc_command(
+        "setAlarm", {"buzzerStatus": True, "ledStatus": False, "revision": 0},
+    )[0] is False
+    assert validate_rpc_command(
+        "setAlarm", {"buzzerStatus": True, "ledStatus": False, "muted": "yes"},
+    )[0] is False
