@@ -9,8 +9,8 @@
 // Wi-Fi passphrase for WIFI_SSID.
 #define WIFI_PASSWORD "YourPassword"
 
-// MQTT broker address used on first boot. It is only the fallback: the broker host can later be changed from the
-// board's own web page and is stored in NVS, so a new host does not need a reflash.
+// MQTT broker address. Fixed at build time: the board owns one broker and never sends its login
+// anywhere else, so a new broker host needs a reflash with this value changed.
 #define MQTT_HOST_DEFAULT "192.168.1.10"
 
 // MQTT broker port.

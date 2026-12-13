@@ -1,6 +1,7 @@
 // Native tests for the alarm logic: the command contract and the alarm state table.
 
 #include <alarm_logic.h>
+#include <sampling.h>
 
 #include <string.h>
 
@@ -130,13 +131,58 @@ void test_mute_while_normal_sets_no_latch() {
   TEST_ASSERT_EQUAL(0, r.logic.revision());
 }
 
-void test_set_alarm_clears_a_mute() {
+void test_set_alarm_keeps_a_mute_while_the_alarm_stays_on() {
   Rig r;
   r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,\"ledStatus\":true}}");
   r.logic.mute();
-  r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,\"ledStatus\":false}}");
-  TEST_ASSERT_TRUE(r.outputsAre(true, false));
+  // A repeated restore from the cloud carries no `muted`, so it must not undo the mute every time.
+  r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,\"ledStatus\":true}}");
+  TEST_ASSERT_TRUE(r.outputsAre(false, true));
+  TEST_ASSERT_TRUE(r.logic.muted());
+}
+
+void test_set_alarm_clear_drops_the_mute() {
+  Rig r;
+  r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,\"ledStatus\":true}}");
+  r.logic.mute();
+  r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":false,\"ledStatus\":false}}");
+  TEST_ASSERT_TRUE(r.outputsAre(false, false));
   TEST_ASSERT_FALSE(r.logic.muted());
+}
+
+void test_restore_with_muted_silences_without_an_audible_step() {
+  Rig r;
+  // One atomic command restores the alarm and its mute. A buzzer that was never on and never
+  // released between two commands cannot sound in between.
+  const uint32_t revision = r.logic.revision();
+  TEST_ASSERT_EQUAL_STRING(
+      "{\"id\":7,\"success\":true,\"buzzerStatus\":false,\"ledStatus\":true}",
+      r.ack("{\"id\":7,\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,\"ledStatus\":true,"
+            "\"muted\":true}}")
+          .c_str());
+  TEST_ASSERT_TRUE(r.outputsAre(false, true));
+  TEST_ASSERT_TRUE(r.logic.muted());
+  TEST_ASSERT_EQUAL(FireStatus::FireAlarm, r.logic.fireStatus());
+  TEST_ASSERT_EQUAL(revision + 1, r.logic.revision());
+}
+
+void test_set_alarm_with_explicit_muted_false_clears_a_mute() {
+  Rig r;
+  r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,\"ledStatus\":true}}");
+  r.logic.mute();
+  r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,\"ledStatus\":true,\"muted\":false}}");
+  TEST_ASSERT_TRUE(r.outputsAre(true, true));
+  TEST_ASSERT_FALSE(r.logic.muted());
+}
+
+void test_set_alarm_rejects_a_non_boolean_muted() {
+  Rig r;
+  TEST_ASSERT_EQUAL_STRING("{\"id\":null,\"success\":false,\"error\":\"Invalid RPC command\"}",
+                           r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,"
+                                 "\"ledStatus\":true,\"muted\":\"yes\"}}")
+                               .c_str());
+  TEST_ASSERT_TRUE(r.outputsAre(false, false));
+  TEST_ASSERT_EQUAL(0, r.logic.revision());
 }
 
 // --- Command parsing ---
@@ -768,6 +814,35 @@ void test_time_wrap_is_handled() {
   TEST_ASSERT_FALSE(r.logic.gatewayOnline(heartbeat + 15001));
 }
 
+// --- Sampling clock ---
+
+void test_cycle_for_sample_is_the_cycle_being_read() {
+  // 5 s cycles from boot: the reading taken at 7 s belongs to the cycle started at 5 s.
+  TEST_ASSERT_EQUAL_UINT32(0u, cycleForSample(0, 0, 5000));
+  TEST_ASSERT_EQUAL_UINT32(5000u, cycleForSample(7000, 0, 5000));
+  TEST_ASSERT_EQUAL_UINT32(5000u, cycleForSample(9999, 0, 5000));
+  TEST_ASSERT_EQUAL_UINT32(10000u, cycleForSample(10000, 0, 5000));
+  // A late wake advances by whole cycles, so one reading is never published under two ids.
+  TEST_ASSERT_EQUAL_UINT32(18000u, cycleForSample(19000, 3000, 5000));
+}
+
+void test_cycle_for_sample_wraps_with_the_counter() {
+  const uint32_t start = 0xFFFFF000u;
+  TEST_ASSERT_EQUAL_UINT32(0xFFFFF000u, cycleForSample(start, start, 5000));
+  TEST_ASSERT_EQUAL_UINT32(0x00000388u, cycleForSample(start + 6000, start, 5000));
+}
+
+void test_sample_id_names_the_boot_and_the_cycle() {
+  char id[32];
+  formatSampleId(id, sizeof id, "a1", 5000);
+  TEST_ASSERT_EQUAL_STRING("a1-5000", id);
+  char other[32];
+  formatSampleId(other, sizeof other, "a1", 10000);
+  TEST_ASSERT_TRUE(strcmp(id, other) != 0);
+  formatSampleId(other, sizeof other, "b2", 5000);
+  TEST_ASSERT_TRUE(strcmp(id, other) != 0);  // another boot never repeats an id
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_boot_starts_off_and_online);
@@ -778,7 +853,11 @@ int main() {
   RUN_TEST(test_web_mute_matches_buzzer_off);
   RUN_TEST(test_buzzer_off_while_normal_sets_no_latch);
   RUN_TEST(test_mute_while_normal_sets_no_latch);
-  RUN_TEST(test_set_alarm_clears_a_mute);
+  RUN_TEST(test_set_alarm_keeps_a_mute_while_the_alarm_stays_on);
+  RUN_TEST(test_set_alarm_clear_drops_the_mute);
+  RUN_TEST(test_restore_with_muted_silences_without_an_audible_step);
+  RUN_TEST(test_set_alarm_with_explicit_muted_false_clears_a_mute);
+  RUN_TEST(test_set_alarm_rejects_a_non_boolean_muted);
   RUN_TEST(test_set_alarm_rejects_bad_params);
   RUN_TEST(test_set_buzzer_rejects_non_boolean_params);
   RUN_TEST(test_unknown_method_is_rejected);
@@ -821,5 +900,8 @@ int main() {
   RUN_TEST(test_remote_clear_during_a_local_alarm_leaves_it_active);
   RUN_TEST(test_revision_tracks_each_derived_change_and_only_those);
   RUN_TEST(test_time_wrap_is_handled);
+  RUN_TEST(test_cycle_for_sample_is_the_cycle_being_read);
+  RUN_TEST(test_cycle_for_sample_wraps_with_the_counter);
+  RUN_TEST(test_sample_id_names_the_boot_and_the_cycle);
   return UNITY_END();
 }

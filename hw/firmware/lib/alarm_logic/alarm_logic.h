@@ -12,6 +12,9 @@ enum class FireStatus { Normal, FireAlarm, LocalAlarm };
 // "NORMAL", "FIRE_ALARM" or "LOCAL_ALARM".
 const char* fireStatusName(FireStatus s);
 
+// What a setAlarm command says about the mute latch: leave it as it is, latch it, or clear it.
+enum class Muted { Keep, On, Off };
+
 struct Outputs {
   bool buzzer;
   bool led;
@@ -33,13 +36,17 @@ class AlarmLogic {
   // Returns true only when a valid command was applied and its ack fit in ackCap. The ack is
   //   {"id":..,"success":true,"buzzerStatus":..,"ledStatus":..}
   //   {"id":..,"success":false,"error":"Invalid JSON request"|"Invalid RPC command"}
-  // where buzzerStatus and ledStatus are the outputs after applying. The id is echoed when it
-  // is an integer (signed or unsigned 64-bit, echoed exactly) or a string of 1 to maxIdLength
-  // printable ASCII characters (0x20 to 0x7E); a missing id is echoed as null; any other id,
-  // null included, fails the command and is answered with a null id.
+  // where buzzerStatus and ledStatus are the outputs after applying. setAlarm takes an optional
+  // boolean muted that latches or clears the mute with the alarm, atomically, so a muted alarm
+  // never sounds between two commands. The id is echoed when it is an integer (signed or
+  // unsigned 64-bit, echoed exactly) or a string of 1 to maxIdLength printable ASCII characters
+  // (0x20 to 0x7E); a missing id is echoed as null; any other id, null included, fails the
+  // command and is answered with a null id. A rejected command changes nothing, so it cannot
+  // cancel what a running self-test shows.
   bool handleCommand(const char* payload, size_t len, char* ackOut, size_t ackCap);
 
-  // Web mute button; the same event as setBuzzer(false).
+  // Web mute button; the same event as setBuzzer(false). The caller records the new state itself,
+  // so the mute is published even when no other value changes.
   void mute();
 
   void onGatewayHeartbeat(uint32_t nowMs);
@@ -74,7 +81,7 @@ class AlarmLogic {
   void updateGateway(uint32_t nowMs);
   bool heartbeatFresh(uint32_t nowMs) const;
   uint8_t key() const;
-  void setAlarm(bool buzzer, bool led);
+  void setAlarm(bool buzzer, bool led, Muted mute = Muted::Keep);
   void setBuzzer(bool on);
 
   AlarmConfig cfg_;
