@@ -29,6 +29,10 @@
 #include "secrets.h"
 #include "web_page.h"
 
+#if !defined(MQTT_USERNAME) || !defined(MQTT_PASSWORD)
+#error "secrets.h must define MQTT_USERNAME and MQTT_PASSWORD: see include/secrets.example.h"
+#endif
+
 // Web server port and the serial monitor baud rate.
 constexpr uint16_t WEB_PORT = 80;
 constexpr unsigned long SERIAL_BAUD = 115200;
@@ -238,7 +242,9 @@ void logFailure(const char* action, const char* topic, bool ok) {
 // packet, two subscribes and two publishes each add one such write.
 void connectMqtt() {
   lastAttemptMs = millis();
-  if (!mqtt.connect(clientId, TOPIC_STATUS, 0, true, "offline")) {
+  const char* username = MQTT_USERNAME[0] ? MQTT_USERNAME : nullptr;
+  if (!mqtt.connect(clientId, username, username ? MQTT_PASSWORD : nullptr, TOPIC_STATUS, 0, true,
+                    "offline")) {
     // -2 is a failed TCP connect and -4 a CONNACK that did not arrive in time.
     Serial.printf("mqtt: connect to %s failed (state %d)\n", mqttHost, mqtt.state());
     return;

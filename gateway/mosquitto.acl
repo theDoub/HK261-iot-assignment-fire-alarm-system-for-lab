@@ -1,0 +1,32 @@
+user gateway
+topic read tele/lab_node1/#
+topic read lab/node2/#
+topic write lab/actuator/cmd
+topic write lab/gateway/heartbeat
+
+user node1
+topic write tele/lab_node1/#
+topic write stat/lab_node1/#
+topic read cmnd/lab_node1/#
+topic read cmnd/tasmotas/#
+topic read cmnd/lab_node1_fb/#
+
+user node2
+topic write lab/node2/#
+topic read lab/actuator/cmd
+topic read lab/gateway/heartbeat
+
+# Bench runs without hardware only. Remove simulator from the password file
+# once the real boards are in use.
+user simulator
+topic write tele/lab_node1/#
+topic write stat/lab_node1/#
+topic write lab/node2/#
+topic read cmnd/lab_node1/#
+topic read cmnd/tasmotas/#
+topic read cmnd/lab_node1_fb/#
+topic read lab/actuator/cmd
+topic read lab/gateway/heartbeat
+
+user monitor
+topic read #

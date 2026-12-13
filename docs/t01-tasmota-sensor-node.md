@@ -174,8 +174,26 @@ Give the sensor a few seconds after a restart; the first read is slow.
 
 ## 7. MQTT and the 5 s rule
 
-Send command 5 in [`../hw/tasmota/setup-commands.txt`](../hw/tasmota/setup-commands.txt): broker host, port, the topic
-`lab_node1`, and `TelePeriod 10`.
+Create the `node1` login as described in [`../gateway/mosquitto.conf`](../gateway/mosquitto.conf).
+Before starting or switching the broker to authenticated mode, send step 5 in
+[`../hw/tasmota/setup-commands.txt`](../hw/tasmota/setup-commands.txt) over private USB serial:
+disable log forwarding, send `MqttUser node1` and `MqttPassword2 <NODE1_MQTT_PASSWORD>` on
+separate lines, then set the host, port, topic, client ID and `TelePeriod 10`.
+Each credential setter restarts the board; wait for it to boot before the next line.
+Never send credentials in `Backlog`, which splits at `;`.
+
+In the pinned Tasmota v16.0.0 source (`xdrv_02_9_mqtt.ino`, `CmndMqttPassword`),
+`MqttPassword <value>` echoes the password in the console result and in the
+MQTT command result if connected. `MqttPassword2 <value>` writes the same
+setting but masks both results. It does **not** mask the serial input log:
+disable forwarding as shown in step 5, provision privately, and do not save
+the transcript.
+
+`MqttClient lab_node1` fixes the fallback topic so a replacement board uses
+the same ACL. With the pinned defaults for `FullTopic`, command prefix and
+`GroupTopic`, the board subscribes to `cmnd/lab_node1/#`, `cmnd/tasmotas/#`
+and `cmnd/lab_node1_fb/#`. Keep those settings (and no extra group topics)
+when reusing a board. No demo account can publish to these command topics.
 
 `TelePeriod` accepts 10–3600 s, so it cannot be set to 5 s. Instead, a rule
 re-arms its own 5 s timer, and on every tick it sends a bare `TelePeriod`, which
@@ -201,8 +219,7 @@ This is the contract the gateway must implement; it does not need to know how
 the node is configured.
 
 - **Subscribe to `tele/lab_node1/SENSOR` exactly.** Do not subscribe to
-  `tele/+/SENSOR`: a wildcard accepts a `SENSOR` message from any client and
-  from any publisher that can reach the broker.
+  `tele/+/SENSOR`: the gateway expects measurements from this node only.
 - **Subscribe to `tele/lab_node1/LWT`** for connection status. The payload is
   retained `Online` or `Offline`; `Offline` arrives when the broker detects an
   ungraceful disconnect.
@@ -211,8 +228,7 @@ the node is configured.
 ```text
 TO CAPTURE ON HARDWARE
 
-Record one complete line from:
-  mosquitto_sub -h <HOTSPOT_IP> -t tele/lab_node1/SENSOR -v
+Record one complete SENSOR line from the authenticated subscription in section 9.
 
 Expected shape: a Time field, exactly one sensor object whose key names the
 driver and address, that object holding Temperature and Humidity, and a
@@ -248,7 +264,10 @@ not rely on its name.
 
 ## 9. Verification from the laptop
 
-Subscribe to the two topics the contract uses and to nothing else:
+Using the `gateway` login (or optional read-only `monitor` login), subscribe
+to the two topics the contract uses and to nothing else. Put the credentials
+in the private `mosquitto_sub` client config (`-u` and `-P`, one option per
+line, mode `600`, outside the repo) to keep the password out of process arguments.
 
 ```sh
 mosquitto_sub -h <HOTSPOT_IP> -t tele/lab_node1/SENSOR -t tele/lab_node1/LWT -v
@@ -269,12 +288,10 @@ Expected:
 ### Broker listener: keep port 1883 on the hotspot
 
 [`../gateway/mosquitto.conf`](../gateway/mosquitto.conf) ships with
-`listener 1883 0.0.0.0` and `allow_anonymous true`. That is correct while the
-laptop is on the hotspot only. If the laptop is also on another reachable
-network (campus Wi-Fi, home LAN, wired) and its firewall lets port 1883 through,
-that network can publish actuator commands and forge the heartbeat.
-
-Bind the listener to the hotspot address instead.
+`listener 1883 0.0.0.0`, password authentication and per-user ACLs. MQTT here
+has no TLS. If the laptop is also on another network (campus Wi-Fi, home LAN,
+wired), bind the listener to the hotspot address so port 1883 is not reachable
+from that network.
 
 The laptop joins a phone hotspot, so its hotspot address is the address of its
 Wi-Fi adapter, not of an adapter the laptop publishes itself.
@@ -350,7 +367,7 @@ not available. It is equally functional and less private.
 
 Either way the credentials stay in the device's flash. Never put them in a
 tracked file, and never commit a Tasmota config backup (`.dmp`), which contains
-the Wi-Fi password in clear text. A hotspot that is 2.4 GHz only is fine; the
+credentials. A hotspot that is 2.4 GHz only is fine; the
 ESP32-S3 has no 5 GHz radio.
 
 ## 11. Troubleshooting and fallback routes
@@ -363,7 +380,7 @@ ESP32-S3 has no 5 GHz radio.
 | Build succeeds but the board boot-loops on USB | `python3 -m esptool --chip esp32s3 --port <PORT> erase_flash`, then reflash. If it persists, flash the stock ESP32-S3 image from the Tasmota web installer to tell a board fault from a build fault, then build the `qio_opi` S3 variant. |
 | `0x38` found, main page empty | `I2CDriver43 1`, and confirm the Information page reads `firealarm`. If the reading is implausible, check the wiring: GND first, then 3.3 V, then SDA/SCL, with SDA and SCL not swapped. |
 | `LWT Offline` and MQTT reconnect logs after the laptop moves | The hotspot gave the laptop a new address. Send `MqttHost <LAPTOP_IP>`. |
-| No `SENSOR` at all, console shows `MQT: ... failed` | Broker not running or wrong port. Start it with [`../gateway/mosquitto.conf`](../gateway/mosquitto.conf) on the laptop, then check `MqttPort 1883`. |
+| No `SENSOR` at all, console shows `MQT: ... failed` | Check that the broker is running with [`../gateway/mosquitto.conf`](../gateway/mosquitto.conf), `MqttPort` is `1883`, and the board has the `node1` login. Do not re-enter the password with the unmasked command. |
 | Messages at 10 s, not 5 s | The rule is disabled, was lost, or was enabled without a reboot. Send `Rule1 1`, reboot the board so `System#Boot` arms the timer, then check that `Rule1` prints the rule back. |
 
 ## 12. Security notes
@@ -371,15 +388,13 @@ ESP32-S3 has no 5 GHz radio.
 - The Tasmota web UI is open on the hotspot. That is acceptable for the lab
   demo. Optionally set `WebPassword`, but keep the value out of the repository
   and out of any command transcript you commit.
-- The broker is currently unauthenticated and its ACL work belongs to the
-  gateway. Until then, anyone on the hotspot can subscribe to `tele/#`
-  and publish `cmnd/lab_node1/*`. Do not treat the temperature feed as
-  trustworthy outside the lab. When the laptop is also on another network, bind
-  the listener to the hotspot address as the
+- The broker authenticates each client and restricts topics. With no TLS, it
+  is for the isolated hotspot only. When the laptop is also on another network,
+  bind the listener to the hotspot address as the
   [broker subsection](#broker-listener-keep-port-1883-on-the-hotspot) of section 9
   describes.
-- Do not commit `STATE` captures, config backups (`.dmp`), the Wi-Fi password,
-  or the real `<LAPTOP_IP>`.
+- Do not commit `STATE` captures, config backups (`.dmp`), Wi-Fi or MQTT
+  credentials, or the real `<LAPTOP_IP>`.
 - The image SHA-256 is a build fingerprint, not a signature. Record it so a
   flashed binary can be matched to a build log; it does not prove provenance,
   because Tasmota does not sign the factory image.
