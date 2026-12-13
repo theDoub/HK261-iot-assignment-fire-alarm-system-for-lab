@@ -149,8 +149,8 @@ ON alerts(level);
 CREATE INDEX IF NOT EXISTS idx_alerts_created_at
 ON alerts(created_at DESC);
 -- Suppression history 
-CREATE INDEX IF NOT EXISTS idx_alert_suppressions_user_id
-ON alert_suppressions(user_id);
+CREATE INDEX IF NOT EXISTS idx_alert_suppressions_device_id
+ON alert_suppressions(device_id);
 -- Get newest notifications
 CREATE INDEX IF NOT EXISTS idx_notifications_user_created_at
 ON notifications(user_id, created_at DESC);
