@@ -1,5 +1,5 @@
 /**
- * types/auth.ts — Authentication domain types
+ * types/auth.ts — Authentication domain types (mirrors be AuthResponse / UserResponse).
  */
 
 export interface LoginPayload {
@@ -8,24 +8,24 @@ export interface LoginPayload {
 }
 
 export interface RegisterPayload {
-  name: string;
+  /** be UserRegistrationRequest.fullName */
+  fullName: string;
   email: string;
   password: string;
 }
 
 export interface AuthResponse {
   accessToken: string;
-  refreshToken: string;
+  tokenType: string;
   user: UserProfile;
 }
 
 export interface UserProfile {
-  userId?: string;
-  id?: string;
-  fullName?: string;
-  name?: string;
+  userId: string;
   email: string;
-  role: 'ADMIN' | 'VIEWER' | 'USER';
-  avatarUrl?: string;
+  fullName: string;
+  phone?: string | null;
+  role: 'ADMIN' | 'USER';
   createdAt?: string;
+  updatedAt?: string;
 }

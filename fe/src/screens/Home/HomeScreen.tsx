@@ -23,7 +23,7 @@ type Nav = NativeStackNavigationProp<RootStackParamList>;
 export function HomeScreen() {
   const navigation = useNavigation<Nav>();
   const { user } = useAuth();
-  const { alerts, isLoading: isAlertsLoading, refetch: refetchAlerts } = useAlerts();
+  const { alerts, isLoading: isAlertsLoading, error: alertsError, refetch: refetchAlerts } = useAlerts();
   const { devices, isLoading: isDevicesLoading, refetch: refetchDevices } = useDevices();
   const insets = useSafeAreaInsets();
 
@@ -48,9 +48,10 @@ export function HomeScreen() {
   const onlineDevices = devices ? devices.filter((d) => d.status === 'ONLINE') : [];
   const mutedDevicesCount = devices ? devices.filter((d) => d.isMuted).length : 0;
   
-  const safetyColor = highAlerts.length > 0 ? '#e94560' : '#4caf50';
 
   const latestAlert = activeAlerts.length > 0 ? activeAlerts[0] : null;
+  // A failed sync must not read as "All Clear"; the card shows the sync fault instead.
+  const safetyState = alertsError ? 'unknown' : highAlerts.length > 0 ? 'alert' : 'clear';
 
   return (
     <View style={styles.safeContainer}>
@@ -67,7 +68,7 @@ export function HomeScreen() {
           <View style={styles.welcomeRow}>
             <View style={styles.welcomeLeft}>
               <Text style={styles.welcomeSub}>Welcome back,</Text>
-              <Text style={styles.welcomeTitle}>{user?.fullName ?? user?.name ?? 'Secure Operator'}</Text>
+              <Text style={styles.welcomeTitle}>{user?.fullName ?? 'Secure Operator'}</Text>
             </View>
             <TouchableOpacity
               style={styles.settingsBadge}
@@ -80,17 +81,17 @@ export function HomeScreen() {
 
           {/* Figma Style Blurred Translucent Safety Status Card */}
           <View style={styles.safetyCardTranslucent}>
-            <View style={[styles.safetyIconCircleTranslucent, { backgroundColor: highAlerts.length > 0 ? 'rgba(239, 68, 68, 0.2)' : 'rgba(76, 175, 80, 0.2)' }]}>
+            <View style={[styles.safetyIconCircleTranslucent, { backgroundColor: safetyState === 'alert' ? 'rgba(239, 68, 68, 0.2)' : safetyState === 'unknown' ? 'rgba(245, 158, 11, 0.2)' : 'rgba(76, 175, 80, 0.2)' }]}>
               <Feather
-                name={highAlerts.length > 0 ? 'alert-triangle' : 'shield'}
+                name={safetyState === 'alert' ? 'alert-triangle' : safetyState === 'unknown' ? 'wifi-off' : 'shield'}
                 size={22}
-                color={highAlerts.length > 0 ? '#ffd2d9' : '#ffffff'}
+                color={safetyState === 'alert' ? '#ffd2d9' : '#ffffff'}
               />
             </View>
             <View style={styles.safetyInfo}>
               <Text style={styles.safetyLabelTranslucent}>SAFETY STATUS</Text>
               <Text style={styles.safetyValueTranslucent}>
-                {highAlerts.length > 0 ? 'Alert Active' : 'All Clear'}
+                {safetyState === 'alert' ? 'Alert Active' : safetyState === 'unknown' ? 'Sync Offline' : 'All Clear'}
               </Text>
             </View>
           </View>

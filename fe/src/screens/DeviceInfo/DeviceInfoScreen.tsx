@@ -1,8 +1,9 @@
 /**
  * screens/DeviceInfo/DeviceInfoScreen.tsx
  * Mockup: devices-info-page.png
- * Detail panel for a single ESP32 node + Cooking Mode mute duration toggle.
- * API: GET /api/devices/:id | PATCH /api/devices/:id/cooking-mode | POST /api/suppressions
+ * Detail panel for a single ESP32 node + device-specific timed alert mute.
+ * API: GET /devices/:id | GET /devices/:id/infos/latest | PATCH /devices/:id/toggle
+ *      POST /devices/:id/suppressions | PATCH /suppressions/:id/deactivate
  */
 import React, { useState, useEffect, useRef } from 'react';
 import {
@@ -18,7 +19,10 @@ import {
 } from 'react-native';
 import { useRoute, useNavigation, type RouteProp } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { deviceService } from '@/api/deviceService';
+import { deviceService, type DeviceInfoSnapshot } from '@/api/deviceService';
+import { suppressionService } from '@/api/suppressionService';
+import { getErrorMessage } from '@/api/errors';
+import { futureIso } from '@/utils/dateHelpers';
 import type { Device } from '@/types/device';
 import type { RootStackParamList } from '@/types/navigation';
 import { Feather } from '@expo/vector-icons';
@@ -33,6 +37,7 @@ export function DeviceInfoScreen() {
   const insets = useSafeAreaInsets();
 
   const [device, setDevice] = useState<Device | null>(null);
+  const [latestInfo, setLatestInfo] = useState<DeviceInfoSnapshot | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [isDeleting, setIsDeleting] = useState(false);
   const [showDisableModal, setShowDisableModal] = useState(false);
@@ -43,10 +48,14 @@ export function DeviceInfoScreen() {
 
   const fetchDevice = async () => {
     try {
-      const data = await deviceService.getDevice(params.deviceId);
+      const [data, info] = await Promise.all([
+        deviceService.getDevice(params.deviceId),
+        deviceService.getLatestInfo(params.deviceId),
+      ]);
       setDevice(data);
-    } catch (e: any) {
-      Alert.alert('Error', 'Failed to retrieve hardware node telemetry.');
+      setLatestInfo(info);
+    } catch (e) {
+      Alert.alert('Error', getErrorMessage(e, 'Failed to retrieve hardware node telemetry.'));
     } finally {
       setIsLoading(false);
     }
@@ -56,7 +65,7 @@ export function DeviceInfoScreen() {
     fetchDevice();
   }, [params.deviceId]);
 
-  // Implement the Automatic Countdown Timer (Core Cooking Logic)
+  // Countdown for the active alert suppression
   useEffect(() => {
     if (device?.isMuted && device?.muteUntil) {
       const targetTime = new Date(device.muteUntil).getTime();
@@ -94,27 +103,28 @@ export function DeviceInfoScreen() {
 
   const handleCountdownExpiry = async () => {
     if (!device) return;
+    // The suppression window lapsed on its own; the server's isActive flag is the source of truth.
     try {
-      const updated = await deviceService.toggleCookingMode(device.id, { enabled: false });
-      setDevice(updated);
-      Alert.alert(
-        'Safety Restored',
-        'Cooking Mode has expired. Real-time fire and smoke safety monitoring is now active on this node.'
-      );
-    } catch (e) {
-      console.error('Failed to auto-reset cooking mode:', e);
+      setDevice(await deviceService.getDevice(device.id));
+    } catch {
+      setDevice((prev) => (prev ? { ...prev, isMuted: false, muteUntil: undefined } : prev));
     }
+    Alert.alert(
+      'Safety Restored',
+      'The alert mute has expired. Real-time fire and smoke safety monitoring is active again on this node.'
+    );
   };
 
-  const handleDeactivateCookingMode = async () => {
+  const handleEndMute = async () => {
     if (!device) return;
     try {
       setIsLoading(true);
-      const updated = await deviceService.toggleCookingMode(device.id, { enabled: false });
-      setDevice(updated);
+      const active = await suppressionService.getActiveSuppression(device.id);
+      if (active) await suppressionService.deactivateSuppression(active.id);
+      setDevice(await deviceService.getDevice(device.id));
       Alert.alert('Success', 'Safety monitoring restored. Real-time alerts are active.');
-    } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'Failed to restore alerts.');
+    } catch (e) {
+      Alert.alert('Error', getErrorMessage(e, 'Failed to restore alerts.'));
     } finally {
       setIsLoading(false);
     }
@@ -124,38 +134,35 @@ export function DeviceInfoScreen() {
     if (!device) return;
     try {
       setIsLoading(true);
-      const muteUntil = new Date(Date.now() + durationMinutes * 60 * 1000).toISOString();
-      const updated = await deviceService.toggleCookingMode(device.id, {
-        enabled: true,
-        muteUntil,
+      await suppressionService.createSuppression(device.id, {
+        startTime: futureIso(0),
+        endTime: futureIso(durationMinutes),
       });
-      setDevice(updated);
+      setDevice(await deviceService.getDevice(device.id));
       Alert.alert(
-        'Cooking Mode Enabled',
+        'Alerts Disabled',
         `Alerts muted for this device for the next ${durationMinutes} minutes.`
       );
-    } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'Failed to activate Cooking Mode.');
+    } catch (e) {
+      Alert.alert('Error', getErrorMessage(e, 'Failed to disable alerts.'));
     } finally {
       setIsLoading(false);
     }
   };
 
+  // PATCH /devices/:id/toggle switches the node's enable flag; ONLINE/OFFLINE is telemetry.
   const handleTogglePower = async () => {
     if (!device) return;
     try {
       setIsLoading(true);
-      const nextStatus = device.status === 'ONLINE' ? 'OFFLINE' : 'ONLINE';
-      const updated = await deviceService.updateDevice(device.id, {
-        status: nextStatus,
-      } as any);
-      setDevice(updated);
+      const nextEnabled = !device.isEnable;
+      setDevice(await deviceService.toggleDevice(device.id, nextEnabled));
       Alert.alert(
         'Power Status Updated',
-        `Device is now ${nextStatus === 'ONLINE' ? 'switched ON' : 'switched OFF'}.`
+        `Device is now ${nextEnabled ? 'switched ON' : 'switched OFF'}.`
       );
-    } catch (e: any) {
-      Alert.alert('Error', e?.message ?? 'Failed to toggle power.');
+    } catch (e) {
+      Alert.alert('Error', getErrorMessage(e, 'Failed to toggle power.'));
     } finally {
       setIsLoading(false);
     }
@@ -176,8 +183,8 @@ export function DeviceInfoScreen() {
             try {
               await deviceService.deleteDevice(device.id);
               navigation.goBack();
-            } catch (e: any) {
-              Alert.alert('Error', e?.message ?? 'Failed to remove device.');
+            } catch (e) {
+              Alert.alert('Error', getErrorMessage(e, 'Failed to remove device.'));
               setIsDeleting(false);
             }
           },
@@ -266,21 +273,21 @@ export function DeviceInfoScreen() {
               )}
             </View>
             <View style={styles.badgeCard}>
-              <Feather name="power" size={18} color={isOnline ? '#22c55e' : '#9ca3af'} style={styles.badgeIcon} />
-              <Text style={styles.badgeTitle}>{isOnline ? 'Active' : 'Standby'}</Text>
+              <Feather name="power" size={18} color={device.isEnable ? '#22c55e' : '#9ca3af'} style={styles.badgeIcon} />
+              <Text style={styles.badgeTitle}>{device.isEnable ? 'Enabled' : 'Disabled'}</Text>
             </View>
           </View>
         </LinearGradient>
 
         <View style={styles.bodyContent}>
-          {/* Prominent Yellow Warning Notice for Cooking Mode */}
+          {/* Prominent Yellow Warning Notice for the timed alert mute */}
           {device.isMuted && (
             <View style={styles.noticeBanner}>
               <View style={styles.noticeIconBg}>
                 <Feather name="bell-off" size={18} color="#ea580c" />
               </View>
               <View style={styles.noticeInfo}>
-                <Text style={styles.noticeTitle}>Cooking Mode Active</Text>
+                <Text style={styles.noticeTitle}>Alerts Disabled</Text>
                 <Text style={styles.noticeText}>
                   Alerts Muted for the next <Text style={styles.noticeTimer}>{formatTimeLeft(timeLeft)}</Text>
                 </Text>
@@ -298,7 +305,9 @@ export function DeviceInfoScreen() {
                 </View>
                 <View>
                   <Text style={styles.sensorLabel}>Smoke</Text>
-                  <Text style={styles.sensorValue}>{isOnline ? 'Normal' : '—'}</Text>
+                  <Text style={styles.sensorValue}>
+                    {latestInfo?.smoke != null ? latestInfo.smoke.toFixed(0) : '—'}
+                  </Text>
                 </View>
               </View>
 
@@ -308,7 +317,9 @@ export function DeviceInfoScreen() {
                 </View>
                 <View>
                   <Text style={styles.sensorLabel}>Gas</Text>
-                  <Text style={styles.sensorValue}>{isOnline ? 'Normal' : '—'}</Text>
+                  <Text style={styles.sensorValue}>
+                    {latestInfo?.gas != null ? latestInfo.gas.toFixed(0) : '—'}
+                  </Text>
                 </View>
               </View>
 
@@ -318,7 +329,9 @@ export function DeviceInfoScreen() {
                 </View>
                 <View>
                   <Text style={styles.sensorLabel}>Temp</Text>
-                  <Text style={styles.sensorValue}>{isOnline ? '22 °C' : '—'}</Text>
+                  <Text style={styles.sensorValue}>
+                    {latestInfo?.temperature != null ? `${latestInfo.temperature.toFixed(1)} °C` : '—'}
+                  </Text>
                 </View>
               </View>
 
@@ -328,7 +341,7 @@ export function DeviceInfoScreen() {
                 </View>
                 <View>
                   <Text style={styles.sensorLabel}>Sound</Text>
-                  <Text style={styles.sensorValue}>{isOnline ? '45 dB' : '—'}</Text>
+                  <Text style={styles.sensorValue}>—</Text>
                 </View>
               </View>
             </View>
@@ -345,12 +358,20 @@ export function DeviceInfoScreen() {
             </View>
             <View style={styles.specRow}>
               <Text style={styles.specLabel}>MAC Address</Text>
-              <Text style={styles.specValue}>{device.macAddress}</Text>
+              <Text style={styles.specValue}>{device.serialNum ?? '—'}</Text>
             </View>
             <View style={styles.specRow}>
               <Text style={styles.specLabel}>Last Telemetry Check</Text>
               <Text style={styles.specValue}>
-                {new Date(device.lastSeenAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                {device.lastSeen
+                  ? new Date(device.lastSeen).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+                  : 'Never'}
+              </Text>
+            </View>
+            <View style={styles.specRow}>
+              <Text style={styles.specLabel}>Remote Power</Text>
+              <Text style={[styles.specValue, { color: device.isEnable ? '#22c55e' : '#9ca3af' }]}>
+                {device.isEnable ? 'Enabled' : 'Disabled'}
               </Text>
             </View>
             <View style={[styles.specRow, { borderBottomWidth: 0, paddingBottom: 0 }]}>
@@ -367,18 +388,15 @@ export function DeviceInfoScreen() {
             <TouchableOpacity
               style={[
                 styles.primaryActionBtn,
-                isOnline ? styles.powerOffBtn : styles.powerOnBtn,
+                device.isEnable ? styles.powerOffBtn : styles.powerOnBtn,
               ]}
               onPress={handleTogglePower}
+              disabled={isLoading}
               activeOpacity={0.85}
             >
               <Feather name="power" size={16} color="#ffffff" style={{ marginRight: 8 }} />
               <Text style={styles.primaryActionText}>
-                {isOnline
-                  ? device.isMuted
-                    ? 'Turn Off Device (Safety Mute Active)'
-                    : 'Turn Off Device'
-                  : 'Turn On Device'}
+                {device.isEnable ? 'Turn Off Device' : 'Turn On Device'}
               </Text>
             </TouchableOpacity>
 
@@ -386,11 +404,11 @@ export function DeviceInfoScreen() {
             {device.isMuted ? (
               <TouchableOpacity
                 style={[styles.secondaryActionBtn, styles.deactivateMuteBtn]}
-                onPress={handleDeactivateCookingMode}
+                onPress={handleEndMute}
                 activeOpacity={0.8}
               >
                 <Feather name="bell" size={16} color="#374151" style={{ marginRight: 8 }} />
-                <Text style={styles.deactivateMuteText}>Enable Alerts / End Cooking Mode</Text>
+                <Text style={styles.deactivateMuteText}>Enable Alerts Now</Text>
               </TouchableOpacity>
             ) : (
               <TouchableOpacity

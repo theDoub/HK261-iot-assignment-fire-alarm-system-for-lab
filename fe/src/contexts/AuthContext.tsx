@@ -1,11 +1,14 @@
 /**
  * contexts/AuthContext.tsx
- * Provides global auth state (user, tokens, isAuthenticated).
- * Used by navigation guard to switch between Auth and App stacks.
+ * Provides global auth state (user, token, isAuthenticated).
+ * The JWT is stateless and has no refresh route: boot revalidates the stored
+ * token against GET /auth/me and falls back to the cached profile offline.
  */
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isAxiosError } from 'axios';
 import { authService } from '@/api/authService';
+import { setUnauthorizedHandler } from '@/api/client';
 import type { UserProfile, LoginPayload, RegisterPayload } from '@/types/auth';
 
 interface AuthContextValue {
@@ -24,28 +27,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
-  // Rehydrate session on app boot
+  useEffect(() => {
+    setUnauthorizedHandler(() => setUser(null));
+    return () => setUnauthorizedHandler(null);
+  }, []);
+
   useEffect(() => {
     (async () => {
       try {
-        const token = await AsyncStorage.getItem('access_token');
-        if (token) {
-          if (token === 'mock_access_token') {
-            setUser({
-              fullName: 'Van A',
-              email: 'vanang@gmail.com',
-              role: 'USER',
-              userId: 'mock-user-id',
-              name: 'Van A'
-            });
-            return;
-          }
-          // Clear any older cached non-mock tokens to prevent rendering old users like "John Doe"
-          await AsyncStorage.multiRemove(['access_token', 'refresh_token']);
-          setUser(null);
+        if (!(await AsyncStorage.getItem('access_token'))) return;
+        try {
+          setUser(await authService.getProfile());
+        } catch (e) {
+          // 401 (expired/revoked JWT) already cleared storage; a network failure keeps the cache.
+          if (!isAxiosError(e) || !e.response) setUser(await authService.getCachedProfile());
         }
       } catch {
-        await AsyncStorage.multiRemove(['access_token', 'refresh_token']);
+        await authService.logout();
       } finally {
         setIsLoading(false);
       }
@@ -53,64 +51,23 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = async (payload: LoginPayload) => {
-    if (payload.email === 'vanang@gmail.com' && payload.password === '123456') {
-      const mockProfile: UserProfile = {
-        fullName: 'Van A',
-        email: 'vanang@gmail.com',
-        role: 'USER',
-        userId: 'mock-user-id',
-        name: 'Van A'
-      };
-      await AsyncStorage.setItem('access_token', 'mock_access_token');
-      setUser(mockProfile);
-      return;
-    }
-    const { user: profile } = await authService.login(payload);
-    setUser(profile);
+    setUser(await authService.login(payload));
   };
 
   const register = async (payload: RegisterPayload) => {
-    // Mock register: any unique email is accepted
-    const mockProfile: UserProfile = {
-      fullName: payload.name,
-      email: payload.email,
-      role: 'USER',
-      userId: `mock-user-${Math.random().toString(36).substr(2, 8)}`,
-      name: payload.name,
-    };
-    await AsyncStorage.setItem('access_token', 'mock_access_token');
-    setUser(mockProfile);
+    setUser(await authService.register(payload));
   };
 
   const logout = async () => {
-    try {
-      const token = await AsyncStorage.getItem('access_token');
-      if (token !== 'mock_access_token') {
-        await authService.logout().catch(() => {});
-      }
-    } catch {}
-    await AsyncStorage.multiRemove(['access_token', 'refresh_token']);
+    await authService.logout();
     setUser(null);
   };
 
   const refreshProfile = async () => {
     try {
-      const token = await AsyncStorage.getItem('access_token');
-      if (token === 'mock_access_token') {
-        setUser({
-          fullName: 'Van A',
-          email: 'vanang@gmail.com',
-          role: 'USER',
-          userId: 'mock-user-id',
-          name: 'Van A'
-        });
-        return;
-      }
-      const profile = await authService.getProfile();
-      setUser(profile);
+      setUser(await authService.getProfile());
     } catch (e) {
-      await AsyncStorage.multiRemove(['access_token', 'refresh_token']);
-      setUser(null);
+      if (isAxiosError(e) && e.response?.status === 401) setUser(null);
       throw e;
     }
   };

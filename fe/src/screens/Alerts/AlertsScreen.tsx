@@ -2,6 +2,7 @@
  * screens/Alerts/AlertsScreen.tsx
  * Mockup: alerts-page-all / alerts-page-low / alerts-page-medium / alerts-page-high
  * Multi-tier incident center with 4 severity tabs and high fidelity threat indicators.
+ * Data: GET /devices/:id/alerts merged per device, refreshed every 2 s while focused (end-to-end alert latency budget < 5 s).
  */
 import React, { useState } from 'react';
 import {
@@ -61,39 +62,6 @@ export function AlertsScreen() {
   const [refreshing, setRefreshing] = useState(false);
   const insets = useSafeAreaInsets();
 
-  const MOCK_HISTORICAL_ALERTS: Alert[] = [
-    {
-      id: 'mock-high',
-      deviceId: 'dev-high',
-      deviceName: 'Kitchen Smoke Detector',
-      deviceLocation: 'First Floor Kitchen',
-      severity: 'HIGH',
-      status: 'RESOLVED',
-      sensorData: { smokeLevel: 92, temperature: 78 },
-      triggeredAt: new Date(Date.now() - 3600000 * 2).toISOString(), // 2 hours ago
-    },
-    {
-      id: 'mock-medium',
-      deviceId: 'dev-med',
-      deviceName: 'Living Room Sensor',
-      deviceLocation: 'Ground Floor Living Room',
-      severity: 'MEDIUM',
-      status: 'RESOLVED',
-      sensorData: { temperature: 54 },
-      triggeredAt: new Date(Date.now() - 3600000 * 12).toISOString(), // 12 hours ago
-    },
-    {
-      id: 'mock-low',
-      deviceId: 'dev-low',
-      deviceName: 'Bedroom Co2 Monitor',
-      deviceLocation: 'Second Floor Master Bedroom',
-      severity: 'LOW',
-      status: 'RESOLVED',
-      sensorData: { co2Level: 420 },
-      triggeredAt: new Date(Date.now() - 86400000 * 1.5).toISOString(), // 1.5 days ago
-    },
-  ];
-
   const handleTabChange = (index: number) => {
     setActiveTab(index);
     setFilter(TABS[index].severity);
@@ -105,16 +73,10 @@ export function AlertsScreen() {
     setRefreshing(false);
   };
 
-  // Determine active vs historical alerts
-  const rawAlerts = alerts && alerts.length > 0 ? alerts : MOCK_HISTORICAL_ALERTS;
-  
-  // Filter based on active tab severity (All, Low, Medium, High)
-  const severityFilter = TABS[activeTab].severity;
-  const filteredAlerts = severityFilter
-    ? rawAlerts.filter(a => a.severity === severityFilter)
-    : rawAlerts;
+  // Severity is filtered server-side by useAlerts; the tab only mirrors that state.
+  const filteredAlerts = alerts;
 
-  const activeAlertsCount = alerts ? alerts.filter(a => a.status === 'ACTIVE').length : 0;
+  const activeAlertsCount = alerts.filter(a => a.status === 'ACTIVE').length;
 
   const renderAlertCard = ({ item }: { item: Alert }) => {
     const isHigh = item.severity === 'HIGH';

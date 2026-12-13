@@ -49,23 +49,34 @@ npm install --legacy-peer-deps
 
 ## Configuration
 
-### Set the Backend API URL
+### Backend API URL
 
-Open [`src/api/client.ts`](./src/api/client.ts) and set `BASE_URL` to point to Khang's Spring Boot server:
+The app resolves the Spring Boot server (port `8080`, context path `/api`) automatically:
 
-```ts
-// src/api/client.ts
-export const BASE_URL = 'http://<BACKEND_IP>:8080/api';
-```
+1. `EXPO_PUBLIC_API_URL`, when set — use this for a backend on another machine or behind a tunnel:
+   ```bash
+   EXPO_PUBLIC_API_URL=http://192.168.1.20:8080/api npx expo start --clear
+   ```
+2. Otherwise the LAN host serving the Metro bundle (the PC running `expo start`), e.g. `http://192.168.1.20:8080/api`.
+3. Fallback: `http://10.0.2.2:8080/api` on the Android emulator, `http://localhost:8080/api` elsewhere.
 
-| Your situation | Value to use |
+> Start Spring Boot with `SERVER_SERVLET_CONTEXT_PATH=/api` (the default) and allow port 8080 through the firewall.
+
+Every screen now talks to the real backend — there is no mock login, mock device list or mock alert feed:
+
+| Flow | Endpoint |
 | :--- | :--- |
-| Spring Boot on the same PC, testing on **emulator** | `http://10.0.2.2:8080/api` |
-| Spring Boot on the same PC, testing on **physical phone** | `http://192.168.x.x:8080/api` (your PC's local IP) |
+| Sign in / sign up / session restore | `POST /auth/login`, `POST /auth/register`, `GET /auth/me` |
+| Device list & detail | `GET /devices`, `GET /devices/{id}`, `GET /devices/{id}/infos/latest` |
+| Remote power | `PATCH /devices/{id}/toggle` |
+| Alerts (live, per device) | `GET /devices/{id}/alerts`, `GET /alerts/{id}` |
+| Resolve an incident | `PATCH /alerts/{id}/status` (`RESOLVED`; be has no acknowledgement state) |
+| Device-specific timed mute | `POST /devices/{id}/suppressions`, `PATCH /suppressions/{id}/deactivate` |
+| Alert audit trail | `GET /alerts/{id}/histories` |
 
-> Find your PC's local IP by running `ipconfig` in PowerShell and looking for **IPv4 Address** under your Wi-Fi adapter.
+The alerts list polls every 2 s while the screen is visible and the app is in the foreground, one request at a time.
 
-> ⚠️ Never use `http://localhost` on a physical device — it will always fail.
+> Password reset is not implemented on the backend; the Forgot Password screen reports that instead of pretending to send a code.
 
 ---
 
@@ -148,9 +159,8 @@ fe/
     │   ├── endpoints.ts        All backend route constants
     │   ├── authService.ts      POST /api/auth/login, /register, /logout
     │   ├── deviceService.ts    GET/POST/PUT/DELETE /api/devices
-    │   ├── alertService.ts     GET /api/alerts
-    │   ├── alertHistoryService.ts  GET /api/alerts/history
-    │   └── suppressionService.ts   POST /api/suppressions (Cooking Mode)
+    │   ├── alertService.ts     GET /devices/{id}/alerts, PATCH /alerts/{id}/status
+    │   └── suppressionService.ts   device-specific timed mute (AlertSuppression)
     │
     ├── types/               ← TypeScript interfaces (no runtime code)
     │   ├── auth.ts
@@ -166,8 +176,7 @@ fe/
     ├── hooks/               ← Data-fetching hooks
     │   ├── useAlerts.ts
     │   ├── useDevices.ts
-    │   ├── useAlertHistory.ts
-    │   └── useSuppression.ts
+    │   └── useAlertHistory.ts
     │
     ├── navigation/          ← React Navigation setup
     │   ├── RootNavigator.tsx   Auth ↔ App switch
@@ -178,7 +187,7 @@ fe/
     │   ├── Login/
     │   ├── Home/
     │   ├── Devices/
-    │   ├── DeviceInfo/         Device detail + Cooking Mode toggle
+    │   ├── DeviceInfo/         Device detail + timed alert mute
     │   ├── Alerts/             4-tab severity view (All / Low / Medium / High)
     │   ├── AlertInfo/          Full-screen Level 3 danger modal
     │   ├── AlertHistory/       Paginated audit log
@@ -237,7 +246,7 @@ git push origin fe/<your-name>/<feature>
 
 ```ts
 // ✅ Correct
-const { devices, toggleCookingMode } = useDevices();
+const { devices, muteDevice, unmuteDevice } = useDevices();
 
 // ❌ Wrong — do not reach into hooks or api/ internals
 import { deviceService } from '@/api/deviceService';

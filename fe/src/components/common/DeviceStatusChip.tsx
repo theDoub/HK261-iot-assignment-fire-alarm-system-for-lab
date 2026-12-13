@@ -13,7 +13,6 @@ interface Props {
 const STATUS_COLOR: Record<DeviceStatus, string> = {
   ONLINE: '#4caf50',
   OFFLINE: '#888',
-  ERROR: '#e94560',
 };
 
 export function DeviceStatusChip({ status }: Props) {

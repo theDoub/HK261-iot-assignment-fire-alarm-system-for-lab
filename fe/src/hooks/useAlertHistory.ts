@@ -1,33 +1,35 @@
 /**
  * hooks/useAlertHistory.ts
- * Paginated alert history fetching with device and severity filters.
+ * Status-transition audit trail for one alert (GET /alerts/:id/histories).
+ * The backend exposes no global paged history endpoint.
  */
 import { useState, useEffect, useCallback } from 'react';
-import { alertHistoryService, type HistoryFilter } from '@/api/alertHistoryService';
-import type { AlertHistoryEntry, PaginatedResponse } from '@/types/alert';
+import { alertService } from '@/api/alertService';
+import { getErrorMessage } from '@/api/errors';
+import type { AlertHistoryEntry } from '@/types/alert';
 
-export function useAlertHistory(initialFilter?: HistoryFilter) {
-  const [data, setData] = useState<PaginatedResponse<AlertHistoryEntry> | null>(null);
+export function useAlertHistory(alertId?: string) {
+  const [entries, setEntries] = useState<AlertHistoryEntry[]>([]);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [filter, setFilter] = useState<HistoryFilter>(initialFilter ?? { page: 0, size: 20 });
 
   const fetch = useCallback(async () => {
+    if (!alertId) {
+      setEntries([]);
+      return;
+    }
     setIsLoading(true);
     setError(null);
     try {
-      setData(await alertHistoryService.getHistory(filter));
-    } catch (e: any) {
-      setError(e?.message ?? 'Failed to fetch history');
+      setEntries(await alertService.getAlertHistories(alertId));
+    } catch (e) {
+      setError(getErrorMessage(e, 'Failed to fetch alert history'));
     } finally {
       setIsLoading(false);
     }
-  }, [filter]);
+  }, [alertId]);
 
   useEffect(() => { fetch(); }, [fetch]);
 
-  const loadNextPage = () =>
-    setFilter((prev) => ({ ...prev, page: (prev.page ?? 0) + 1 }));
-
-  return { data, isLoading, error, refetch: fetch, setFilter, loadNextPage };
+  return { entries, isLoading, error, refetch: fetch };
 }

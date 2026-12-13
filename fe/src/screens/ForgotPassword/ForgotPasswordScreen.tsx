@@ -1,7 +1,7 @@
 /**
  * screens/ForgotPassword/ForgotPasswordScreen.tsx
  * Password recovery flow — two-step: enter email → enter OTP + new password.
- * Mock mode: accepts any email, simulates success instantly.
+ * No backend reset endpoint exists yet, so both steps stop with an explanatory error.
  */
 import React, { useState } from 'react';
 import {
@@ -23,6 +23,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { Feather } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
+import { getErrorMessage } from '@/api/errors';
 import type { AuthStackParamList } from '@/types/navigation';
 
 type NavProp = NativeStackNavigationProp<AuthStackParamList>;
@@ -70,12 +71,10 @@ export function ForgotPasswordScreen() {
     setEmailError(null);
     setIsLoading(true);
     try {
-      // Mock: simulate OTP sent successfully
-      await new Promise(resolve => setTimeout(resolve, 1200));
-      setSuccessMsg(`A 6-digit reset code was sent to ${email.trim()}`);
-      setStep('otp');
-    } catch (e: any) {
-      setServerError(e?.response?.data?.message ?? 'Failed to send reset code. Try again.');
+      // The Spring Boot backend has no password-reset endpoint; say so instead of pretending.
+      setServerError('Password reset is not available yet. Ask an administrator to reset your account.');
+    } catch (e) {
+      setServerError(getErrorMessage(e, 'Failed to send reset code. Try again.'));
     } finally {
       setIsLoading(false);
     }
@@ -108,12 +107,9 @@ export function ForgotPasswordScreen() {
 
     setIsLoading(true);
     try {
-      // Mock: simulate password reset
-      await new Promise(resolve => setTimeout(resolve, 1200));
-      setSuccessMsg('Password reset successful! You can now sign in.');
-      setTimeout(() => navigation.navigate('Login'), 2000);
-    } catch (e: any) {
-      setServerError(e?.response?.data?.message ?? 'Reset failed. Please try again.');
+      setServerError('Password reset is not available yet. Ask an administrator to reset your account.');
+    } catch (e) {
+      setServerError(getErrorMessage(e, 'Reset failed. Please try again.'));
     } finally {
       setIsLoading(false);
     }

@@ -1,7 +1,7 @@
 /**
  * screens/Register/RegisterScreen.tsx
  * Sign-up flow — mirrors LoginScreen design language.
- * Supports mock register (stores mock_access_token) and real API.
+ * Calls POST /auth/register and stores the returned JWT.
  */
 import React, { useState } from 'react';
 import {
@@ -23,6 +23,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useAuth } from '@/contexts/AuthContext';
 import { Feather } from '@expo/vector-icons';
+import { getErrorMessage } from '@/api/errors';
 import { LinearGradient } from 'expo-linear-gradient';
 import type { AuthStackParamList } from '@/types/navigation';
 
@@ -106,10 +107,10 @@ export function RegisterScreen() {
 
     setIsLoading(true);
     try {
-      await register({ name: fullName.trim(), email: email.trim(), password });
+      await register({ fullName: fullName.trim(), email: email.trim(), password });
       // AuthContext will set user → RootNavigator auto-transitions to AppStack
-    } catch (e: any) {
-      const msg = e?.response?.data?.message ?? e?.message ?? 'Registration failed. Please try again.';
+    } catch (e) {
+      const msg = getErrorMessage(e, 'Registration failed. Please try again.');
       setServerError(msg);
     } finally {
       setIsLoading(false);

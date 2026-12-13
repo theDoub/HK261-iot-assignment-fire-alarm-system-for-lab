@@ -1,50 +1,47 @@
 /**
  * api/endpoints.ts
- * Single source of truth for every Spring Boot route (Khang's controllers).
- * Update here if backend paths change — nothing else needs to change.
+ * Single source of truth for every Spring Boot route (be/src/.../controller).
+ * The server maps all controllers under the /api context path (already in BASE_URL).
  */
 
-// ── AuthController  /api/auth ──────────────────────────────────────────────
+// ── AuthController  /auth ──────────────────────────────────────────────────
 export const AUTH = {
   LOGIN: '/auth/login',
   REGISTER: '/auth/register',
-  LOGOUT: '/auth/logout',
-  REFRESH: '/auth/refresh',
   ME: '/auth/me',
 } as const;
 
-// ── DeviceController  /api/devices ────────────────────────────────────────
+// ── DeviceController  /devices ────────────────────────────────────────────
 export const DEVICES = {
   LIST: '/devices',
   DETAIL: (id: string) => `/devices/${id}`,
   CREATE: '/devices',
   UPDATE: (id: string) => `/devices/${id}`,
+  /** Remote power toggle — PATCH /devices/:id/toggle { isEnabled } */
+  TOGGLE: (id: string) => `/devices/${id}/toggle`,
+  STATUS: (id: string) => `/devices/${id}/status`,
   DELETE: (id: string) => `/devices/${id}`,
-  /** Cooking Mode toggle — PATCH /api/devices/:id/cooking-mode */
-  TOGGLE_COOKING_MODE: (id: string) => `/devices/${id}/cooking-mode`,
 } as const;
 
-// ── AlertController  /api/alerts ──────────────────────────────────────────
+// ── AlertController  /devices/:id/alerts + /alerts/:id ────────────────────
 export const ALERTS = {
-  /** Live / active hazard instances */
-  LIVE: '/alerts',
+  BY_DEVICE: (deviceId: string) => `/devices/${deviceId}/alerts`,
   DETAIL: (id: string) => `/alerts/${id}`,
-  /** Acknowledge a single alert */
-  ACKNOWLEDGE: (id: string | number) => `/alerts/${id}/acknowledge`,
+  /** Documented suppression/mute path: PATCH status DISABLED */
+  UPDATE_STATUS: (id: string) => `/alerts/${id}/status`,
+  /** Status-change audit trail for one alert */
+  HISTORIES: (id: string) => `/alerts/${id}/histories`,
 } as const;
 
-// ── AlertHistoryController  /api/alerts/history ───────────────────────────
-export const ALERT_HISTORY = {
-  /** Paginated logs — supports ?deviceId=&severity=&page=&size= */
-  LIST: '/alerts/history',
-  DETAIL: (id: string) => `/alerts/history/${id}`,
-} as const;
-
-// ── AlertSuppressionController  /api/suppressions ─────────────────────────
+// ── AlertSuppressionController  /devices/:id/suppressions ─────────────────
 export const SUPPRESSIONS = {
-  LIST: '/suppressions',
-  CREATE: '/suppressions',          // body: { device_id, mute_until }
-  DETAIL: (id: string) => `/suppressions/${id}`,
-  UPDATE: (id: string) => `/suppressions/${id}`,
-  DELETE: (id: string) => `/suppressions/${id}`,
+  BY_DEVICE: (deviceId: string) => `/devices/${deviceId}/suppressions`,
+  /** Device-specific timed mute — POST { startTime, endTime } */
+  CREATE: (deviceId: string) => `/devices/${deviceId}/suppressions`,
+  DEACTIVATE: (suppressionId: string) => `/suppressions/${suppressionId}/deactivate`,
+} as const;
+
+// ── InfoController  /devices/:id/infos ────────────────────────────────────
+export const INFOS = {
+  LATEST: (deviceId: string) => `/devices/${deviceId}/infos/latest`,
 } as const;

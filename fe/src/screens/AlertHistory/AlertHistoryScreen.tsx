@@ -1,45 +1,54 @@
 /**
  * screens/AlertHistory/AlertHistoryScreen.tsx
  * Mockup: alert-history-page.png
- * Granular log auditing with device ID filter and pagination.
- * API: GET /api/alerts/history?deviceId=&severity=&page= → alertHistoryService.getHistory()
+ * Status-transition audit trail for one alert.
+ * API: GET /alerts/:id/histories (no global history endpoint exists in be/).
  */
 import React from 'react';
 import { View, Text, FlatList, StyleSheet, ActivityIndicator, TouchableOpacity } from 'react-native';
 import { useRoute, useNavigation, type RouteProp } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useAlertHistory } from '@/hooks/useAlertHistory';
 import type { AlertHistoryEntry } from '@/types/alert';
-import type { AlertsStackParamList } from '@/types/navigation';
+import type { AlertsStackParamList, RootStackParamList } from '@/types/navigation';
 
 type Route = RouteProp<AlertsStackParamList, 'AlertsHistory'>;
 
 export function AlertHistoryScreen() {
   const { params } = useRoute<Route>();
-  const { data, isLoading, loadNextPage } = useAlertHistory({ deviceId: params?.deviceId, page: 0, size: 20 });
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const { entries, isLoading, error, refetch } = useAlertHistory(params?.alertId);
 
   const renderEntry = ({ item }: { item: AlertHistoryEntry }) => (
-    <View style={styles.row}>
+    <TouchableOpacity
+      style={styles.row}
+      activeOpacity={0.8}
+      onPress={() => navigation.navigate('AlertHistoryDetail', { entry: item })}
+    >
       <View style={[styles.dot, { backgroundColor: item.severity === 'HIGH' ? '#e94560' : item.severity === 'MEDIUM' ? '#ffc107' : '#4caf50' }]} />
       <View style={styles.rowContent}>
-        <Text style={styles.deviceName}>{item.deviceName}</Text>
+        <Text style={styles.deviceName}>{item.deviceName || item.alertId}</Text>
         <Text style={styles.event}>{item.eventType}</Text>
         <Text style={styles.time}>{new Date(item.createdAt).toLocaleString()}</Text>
       </View>
-      <Text style={styles.severity}>{item.severity}</Text>
-    </View>
+    </TouchableOpacity>
   );
 
   return (
     <View style={styles.container}>
-      {/* TODO: Implement full UI from alert-history-page.png mockup */}
-      <Text style={styles.header}>Alert History {params?.deviceId ? `• ${params.deviceId}` : ''}</Text>
-      {isLoading && !data ? <ActivityIndicator color="#e94560" /> : (
+      <Text style={styles.header}>Alert History</Text>
+      {isLoading && entries.length === 0 ? (
+        <ActivityIndicator color="#e94560" />
+      ) : error ? (
+        <TouchableOpacity onPress={refetch}>
+          <Text style={styles.error}>{error} — tap to retry</Text>
+        </TouchableOpacity>
+      ) : (
         <FlatList
-          data={data?.content ?? []}
+          data={entries}
           keyExtractor={(e) => e.id}
           renderItem={renderEntry}
-          onEndReached={loadNextPage}
-          onEndReachedThreshold={0.3}
+          ListEmptyComponent={<Text style={styles.empty}>No status changes recorded for this alert.</Text>}
         />
       )}
     </View>
@@ -55,5 +64,6 @@ const styles = StyleSheet.create({
   deviceName: { color: '#fff', fontWeight: '600', fontSize: 14 },
   event: { color: '#aaa', fontSize: 12 },
   time: { color: '#555', fontSize: 11 },
-  severity: { color: '#888', fontSize: 11, fontWeight: '600' },
+  empty: { color: '#888', fontSize: 13 },
+  error: { color: '#e94560', fontSize: 13 },
 });

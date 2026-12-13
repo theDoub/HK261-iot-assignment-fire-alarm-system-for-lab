@@ -35,5 +35,6 @@ export type MainTabParamList = {
 // ── Alerts nested stack (tabs inside Alerts screen) ───────────────────────
 export type AlertsStackParamList = {
   AlertsOverview: undefined;          // alerts-page-all.png
-  AlertsHistory: { deviceId?: string }; // alert-history-page.png
+  /** Status-transition audit trail for one alert */
+  AlertsHistory: { alertId: string };
 };
