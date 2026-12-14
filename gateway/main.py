@@ -17,6 +17,7 @@ from backend_bridge import BackendBridge
 from config import GatewayConfig
 from coreiot_client import CoreIotGatewayClient
 from local_client import LocalMqttClient
+from pairing import Pairing
 from parsers import Node2Ack, Node2State, build_actuator_command
 from state import GatewayState
 
@@ -58,6 +59,7 @@ class GatewayService:
             on_node1_status=self._handle_node1_status,
             on_node2_status=self._handle_node2_status,
             on_rpc_ack=self._handle_rpc_ack,
+            pairing=Pairing(),
         )
         self.bridge = BackendBridge.from_env(self.state.snapshot, self.mute)
 

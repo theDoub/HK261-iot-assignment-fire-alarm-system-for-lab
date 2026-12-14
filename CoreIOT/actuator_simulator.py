@@ -43,8 +43,7 @@ def apply_command(state, request):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', default='app.coreiot.io')
-    parser.add_argument('--port', type=int, default=None)
-    parser.add_argument('--tls', action='store_true')
+    parser.add_argument('--port', type=int, default=8883)
     args = parser.parse_args()
     token = getpass.getpass('Enter actuator token: ').strip()
     if not token:
@@ -53,8 +52,7 @@ def main():
     exit_code = 0
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.username_pw_set(token)
-    if args.tls:
-        client.tls_set()
+    client.tls_set()
 
     def send_telemetry(c):
         values = actuator_values(state)
@@ -102,11 +100,10 @@ def main():
     client.on_connect = on_connect
     client.on_subscribe = on_subscribe
     client.on_message = on_message
-    port = args.port or (8883 if args.tls else 1883)
     try:
-        client.connect(args.host, port, 60)
+        client.connect(args.host, args.port, 60)
     except OSError as exc:
-        print(f'Failed to connect to {args.host}:{port}: {exc}', file=sys.stderr)
+        print(f'Failed to connect to {args.host}:{args.port}: {exc}', file=sys.stderr)
         sys.exit(1)
     try:
         client.loop_forever()

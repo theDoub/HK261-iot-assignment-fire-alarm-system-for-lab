@@ -55,7 +55,7 @@ flowchart LR
     end
 
     subgraph L2["Layer 2: Local Communication & Local IoT Gateway (Laptop)"]
-        BR["Local MQTT Broker<br/>Mosquitto (:1883)"]
+        BR["Local MQTT Broker<br/>Mosquitto (TLS :8883)"]
         GW["Local IoT Gateway Service (T08, in review)<br/>Python (paho-mqtt + FastAPI)<br/>Aggregation, RPC routing, heartbeat and reconciliation"]
         LUI["Local Gateway UI (T10, planned)<br/>Laptop monitoring, acknowledgment and mute"]
     end
@@ -118,7 +118,7 @@ flowchart LR
 ### 2.3.2. Technologies Outside the T01–T15 List
 
 In accordance with Section 2 of the project requirements, supplementary technologies used or planned outside the standard list are:
-1. **Eclipse Mosquitto (Local MQTT Broker):** Provides local pub/sub on port `1883` over the lab hotspot (`gateway/mosquitto.conf`), independently of Internet connectivity. The authenticated broker configuration requires each client to log in and applies a per-client access control list (ACL). Implementation is in progress; see §2.4.2.
+1. **Eclipse Mosquitto (Local MQTT Broker):** Provides local MQTT over TLS on port `8883` over the lab hotspot (`gateway/mosquitto.conf`). Clients verify the broker using the lab CA or provisioned broker identity. The broker checks each login and applies a per-client access control list (ACL). The gateway uses separate system trust roots for MQTT over TLS to CoreIOT. See §2.4.2.
 2. **FreeRTOS Multi-Tasking & Local Fail-Safe on YoloUNO (Node 2):** On Core 1, `safety` (priority 2) samples smoke every 1 s, evaluates the smoke rule every 5 s, checks heartbeat age on each wake, and drives the buzzer. It queues color without waiting for `ring` (priority 1) to draw it. The Arduino `loop` (priority 1) handles the web server and MQTT separately from the safety task.
 3. **Spring Boot 3.4 + PostgreSQL + React Native (Expo):** Reused application stack for authentication, device management and alert history. Its lab integration is planned.
 4. **Telegram Bot API (via CoreIOT REST API Call Node):** A planned notification option for T13. No notification node is wired into the current rule chain.

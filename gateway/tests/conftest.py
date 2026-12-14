@@ -33,6 +33,9 @@ class FakeMqtt:
         self.published = []
         self.credentials = None
 
+    def tls_set(self, ca_certs=None):
+        self.events.append(("tls", ca_certs))
+
     def username_pw_set(self, user, password=None):
         self.credentials = user, password
 
@@ -79,7 +82,7 @@ class FakeMqtt:
 
     def receive(self, topic, data):
         payload = data if isinstance(data, bytes) else json.dumps(data).encode()
-        self.on_message(self, None, SimpleNamespace(topic=topic, payload=payload))
+        self.on_message(self, None, SimpleNamespace(topic=topic, payload=payload, retain=False))
 
     def bodies(self, topic):
         return [json.loads(payload) for name, payload, _, _ in self.published if name == topic]

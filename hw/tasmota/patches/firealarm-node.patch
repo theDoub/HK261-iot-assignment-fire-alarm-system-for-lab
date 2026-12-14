@@ -55,10 +55,10 @@ index b4e1253..48bc7ae 100644
      switch (Wifi.status) {
 diff --git a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
 new file mode 100644
-index 0000000..5b081d3
+index 0000000..5e2b206
 --- /dev/null
 +++ b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,240 @@
 +// After xsns_63 for read-only access to its sample, before xdrv_interface.
 +#ifdef USE_FIREALARM_NODE
 +#define XDRV_98 98
@@ -67,23 +67,83 @@ index 0000000..5b081d3
 +#endif
 +#include <esp_now.h>
 +#include <atomic>
-+#include FIRE_PRIVATE_HEADER
++#include FIRE_PAIR_HEADER
++#include <esp_mac.h>
++#include <nvs.h>
 +
-+static_assert(sizeof(FIRE_PEER_MAC) == 6 && !(FIRE_PEER_MAC[0] & 1) &&
-+              (FIRE_PEER_MAC[0] | FIRE_PEER_MAC[1] | FIRE_PEER_MAC[2] |
-+               FIRE_PEER_MAC[3] | FIRE_PEER_MAC[4] | FIRE_PEER_MAC[5]), "Invalid station MAC");
-+static_assert(sizeof(FIRE_PMK) == ESP_NOW_KEY_LEN && sizeof(FIRE_LMK) == ESP_NOW_KEY_LEN,
-+              "Supply two 16-byte keys");
-+static_assert(FIRE_FALLBACK_CHANNEL >= 1 && FIRE_FALLBACK_CHANNEL <= 13, "Invalid channel");
-+static_assert([] {
-+  bool pmk = false, lmk = false, different = false;
-+  for (size_t i = 0; i < ESP_NOW_KEY_LEN; i++) {
-+    pmk |= FIRE_PMK[i] != FIRE_PMK[0];
-+    lmk |= FIRE_LMK[i] != FIRE_LMK[0];
-+    different |= FIRE_LMK[i] != FIRE_PMK[i];
++struct FireStorage {
++  nvs_handle_t handle;
++  bool writable = false;
++
++  esp_err_t read(firepair::Journal &data) {
++    size_t size = sizeof data;
++    const esp_err_t err = nvs_get_blob(handle, "journal", &data, &size);
++    return err == ESP_OK && size != sizeof data ? ESP_ERR_NVS_INVALID_LENGTH : err;
 +  }
-+  return pmk && lmk && different;
-+}(), "Use independent random PMK and LMK");
++
++  bool write(const firepair::Journal &data) {
++    if (!writable) return false;
++    // An uncertain commit must not be overwritten from a stale RAM image.
++    writable = false;
++    if (nvs_set_blob(handle, "journal", &data, sizeof data) == ESP_OK &&
++        nvs_commit(handle) == ESP_OK) return true;
++    AddLog(LOG_LEVEL_ERROR, PSTR("FIR: pairing storage fault (write)"));
++    return false;
++  }
++
++  bool verify(const firepair::Journal &data) {
++    firepair::Journal check{};
++    firepair::ClearOnExit<firepair::Journal> clearCheck{check};
++    if (read(check) == ESP_OK && !memcmp(&check, &data, sizeof data)) return true;
++    AddLog(LOG_LEVEL_ERROR, PSTR("FIR: pairing storage fault (readback)"));
++    return false;
++  }
++};
++
++struct FireEnrollment {
++  FireStorage store;
++  firepair::Journal journal{};
++  uint8_t local[6]{};
++  char mac[13]{}, nonce[33]{};
++  uint32_t last = 0, delayMs = 0;
++  bool subscribed = false;
++
++  void init() {
++    if (esp_read_mac(local, ESP_MAC_WIFI_STA) != ESP_OK) {
++      AddLog(LOG_LEVEL_ERROR, PSTR("FIR: station MAC unavailable"));
++      return;
++    }
++    if (nvs_open("firepair", NVS_READWRITE, &store.handle) != ESP_OK) {
++      AddLog(LOG_LEVEL_ERROR, PSTR("FIR: pairing storage fault (open)"));
++      return;
++    }
++    for (unsigned i = 0; i < 6; ++i) snprintf(mac + i*2, 3, "%02x", local[i]);
++    const esp_err_t err = store.read(journal);
++    if (err != ESP_ERR_NVS_NOT_FOUND && (err != ESP_OK || !journal.valid(local))) {
++      firepair::clear(&journal, sizeof journal);
++      AddLog(LOG_LEVEL_ERROR, PSTR("FIR: pairing storage fault (read)"));
++      return;
++    }
++    store.writable = true;
++  }
++
++  void hello() {
++    if (!store.writable || !Mqtt.connected || !MqttClient.connected()) return;
++    uint32_t now = millis();
++    if (now - last < delayMs) return;
++    last = now;
++    delayMs = delayMs ? (delayMs >= 10000 ? 20000 : delayMs * 2) : 2000;
++    nonce[0] = 0;
++    if (!subscribed) subscribed = MqttClient.subscribe("lab/pair/v1/node1/config", 0);
++    if (!subscribed) return;
++    for (unsigned i = 0; i < 32; i += 8) snprintf(nonce + i, 9, "%08x", esp_random());
++    char message[128];
++    snprintf(message, sizeof message,
++             "{\"v\":1,\"mac\":\"%s\",\"nonce\":\"%s\",\"generation\":%u}",
++             mac, nonce, journal.active.generation);
++    if (!MqttClient.publish("lab/pair/v1/node1/hello", message, false)) nonce[0] = 0;
++  }
++} fireEnrollment;
 +
 +struct FireNode {
 +  std::atomic<bool> reset{false};
@@ -100,13 +160,14 @@ index 0000000..5b081d3
 +
 +  bool start() {
 +    esp_now_peer_info_t peer = {};
-+    memcpy(peer.peer_addr, FIRE_PEER_MAC, sizeof(peer.peer_addr));
-+    memcpy(peer.lmk, FIRE_LMK, sizeof(peer.lmk));
++    firepair::ClearOnExit<esp_now_peer_info_t> clearPeer{peer};
++    memcpy(peer.peer_addr, fireEnrollment.journal.active.peer, sizeof(peer.peer_addr));
++    memcpy(peer.lmk, fireEnrollment.journal.active.lmk, sizeof(peer.lmk));
 +    peer.ifidx = WIFI_IF_STA;
 +    peer.channel = 0;  // Follow the associated AP or the local fallback.
 +    peer.encrypt = true;
 +    if (esp_now_init() != ESP_OK) { return false; }
-+    if (esp_now_set_pmk(FIRE_PMK) != ESP_OK ||
++    if (esp_now_set_pmk(fireEnrollment.journal.active.pmk) != ESP_OK ||
 +        esp_now_add_peer(&peer) != ESP_OK ||
 +        esp_now_register_send_cb(onSent) != ESP_OK) {
 +      esp_now_deinit();
@@ -147,14 +208,15 @@ index 0000000..5b081d3
 +        esp_wifi_disconnect();
 +        fireScanning = false;
 +      }
-+      if (!fireScanning && !Wifi.scan_state && WiFi.channel() != FIRE_FALLBACK_CHANNEL &&
-+          esp_wifi_set_channel(FIRE_FALLBACK_CHANNEL, WIFI_SECOND_CHAN_NONE) != ESP_OK) {
++      if (fireEnrollment.journal.active.generation && !fireScanning && !Wifi.scan_state && WiFi.channel() != fireEnrollment.journal.active.channel &&
++          esp_wifi_set_channel(fireEnrollment.journal.active.channel, WIFI_SECOND_CHAN_NONE) != ESP_OK) {
 +        failure();
 +        return;
 +      }
 +    } else {
 +      return;
 +    }
++    if (!fireEnrollment.journal.active.generation) return;
 +    if (!ready) { ready = start(); }
 +    if (!ready) { failure(); return; }
 +
@@ -172,7 +234,7 @@ index 0000000..5b081d3
 +        "{\"v\":1,\"boot\":\"%08x\",\"seq\":%u,\"ms\":%u,\"smokeFault\":\"invalid\"%s}",
 +        boot, seq, now, aht);
 +    if (n <= 0 || n >= sizeof(frame)) { failure(); return; }
-+    if (esp_now_send(FIRE_PEER_MAC, (const uint8_t*)frame, n) != ESP_OK) {
++    if (esp_now_send(fireEnrollment.journal.active.peer, (const uint8_t*)frame, n) != ESP_OK) {
 +      failure();
 +      stop();
 +      return;
@@ -186,9 +248,39 @@ index 0000000..5b081d3
 +  fireNode.completion.store(status == ESP_NOW_SEND_SUCCESS ? 1 : -1);
 +}
 +
++void FireSession(void) {
++  fireEnrollment.nonce[0] = 0;
++  fireEnrollment.subscribed = false;
++  fireEnrollment.delayMs = 0;
++  fireEnrollment.hello();
++}
++
++void FireConfig(uint8_t *data, unsigned int length) {
++  auto &enrollment = fireEnrollment;
++  firepair::Pair pair{};
++  firepair::ClearOnExit<firepair::Pair> clearPair{pair};
++  bool valid = enrollment.store.writable && enrollment.subscribed &&
++               firepair::parse({(const char*)data, length}, enrollment.nonce, enrollment.local, pair);
++  firepair::clear(data, length);
++  if (!valid) return;
++  uint32_t before = enrollment.journal.active.generation;
++  const char *state = enrollment.journal.apply(pair, enrollment.store);
++  if (!state) return;
++  enrollment.store.writable = true;
++  if (before != enrollment.journal.active.generation) fireNode.stop();
++  char ack[128];
++  snprintf(ack, sizeof ack, "{\"v\":1,\"nonce\":\"%s\",\"generation\":%u,\"state\":\"%s\"}",
++           enrollment.nonce, pair.generation, state);
++  MqttClient.publish("lab/pair/v1/node1/ack", ack, false);
++}
++
 +bool Xdrv98(uint32_t function) {
 +  switch (function) {
 +    case FUNC_INIT:
++      fireEnrollment.init();
++      if (fireEnrollment.store.writable && !fireEnrollment.journal.active.generation) {
++        AddLog(LOG_LEVEL_INFO, PSTR("FIR: unpaired"));
++      }
 +      fireNode.boot = esp_random();
 +      fireNode.tick = millis();
 +      WiFi.onEvent([](arduino_event_id_t event) {
@@ -199,6 +291,7 @@ index 0000000..5b081d3
 +      break;
 +    case FUNC_EVERY_100_MSECOND:
 +      fireNode.poll();
++      fireEnrollment.hello();
 +      break;
 +    case FUNC_ACTIVE:
 +      return true;

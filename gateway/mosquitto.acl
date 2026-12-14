@@ -4,17 +4,31 @@
 # step with the gateway's when a topic is added.
 
 user gateway
+topic read lab/pair/v1/node1/hello
+topic read lab/pair/v1/node1/ack
+topic write lab/pair/v1/node1/config
+topic read lab/pair/v1/node2/hello
+topic read lab/pair/v1/node2/ack
+topic write lab/pair/v1/node2/config
 topic read tele/lab_node1/#
 topic read lab/node2/#
 topic write lab/actuator/cmd
 topic write lab/gateway/heartbeat
 
 user node1
+topic write lab/pair/v1/node1/hello
+topic write lab/pair/v1/node1/ack
+topic read lab/pair/v1/node1/config
 topic write tele/lab_node1/#
 topic write stat/lab_node1/#
 topic read cmnd/lab_node1/#
 topic read cmnd/tasmotas/#
 topic read cmnd/lab_node1_fb/#
+
+user bench_node2
+topic write lab/pair/v1/node2/hello
+topic write lab/pair/v1/node2/ack
+topic read lab/pair/v1/node2/config
 
 user node2
 topic write lab/node2/#

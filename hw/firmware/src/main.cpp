@@ -20,17 +20,22 @@
 
 #include <algorithm>
 #include <string.h>
+#include <time.h>
 
 #include "alarm_logic.h"
+// secrets.h comes first so an operator override of MQTT_NTP_SERVER_1/2 wins over config.h defaults.
+#include "secrets.h"
 #include "config.h"
 #include "fast_connect.h"
 #include "hardware_io.h"
 #include "sampling.h"
-#include "secrets.h"
 #include "web_page.h"
 
 #if !defined(MQTT_USERNAME) || !defined(MQTT_PASSWORD)
 #error "secrets.h must define MQTT_USERNAME and MQTT_PASSWORD: see include/secrets.example.h"
+#endif
+#if MQTT_PORT != 8883
+#error "MQTT_PORT must be 8883: the lab broker is TLS-only and this firmware never falls back to plaintext"
 #endif
 
 // Web server port and the serial monitor baud rate.
@@ -113,6 +118,8 @@ uint32_t lastStatePublishMs = 0;
 uint32_t nextPublishMs = 0;
 // Starts one interval in the past, so the first attempt runs as soon as Wi-Fi is up.
 uint32_t lastAttemptMs = 0u - RECONNECT_INTERVAL_MS;
+// Logs the untrusted-clock wait once instead of on every reconnect interval. MQTT task only.
+bool timeWaitLogged = false;
 
 char clientId[20];
 
@@ -161,6 +168,14 @@ Snapshot takeSnapshot() {
 uint32_t remainingMs(uint32_t now, uint32_t last, uint32_t interval) {
   const uint32_t elapsed = now - last;
   return elapsed < interval ? interval - elapsed : 0;
+}
+
+// True once SNTP has set a plausible wall clock. Certificate validity cannot be judged before that,
+// and the TLS stack of this core does not consult the clock, so the check stays fail-closed here:
+// no trusted time means no TLS session and no fallback to plaintext. The wait runs in the MQTT task
+// after Wi-Fi associates, never in the safety task.
+bool wallClockTrusted() {
+  return static_cast<long long>(time(nullptr)) >= MQTT_TRUSTED_TIME_MIN_EPOCH;
 }
 
 const char* resetReasonName(esp_reset_reason_t reason) {
@@ -601,7 +616,19 @@ void mqttTask(void*) {
       publishStateIfDue();
     } else if ((uint32_t)(millis() - lastAttemptMs) >= RECONNECT_INTERVAL_MS) {
       lastAttemptMs = millis();
-      connectMqtt();
+      if (!wallClockTrusted()) {
+        if (!timeWaitLogged) {
+          timeWaitLogged = true;
+          Serial.printf("mqtt: waiting for SNTP before TLS (time=%lld)\n",
+                        static_cast<long long>(time(nullptr)));
+        }
+      } else {
+        if (timeWaitLogged) {
+          timeWaitLogged = false;
+          Serial.println("mqtt: clock trusted, starting TLS");
+        }
+        connectMqtt();
+      }
     }
     // The link state is shared under the lock, so the web task never reads the MQTT socket.
     {
@@ -651,6 +678,9 @@ void setup() {
   }
 
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
+  // SNTP starts in the background; it never blocks this task or the safety task. TLS waits for a
+  // plausible clock in the MQTT task only (wallClockTrusted()).
+  configTime(0, 0, MQTT_NTP_SERVER_1, MQTT_NTP_SERVER_2);
 
   mqtt.setServer(MQTT_HOST_DEFAULT, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
@@ -675,10 +705,10 @@ void setup() {
   }
 
   Serial.printf("boot: reset_reason=%s smoke_pin=%d buzzer_pin=%d led_ring_pin=%d "
-                "wifi_sleep=%s broker_host=%s built=%s %s\n",
+                "wifi_sleep=%s broker_host=%s broker_port=%d tls=required built=%s %s\n",
                 resetReasonName(esp_reset_reason()), SMOKE_PIN, BUZZER_PIN, LED_RING_PIN,
-                WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on", MQTT_HOST_DEFAULT, __DATE__,
-                __TIME__);
+                WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on", MQTT_HOST_DEFAULT, MQTT_PORT,
+                __DATE__, __TIME__);
 }
 
 void loop() {

@@ -1,5 +1,5 @@
 Tasmota console commands for the temperature node.
-Paste one line at a time into the console (USB serial or the web UI console).
+Paste one line at a time. Use private USB serial for all credentials.
 Replace every <PLACEHOLDER> before sending. Nothing here is committed as a real value.
 
 # 1. Wi-Fi. Provision over the USB serial console, on the laptop itself.
@@ -51,14 +51,21 @@ I2CScan
 #    found (another driver may claim the address first).
 I2CDriver43 1
 
-# 5. MQTT credentials first, over private USB serial, before starting or
-#    switching the laptop broker to the authenticated config. Turn off log
+# 5. MQTT over verified TLS only. Follow gateway/README.md for the lab CA,
+#    broker certificate and node1 login before building. Use the numeric
+#    static or DHCP-reserved laptop IPv4 listed in both DNS and IP SANs.
+#    For offline tests, set all three NTP slots to reachable numeric local
+#    servers on UDP 123 (repeat the IP for a single server). Check Time.
+#    For supervised recovery without NTP, use Time <UTC_UNIX_SECONDS>
+#    over private USB from a trusted clock, after the refusal check. Turn off log
 #    forwarding as in step 1a, then send each credential on its own line.
 #    MqttUser and MqttPassword2 each restart the board; wait for it to boot.
 #    MqttPassword2 sets the same password as MqttPassword but masks the reply
 #    in the console and on MQTT. MqttPassword with a value echoes it in both.
 #    The serial input log still contains the raw line. Never use Backlog for
 #    either credential (`;` splits commands), or keep a console transcript.
+# Offline hotspot only:
+# Backlog NtpServer1 <NTP_IP>; NtpServer2 <NTP_IP>; NtpServer3 <NTP_IP>
 Backlog WebLog 0; MqttLog 0; SysLog 0
 MqttUser node1
 MqttPassword2 <NODE1_MQTT_PASSWORD>
@@ -72,7 +79,10 @@ WebLog 2
 #    With SetOption2 1 Tasmota adds its cached temperature, humidity and
 #    pressure to every SENSOR message for up to five minutes, so a stale
 #    reading could look current to the gateway. 0 is the default.
-Backlog MqttHost <LAPTOP_IP>; MqttPort 1883; Topic lab_node1; MqttClient lab_node1; TelePeriod 10; SetOption2 0
+Backlog MqttHost <LAPTOP_IP>; MqttPort 8883; Topic lab_node1; MqttClient lab_node1; TelePeriod 10; SetOption2 0
+
+#    TLS and CA verification are forced regardless of SetOption103/132.
+#    No fingerprint setup is needed. Enable MQTT if disabled (SetOption3 1).
 
 # 6. 5 s publish loop: a bare TelePeriod forces a STATE and SENSOR publish, so the
 #    rule re-arms its own timer every 5 s.
@@ -80,3 +90,5 @@ Rule1 ON System#Boot DO RuleTimer1 5 ENDON ON Rules#Timer=1 DO Backlog TelePerio
 
 # 7. Enable rule 1. Disable with Rule1 0.
 Rule1 1
+Restart 1
+Time

@@ -66,7 +66,7 @@ python3 -m pip install -r requirements.txt
 python3 actuator_simulator.py
 ```
 
-Enter the **actuator** token at the hidden prompt and keep it running. Default MQTT endpoint is `app.coreiot.io:1883` (unencrypted, lab testing only; pass `--tls` / `--port 8883` if TLS is enabled). If the token is rejected, the simulator disconnects and exits with code `1` rather than looping forever.
+Enter the **actuator** token at the hidden prompt and keep it running. Both MQTT simulators require verified TLS, defaulting to `app.coreiot.io:8883` with system trust roots. Remove the old `--tls` switch. For another deployment use `--host` and `--port` with its certified MQTT endpoint; there is no plaintext fallback. If the token is rejected, the simulator disconnects and exits with code `1` rather than looping forever.
 
 In a second terminal, run the cross-platform Python sensor test sequence (works on macOS, Linux, and Windows using stdlib only):
 

@@ -19,6 +19,7 @@ from config import (
 )
 from parsers import Node2Ack, Node2State, parse_node2_ack, parse_node2_state, parse_tasmota_sensor
 from state import GatewayState
+from pairing import TOPICS, Pairing
 
 logger = logging.getLogger("gateway.local")
 
@@ -34,6 +35,7 @@ class LocalMqttClient:
         on_node1_status: Callable[[bool], None],
         on_node2_status: Callable[[bool], None],
         on_rpc_ack: Callable[[Node2Ack], None],
+        pairing: Pairing,
     ) -> None:
         self._config = config
         self._state = state
@@ -41,11 +43,13 @@ class LocalMqttClient:
         self._on_node1_status = on_node1_status
         self._on_node2_status = on_node2_status
         self._on_rpc_ack = on_rpc_ack
+        self._pairing = pairing
 
         self._client = mqtt.Client(
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
             client_id="lab-iot-gateway-local",
         )
+        self._client.tls_set(ca_certs=config.local_mqtt_ca_file)
         if config.local_mqtt_username:
             self._client.username_pw_set(config.local_mqtt_username, config.local_mqtt_password or None)
         self._client.on_connect = self._on_connect
@@ -69,7 +73,8 @@ class LocalMqttClient:
             return
         logger.info("Connected to local Mosquitto at %s:%s",
                     self._config.local_mqtt_host, self._config.local_mqtt_port)
-        for topic in (TOPIC_NODE1_LWT, TOPIC_NODE1_SENSOR, TOPIC_NODE2_STATUS, TOPIC_NODE2_STATE, TOPIC_NODE2_ACK):
+        self._pairing.sessions.clear()
+        for topic in (TOPIC_NODE1_LWT, TOPIC_NODE1_SENSOR, TOPIC_NODE2_STATUS, TOPIC_NODE2_STATE, TOPIC_NODE2_ACK, *TOPICS):
             client.subscribe(topic, qos=0)
 
     def _on_disconnect(
@@ -83,7 +88,11 @@ class LocalMqttClient:
     def _on_message(self, client: mqtt.Client, userdata: Any, message: mqtt.MQTTMessage) -> None:
         try:
             topic, payload = message.topic, message.payload
-            if topic == TOPIC_NODE1_SENSOR:
+            if topic in TOPICS:
+                if not message.retain:
+                    for reply, body in self._pairing.receive(topic, payload):
+                        client.publish(reply, body, qos=0, retain=False)
+            elif topic == TOPIC_NODE1_SENSOR:
                 reading = parse_tasmota_sensor(payload)
                 if reading is None:
                     logger.warning("Malformed or non-Celsius Tasmota SENSOR payload dropped")

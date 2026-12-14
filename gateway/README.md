@@ -6,7 +6,7 @@ Entry point: `python main.py` in `gateway/` starts the FastAPI app in the same p
 
 ## Setup and run
 
-1. From the repo root, start the broker: `mosquitto -c gateway/mosquitto.conf -v`. The shipped config listens on loopback only and authenticates every client; see [Broker](#broker-authentication-and-listener) before any board joins.
+1. Prepare the [broker certificate and logins](#broker-authentication-and-listener) first. Start `mosquitto -c gateway/mosquitto.conf -v` from the repository root as the account that owns the files.
 2. In `gateway/`, install `python -m pip install -r requirements.txt`. Copy `.env.example` to `.env` and set `COREIOT_GATEWAY_TOKEN` from a CoreIOT device with **Is gateway** enabled, plus the local broker `LOCAL_MQTT_USERNAME=gateway` and `LOCAL_MQTT_PASSWORD`. Start with `python main.py`.
 3. Without physical boards, run `python simulator.py --temp 47 --smoke 500` in another terminal with the `simulator` login (see [Simulator](#simulator-without-hardware)).
 
@@ -14,9 +14,10 @@ Env settings, defaults and the bridge switches are all listed in `.env.example`;
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `LOCAL_MQTT_HOST`, `LOCAL_MQTT_PORT` | `127.0.0.1`, `1883` | Broker address; keep loopback unless the broker is elsewhere |
+| `LOCAL_MQTT_HOST`, `LOCAL_MQTT_PORT` | `127.0.0.1`, `8883` | TLS only; the host must match a certificate SAN |
+| `LOCAL_MQTT_CA_FILE` | `tls/ca.crt` beside `config.py` | Lab CA certificate; use an absolute path for an override |
 | `LOCAL_MQTT_USERNAME`, `LOCAL_MQTT_PASSWORD` | empty | Local broker login; the authenticated broker requires `gateway` |
-| `COREIOT_HOST`, `COREIOT_PORT`, `COREIOT_USE_TLS` | `app.coreiot.io`, `1883` (`8883` with TLS), `false` | CoreIOT broker and transport |
+| `COREIOT_HOST`, `COREIOT_PORT` | `app.coreiot.io`, `8883` | TLS only, verified against system trust roots, not the lab CA |
 | `COREIOT_GATEWAY_TOKEN` | empty | Cloud gateway credential; empty disables cloud sync and heartbeat |
 | `COREIOT_KEEPALIVE_SEC`, `CLOUD_ALIVE_WINDOW_SEC` | `10`, `12` | MQTT keepalive and maximum age of the last CONNACK, PUBACK or inbound cloud message for heartbeat eligibility |
 | `COREIOT_SENSOR_DEVICE`, `COREIOT_ACTUATOR_DEVICE` | `Fire_Sensor_Test`, `Fire_Actuator_Test` | Child device names |
@@ -37,16 +38,34 @@ Env settings, defaults and the bridge switches are all listed in `.env.example`;
 
 ## Broker authentication and listener
 
-`gateway/mosquitto.conf` has two layers:
+**Migrating from plaintext:** stop the old listener. Set both `LOCAL_MQTT_PORT` and `COREIOT_PORT` to `8883` in existing environments, remove `COREIOT_USE_TLS`, and rotate credentials previously sent without TLS. Rebuild both boards with the new broker trust before restarting the demo. `COREIOT_PORT=1883` logs a legacy-port warning but still requires verified TLS; a custom port never selects plaintext. Verify the CoreIOT service offers MQTT TLS and its certificate matches `COREIOT_HOST`; if unavailable, leave the token empty for local-only use (no cloud heartbeat). Never disable verification.
 
-- the default listener is `127.0.0.1:1883` and refuses anonymous clients;
-- a commented `listener 1883 <HOTSPOT_IP>` is the only way a board reaches the broker. Uncomment it with the laptop's IPv4 address on the demo hotspot, start the broker, and confirm with `lsof -nP -iTCP:1883 -sTCP:LISTEN` that both `127.0.0.1:1883` and `<HOTSPOT_IP>:1883` are listening.
+From the repository root, use Mosquitto 2.x, Python 3, Bash and OpenSSL 3 or newer:
 
-`allow_anonymous false`, `password_file` and `acl_file` are global, so the loopback and hotspot listeners share one set of logins and ACLs. That holds while `per_listener_settings` keeps its default `false`; if it is ever set to `true`, those three options must follow every listener instead. Verify from a second device that a client without credentials is refused. If it is not, stop the broker.
+1. Give the laptop a static or DHCP-reserved IPv4 address on the isolated hotspot; use the same address for the listener, certificate SAN and board broker settings. Run `bash gateway/create-tls.sh <HOTSPOT_IP>` with that address, or omit the argument for loopback-only simulation. This creates `gateway/tls/` once with a private `broker.key`, a one-year `broker.crt` and a public `ca.crt`. The certificate covers `localhost`, `127.0.0.1` and the supplied address. The temporary CA signing key is discarded. Keep the directory owner-only and give only public trust material to clients. Never share the broker key.
+2. Create per-client logins using the commands in [mosquitto.conf](mosquitto.conf). Use `-c` only on first creation; it overwrites the password file. Keep `gateway/mosquitto.passwd` private. Global login requirements and [topic ACLs](mosquitto.acl) apply to both listeners; `monitor` is read-only, `simulator` is bench-only.
+3. The default listener is `127.0.0.1:8883`. Supplying an IPv4 address to the script also creates `gateway/tls/hotspot.conf` with a TLS listener bound to that address. No manual listener edits are needed. Mosquitto includes every `.conf` file in `gateway/tls/`; keep unrelated files out. Do not bind a wildcard address.
+4. Set up [Tasmota](../docs/t01-tasmota-sensor-node.md) and [Arduino](../hw/firmware/README.md) with their own logins and trusted broker identity. Before an offline demo provide trusted local NTP on UDP 123. On Tasmota set `NtpServer1`, `NtpServer2` and `NtpServer3` to reachable numeric local NTP addresses (repeat the same IP if there is only one); configure both Arduino/receiver NTP slots likewise. Never paste keys or passwords into a shared console.
+5. Check `lsof -nP -iTCP:8883 -sTCP:LISTEN` and confirm no listener on `1883`. For each address, run `openssl s_client -connect <IP>:8883 -CAfile gateway/tls/ca.crt -verify_ip <IP> -verify_return_error` and require successful verification. Verify anonymous MQTT fails and an authorized monitor receives messages with `mosquitto_sub -h <IP> -p 8883 --cafile gateway/tls/ca.crt -t tele/lab_node1/SENSOR -v` using private client credentials.
 
-There is no TLS: credentials and messages cross the hotspot in cleartext, so use an isolated hotspot only. `gateway/mosquitto.acl` grants topics per login (`gateway`, `node1`, `node2`, optional `monitor` and `simulator`); `gateway/mosquitto.passwd` is created with `mosquitto_passwd` and never committed.
+**Rotation:** before expiry, a hotspot IP change, or suspected compromise, stop the broker and securely move the old directory outside the repository. Issue a new identity, update all client trust and the listener address together, and repeat the checks. Do not restore a compromised identity. ESP-NOW peer enrollment is a separate step; TLS alone does not provision the radio keys.
 
-Node credentials are provisioned once, over the boards' own USB/flash configuration (`docs/t01-tasmota-sensor-node.md` section 7 for Node 1, `hw/firmware/include/secrets.h` for Node 2). Nothing in this repository changes a board's host or credentials at run time.
+## ESP-NOW bench pairing (Phase 1.5)
+
+Use `node1` for Tasmota and a separate `bench_node2` password for the receiver, not the production actuator login. Create that login before starting Mosquitto. Both boards need the private broker's public CA, Wi-Fi and their own login. On an isolated AP provide local NTP before enrollment. The gateway needs no cloud token. The broker and gateway can see the keys; trust both machines and keep debug payload capture off.
+
+From `gateway/` with `python main.py` running under the same macOS/Linux account:
+
+1. Run `python pairing.py status`. Verify the two reported station MACs against the physical boards. A hello alone cannot grant access. Do not use the simulator for enrollment.
+2. Run `python pairing.py approve --channel 6` with the actual fixed AP channel (1-13). Review the addresses and type `yes`. Both boards must have reported within 90 seconds. The next hellos receive the same generation and keys, with opposite peers. Delivery is non-retained, with no persistent sessions.
+3. Check `status` for two staged then two active ACKs. If interrupted, restart the same gateway and let the boards refresh. Do not rotate to retry a dropped message. Check fresh encrypted frames on the receiver, wait for both hellos to report the new generation, then run `python pairing.py confirm`. Confirmation records operator evidence, not ongoing link health. A split pair is not accepted.
+4. For a replacement, stop the broker, change the affected login password and provision only the replacement. Restart the broker to disconnect the retired client. Verify both addresses again and run `python pairing.py rotate --channel 6`. This also handles a reset device. Repeat delivery checks and confirmation. Revoke `bench_node2` at production cutover. Do not restore a revoked key.
+
+`~/.firealarm-pairing/` is owner-only and contains unencrypted key material. Protect the laptop and backups. Keep the journal across restarts. Same-peer rotation retains one prior record; replacement drops it. Neither board automatically restores it. For supervised recovery, verify the trusted hardware and approve a **fresh generation with new keys**, never reinstall an old record or reuse a revoked key. A board that logs a storage fault is not an unpaired board; isolate it, reboot to resolve uncertain writes and, only if it still cannot read storage, have the operator re-provision it from clean flash and rotate.
+
+**Lost gateway journal:** restore a current, trusted backup if it contains the same non-revoked generation. Otherwise verify both recent hellos and use `approve --channel N` with the new empty journal. The hellos report only active generations, so a board may already have staged that generation with different keys (`conflict` on the receiver) or have a higher stage (`older`). Wait for fresh hellos and approve `rotate --channel N` to advance beyond the stranded stage; do not resend different keys at the conflicting generation, edit generations downward, or silently clear NVS. If the last issued generation is unknown and an approved rotation does not resolve the conflict, stop for supervised re-provisioning. Do not confirm until both boards report the new generation and the receiver proves delivery.
+
+The gateway does not expose pairing through HTTP, CoreIOT, monitor or simulator topics. If time or MQTT fails, continue on the last valid radio record and stop the cutover until verified. Cold boot with the hotspot up but Internet off, first with local time and then without it; restore time and measure TLS and radio recovery. On hardware, record radio delivery while the broker is stopped, the AP is off and at cold boot without the AP, per the [Phase 1 timing gate](../plans/261214-0351-t01-tasmota-espnow-mqtt/phase-01-start.md#exit-gate). Keep smoke on Board #2.
 
 ## Shared wire contract
 
@@ -80,7 +99,7 @@ POSTs must be `Content-Type: application/json`; anything else is `415`. `{}` is 
 
 ## Simulator without hardware
 
-`python simulator.py --temp 47 --smoke 500 --username simulator` plays both boards on the broker. Put its password in that terminal's `LOCAL_MQTT_PASSWORD` or pass `--password`; never reuse the gateway login. `--host` follows `LOCAL_MQTT_HOST`, so keep `127.0.0.1` unless the broker is elsewhere. Remove `simulator` from the password file once the real boards are in use.
+`python simulator.py --temp 47 --smoke 500 --username simulator` plays both boards on the broker. Set `LOCAL_MQTT_PASSWORD` privately in that terminal; never reuse the gateway login. `--host`, `--port` and `--cafile` default to the corresponding `LOCAL_MQTT_*` environment settings, not a `.env` file. Remove `simulator` from the password file once the real boards are in use.
 
 ## Known limitation
 

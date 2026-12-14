@@ -49,15 +49,14 @@ def handle_rpc(state, message):
 
 
 class GatewaySimulator:
-    def __init__(self, token, tls):
+    def __init__(self, token):
         self.state = {'buzzerStatus': False, 'ledStatus': False}
         self.lock = threading.Lock()
         self.ready = threading.Event()
         self.error = None
         self.client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
         self.client.username_pw_set(token)
-        if tls:
-            self.client.tls_set()
+        self.client.tls_set()
         self.client.on_connect = self._on_connect
         self.client.on_subscribe = self._on_subscribe
         self.client.on_message = self._on_message
@@ -143,8 +142,7 @@ class GatewaySimulator:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', default='app.coreiot.io')
-    parser.add_argument('--port', type=int, default=None)
-    parser.add_argument('--tls', action='store_true')
+    parser.add_argument('--port', type=int, default=8883)
     parser.add_argument('--manual', action='store_true', help='Pause for manual verification at each step')
     parser.add_argument('--delay', type=float, default=5.0, help='Seconds between steps in timed mode')
     args = parser.parse_args()
@@ -153,8 +151,8 @@ def main():
     if not token:
         parser.error('Token cannot be empty')
 
-    sim = GatewaySimulator(token, args.tls)
-    port = args.port or (8883 if args.tls else 1883)
+    sim = GatewaySimulator(token)
+    port = args.port
     try:
         sim.client.connect(args.host, port, 60)
     except OSError as exc:

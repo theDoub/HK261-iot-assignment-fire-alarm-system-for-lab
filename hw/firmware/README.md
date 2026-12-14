@@ -63,16 +63,94 @@ the "TO VERIFY" lines and the wiring order live in [`../hardware_docs/`](../hard
 ## Setup
 
 1. `cp include/secrets.example.h include/secrets.h`, then set `WIFI_SSID`, `WIFI_PASSWORD`,
-   `MQTT_HOST_DEFAULT`, `MQTT_PORT`, `MQTT_USERNAME` (`node2`) and `MQTT_PASSWORD` (the matching
-   broker password). Create that login using [`gateway/mosquitto.conf`](../../gateway/mosquitto.conf)
-   and flash the board before switching the broker to authenticated mode. The gitignored `secrets.h`
+   `MQTT_HOST_DEFAULT` (the numeric hotspot IPv4 address of the laptop), keep
+   `MQTT_PORT` at `8883`, and set `MQTT_USERNAME` (`node2`) and `MQTT_PASSWORD` (the matching broker
+   password). Create that login using [`gateway/mosquitto.conf`](../../gateway/mosquitto.conf) and
+   flash the board before switching the broker to authenticated mode. The gitignored `secrets.h`
    and both MQTT credential settings are required at build time. An empty username connects
    anonymously, which this broker rejects. The broker host is fixed at build time, so the board never
    sends its login to a host chosen at runtime.
+   The build also needs the gitignored `include/mqtt_ca.h`, generated from the public lab CA PEM in
+   `gateway/tls/ca.crt`; see [TLS and trusted time](#tls-and-trusted-time).
 2. Adjust `include/config.h` for the hardware: pins, `NUM_LEDS`, `BUZZER_ACTIVE_HIGH`,
    `LOCAL_SMOKE_THRESHOLD_MV`, `LED_BRIGHTNESS`. TCP connect and socket timeouts and the MQTT buffer
    size are there too.
-3. Changing Wi-Fi, the broker host or the MQTT credentials needs a reflash.
+3. Changing Wi-Fi, the broker host, the MQTT credentials or the CA needs a reflash.
+
+## TLS and trusted time
+
+The node speaks MQTT over TLS 1.2 or newer on port 8883 only. The TLS client installs the lab root
+CA, so the broker chain and the host in `MQTT_HOST_DEFAULT` are both verified; insecure mode is never
+selected and there is no plaintext fallback. A failed handshake leaves MQTT down and the local alarm
+running, exactly like a dead broker.
+
+Create the lab identity once per laptop and hotspot address, from the repository root:
+
+```sh
+bash gateway/create-tls.sh <HOTSPOT_IP>
+```
+
+The script writes `gateway/tls/ca.crt`, the broker certificate and key, and (with an address)
+`gateway/tls/hotspot.conf` with the TLS listener; see [`gateway/README.md`](../../gateway/README.md).
+No manual edit of `gateway/mosquitto.conf` is needed. The script never overwrites an existing
+`gateway/tls` directory. The private CA key is discarded, and only the public `gateway/tls/ca.crt`
+leaves the laptop. The leaf carries an IP SAN and a matching DNS SAN for the numeric hotspot address
+plus `localhost`/loopback.
+
+Then generate the CA header from that public PEM, from `hw/firmware/`:
+
+```sh
+{ printf '#pragma once\nstatic const char MQTT_CA_CERT[] = R"PEM(\n'; \
+  cat ../../gateway/tls/ca.crt; printf ')PEM";\n'; } > include/mqtt_ca.h
+```
+
+`include/mqtt_ca.h` is gitignored; regenerate it whenever `gateway/tls` is recreated (a new laptop or
+hotspot address), then reflash. Rotation is one identity at a time: stop the broker, move the old
+`gateway/tls` directory away rather than reusing it, rerun the script and its checks, regenerate
+`mqtt_ca.h`, reflash every client, and only then restart the demo (`gateway/README.md` has the full
+sequence). The CA signing key is discarded after the single leaf is issued, so the lab trusts exactly
+that CA and leaf pair.
+
+The server certificate must be valid for the value the board connects to: the numeric hotspot IPv4
+address (IP SAN). A DNS name works only if it is a SAN and resolves from the board; `localhost` is the
+board itself, so the `localhost`/loopback SAN is for the laptop-side `mosquitto_sub`/`pub` commands
+only. A name is resolved on every attempt, and the verified name is the one passed to the TLS
+handshake.
+
+Trusted time: TLS waits for a plausible wall clock before its first attempt, because a 1970 clock
+makes every certificate look not-yet-valid. `setup()` starts SNTP (`MQTT_NTP_SERVER_1`/`_2`, defaults
+in `config.h`, overridable in `secrets.h`) in the background; the MQTT task alone waits, retries
+every `RECONNECT_INTERVAL_MS` and logs `mqtt: waiting for SNTP before TLS` until `time()` reaches
+2024-01-01 UTC. The safety task, the page and the local alarm never wait for it. **Hard prerequisite:
+the hotspot must reach those NTP servers.** For an offline hotspot, give the laptop a static or
+reserved hotspot IPv4, use it for the broker listener and certificate SAN, and set both
+`MQTT_NTP_SERVER_1` and `_2` in `secrets.h` to a reachable numeric local NTP address. With no valid
+time MQTT stays down (fail-closed) while the local alarm still works. The serial log makes that
+state visible. See [gateway setup](../../gateway/README.md#broker-authentication-and-listener) for
+the corresponding numeric Tasmota NTP settings and cold-boot check.
+
+Certificate validity: this core (espressif32 9.0.0) builds mbedTLS without
+`CONFIG_MBEDTLS_HAVE_TIME_DATE`, so the handshake verifies the chain and host but not `notBefore`/
+`notAfter`. `MqttNetworkClient` therefore checks the verified peer certificate retained by the TLS
+session on the first application write of every connection, before PubSubClient's CONNECT packet
+carries the broker username and password. Both ends are inclusive; a missing peer certificate, an
+unrepresentable date, a pre-2024 clock or a time outside the window makes that write return zero, so
+no MQTT byte is sent. The attempt then times out, is logged as `peer certificate outside its validity
+window`, and is retried on the normal schedule. Chain and host verification are unchanged.
+`test/test_cert_time` covers before, at and after both boundaries.
+
+Clock trust: SNTP is not authenticated. A hostile NTP server can shift the clock, which could make a
+CA-signed but expired leaf look current; it cannot substitute a certificate that fails the lab CA or
+host check. The isolated lab hotspot is the accepted trust boundary — use a local NTP server under
+operator control (set in `secrets.h`) when that matters. Clock skew can also reject a genuinely
+current certificate, which fails closed.
+
+Time and stall limits: Wi-Fi association is asynchronous; a TCP connect or a later socket read/write
+uses `MQTT_CONNECT_TIMEOUT_MS` (1 s), and the TLS handshake uses `MQTT_TLS_HANDSHAKE_TIMEOUT_S`
+(10 s). These are per-operation settings, not a measured end-to-end reconnect bound. The waits run
+in the MQTT task on core 0, not in the safety and ring tasks on core 1. On hardware, time the
+attempts and check sampling, the page and local fallback while the broker is unreachable and while
+TLS is refused. Record the cold-boot-to-MQTT and restore-to-MQTT times before tuning either timeout.
 
 ## Commands
 
@@ -85,10 +163,10 @@ PlatformIO is at `~/.platformio/penv/bin/pio` (not on `PATH`).
 | Flash | `~/.platformio/penv/bin/pio run -e yolo_uno -t upload` |
 | Monitor (115200 baud) | `~/.platformio/penv/bin/pio device monitor -b 115200` |
 
-The `native` environment runs `test/test_alarm_logic` with Unity and the same ArduinoJson version as
-the device. The boot log prints the reset reason, pins, broker host and build time, and the IP once
-Wi-Fi is up (`wifi: connected ip=... broker_host=...`). USB CDC is on at boot, so the monitor follows
-the native USB port.
+The `native` environment runs `test/test_alarm_logic` and `test/test_cert_time` with Unity and the
+same ArduinoJson version as the device. The boot log prints the reset reason, pins, broker host and
+build time, and the IP once Wi-Fi is up (`wifi: connected ip=... broker_host=...`). USB CDC is on at
+boot, so the monitor follows the native USB port.
 
 ## Ring colours
 
@@ -105,8 +183,10 @@ buzzer, because the ring task runs below the safety task.
 
 ## MQTT contract
 
-Client id `node2-<station MAC in hex>`. Broker port from `MQTT_PORT` (default 1883). Keep-alive 5 s,
-socket timeout 1 s, TCP connect timeout 1 s, clean session.
+Client id `node2-<station MAC in hex>`. TLS 1.2+ only, broker port `MQTT_PORT` (fixed at 8883), server
+chain and host verified against the lab CA in `include/mqtt_ca.h`. Keep-alive 5 s, socket timeout 1 s,
+TCP connect timeout 1 s, TLS handshake limit 10 s, clean session. SNTP must have set a plausible clock
+before the first attempt; see [TLS and trusted time](#tls-and-trusted-time).
 
 | Direction | Topic | QoS / retain | Payload |
 |---|---|---|---|
@@ -221,23 +301,27 @@ mute arrives. A rejected command changes nothing, so it cannot cancel the self-t
 
 ## Test recipes
 
-Replace `localhost` with the broker host and set `BOARD_IP` to the address the board prints at boot.
-Run the MQTT recipes against a test broker with a disposable `gateway` login and set
-`GATEWAY_MQTT_PASSWORD` locally. `-P` passes it in process arguments; use a private Mosquitto
-client config instead for a real password. `smoke` needs a real reading to exercise the fallback, so
-those tests need the sensor or a bench substitute — the firmware never fakes one.
+Run these from the repository root. The broker is TLS-only on 8883, so every `mosquitto_sub`/`pub`
+takes `-p 8883 --cafile gateway/tls/ca.crt`. Replace `localhost` with the broker host and set
+`BOARD_IP` to the address the board prints at boot. Run the MQTT recipes against a test broker with a
+disposable `gateway` login and set `GATEWAY_MQTT_PASSWORD` locally. `-P` passes it in process
+arguments; use a private Mosquitto client config instead for a real password. `smoke` needs a real
+reading to exercise the fallback, so those tests need the sensor or a bench substitute — the firmware
+never fakes one.
 
 Subscribe to everything the node says:
 
 ```sh
-mosquitto_sub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t 'lab/node2/#' -v
+mosquitto_sub -h localhost -p 8883 --cafile gateway/tls/ca.crt \
+  -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t 'lab/node2/#' -v
 ```
 
 Heartbeat simulator (5 s, the real gateway cadence):
 
 ```sh
 while true; do
-  mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/gateway/heartbeat -m 1
+  mosquitto_pub -h localhost -p 8883 --cafile gateway/tls/ca.crt \
+    -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/gateway/heartbeat -m 1
   sleep 5
 done
 ```
@@ -263,16 +347,83 @@ curl -s -X POST -H 'Content-Type: application/json' -d '{}' "http://$BOARD_IP/ap
 Commands (non-retained, so no `-r`):
 
 ```sh
-mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":1,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true}}'
-mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":2,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true,"muted":true}}'
-mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '[]'
-mosquitto_pub -h localhost -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":3,"method":"explode","params":{}}'
+mosquitto_pub -h localhost -p 8883 --cafile gateway/tls/ca.crt -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":1,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true}}'
+mosquitto_pub -h localhost -p 8883 --cafile gateway/tls/ca.crt -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":2,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true,"muted":true}}'
+mosquitto_pub -h localhost -p 8883 --cafile gateway/tls/ca.crt -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '[]'
+mosquitto_pub -h localhost -p 8883 --cafile gateway/tls/ca.crt -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 -m '{"id":3,"method":"explode","params":{}}'
 ```
 
 Expected: acks `{"id":1,"success":true,...}`, `{"id":2,"success":true,...}` (with the mute latched),
 `{"id":null,"success":false,"error":"Invalid JSON request"}` and
 `{"id":3,"success":false,"error":"Invalid RPC command"}`; a state message before each ack. A payload
 of 512 bytes or more produces no ack at all.
+
+TLS refusal checks (Mosquitto 2.x and OpenSSL 3, from the repository root). Use a **disposable**
+loopback listener, not the running lab broker. No login or password is used in any probe, and the
+scratch client config prevents a saved login, CA or client key from being loaded.
+
+```sh
+(
+  set -eu
+  umask 077
+  scratch=$(mktemp -d)
+  broker=
+  trap 'if [ -n "$broker" ]; then kill "$broker" 2>/dev/null || :; wait "$broker" 2>/dev/null || :; fi; rm -rf "$scratch"' EXIT
+  cp gateway/create-tls.sh "$scratch/"
+  bash "$scratch/create-tls.sh"
+  openssl req -x509 -newkey rsa:2048 -noenc -days 1 -subj '/CN=Unrelated Test CA' \
+    -keyout "$scratch/wrong-ca.key" -out "$scratch/wrong-ca.crt"
+
+  # A non-8883 port keeps Mosquitto 2.x from automatically enabling client TLS.
+  port=18883
+  printf '%s\n' "listener $port 127.0.0.1" 'allow_anonymous false' \
+    "certfile $scratch/tls/broker.crt" "keyfile $scratch/tls/broker.key" \
+    > "$scratch/broker.conf"
+  mosquitto -c "$scratch/broker.conf" -v > "$scratch/broker.log" 2>&1 &
+  broker=$!
+
+  # Establish that the intended broker is up and the right CA and host verify.
+  # Retry only startup; neither negative probe runs without this positive control.
+  tries=0
+  until openssl s_client -connect "127.0.0.1:$port" -CAfile "$scratch/tls/ca.crt" \
+      -verify_ip 127.0.0.1 -verify_return_error -brief </dev/null > "$scratch/verified.log" 2>&1; do
+    tries=$((tries + 1))
+    if [ "$tries" -ge 5 ]; then
+      cat "$scratch/broker.log" "$scratch/verified.log" >&2
+      exit 1
+    fi
+    sleep 1
+  done
+
+  probe() {
+    HOME="$scratch" XDG_CONFIG_HOME="$scratch" mosquitto_sub \
+      -h 127.0.0.1 -p "$port" -t 'test/tls' -C 1 -W 3 -d "$@"
+  }
+  if probe > "$scratch/plain.log" 2>&1; then echo 'Plaintext was accepted' >&2; exit 1; fi
+  if probe --cafile "$scratch/wrong-ca.crt" > "$scratch/wrong.log" 2>&1; then
+    echo 'Wrong CA was accepted' >&2; exit 1
+  fi
+  cat "$scratch/plain.log" "$scratch/wrong.log" "$scratch/broker.log"
+  grep -Fq 'sending CONNECT' "$scratch/plain.log"
+  grep -Eiq 'wrong version number|packet length too long|unknown protocol' "$scratch/broker.log"
+  grep -Fiq 'certificate verify failed' "$scratch/wrong.log"
+  if grep -Eiq 'received CONNACK|unknown option|connection refused' "$scratch/plain.log" "$scratch/wrong.log"; then
+    exit 1
+  fi
+  echo 'Verified TLS control passed; plaintext and wrong CA refused'
+)
+```
+
+Plaintext must show a CONNECT attempt without CONNACK and the broker must log an SSL/protocol
+rejection. Wrong trust must report `certificate verify failed` without CONNACK. A usage error,
+timeout, or `Connection refused` alone is not a pass. The positive TLS control verifies the certificate
+without MQTT authentication; use the authenticated state subscription above for a positive MQTT
+check on a supervised bench. On the board, require `tls=required` at boot, at most one
+`waiting for SNTP` message, and no such message after the clock syncs. Cold boot without the local
+time source and confirm MQTT stays down while local safety still works; restore time and measure
+recovery. The production Arduino does not enroll in ESP-NOW; follow the
+[gateway pairing runbook](../../gateway/README.md#esp-now-bench-pairing-phase-15) for recovering a
+split bench pair with a fresh, approved generation.
 
 Fallback tests:
 
@@ -301,8 +452,9 @@ Fallback tests:
    up, `wifi: connected ip=<board-ip>`.
 2. If the hotspot changed, the Wi-Fi credentials changed too — reflash with the new `secrets.h`
    (`pio run -e yolo_uno -t upload`).
-3. If the laptop's address changed, update `MQTT_HOST_DEFAULT` in `secrets.h` and reflash; the page
-   has no broker field, so nothing reachable over the hotspot can redirect the node's login.
+3. If the laptop's address changed, update `MQTT_HOST_DEFAULT` in `secrets.h`, regenerate the server
+   certificate with that IP SAN (`gateway/README.md`) and reflash; the page has no broker field, so
+   nothing reachable over the hotspot can redirect the node's login.
 4. Check the page: smoke in mV, gateway online, broker connected, and the ring green.
 5. Start the heartbeat simulator if the gateway is not running; otherwise the node is in local mode
    and will alarm from smoke alone.
@@ -326,7 +478,9 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
   hotspot user opens; it is not a substitute for authentication. The page renders every value with
   `textContent`, so a hostile broker or sensor value cannot inject markup.
 - The MQTT broker requires a login and only the `gateway` user can publish actuator commands and
-  heartbeats. The listener is not encrypted; keep it on the isolated hotspot.
+  heartbeats. Client connections use verified TLS 1.2+ against the lab CA; plaintext on 8883 is
+  refused, and the firmware has no insecure or plaintext mode. Keep the CA private key on the laptop
+  and rotate the CA and server certificate together.
 
 ## Known limits
 
@@ -342,6 +496,20 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
   working.
 - A board reset drops the cloud outputs; recovery relies on the gateway replay of `setAlarm` with its
   `muted` flag, so a muted alarm comes back silent.
-- The broker host is a build-time constant; pointing the board at a new laptop needs a reflash.
+- The broker host is a build-time constant; pointing the board at a new laptop needs a reflash. The
+  server certificate must list the new address as an IP SAN (or a DNS SAN for a name), so it is
+  regenerated at the same time.
+- TLS needs roughly 40 KB of heap during the handshake, allocated when the MQTT task connects and
+  released after `stop()`. If the handshake fails for lack of memory the node logs the failure and
+  keeps retrying; the alarm path is unchanged.
+- The first TLS attempt waits for SNTP. On a hotspot without internet and without a local NTP server
+  in `config.h`, MQTT never comes up; the local smoke rule and the page still work, and the ring shows
+  the gateway offline.
+- This core's mbedTLS does not check certificate validity dates (`CONFIG_MBEDTLS_HAVE_TIME_DATE` is
+  off), so the firmware checks the retained peer certificate itself before sending MQTT credentials;
+  an expired or not-yet-valid leaf keeps MQTT down (fail-closed) but cannot stop the local alarm. See
+  [TLS and trusted time](#tls-and-trusted-time).
+- SNTP is unauthenticated, so clock trust is only as good as the hotspot: a hostile NTP server can
+  move the clock and weaken the expiry decision, though not the CA or host checks.
 - Pin numbers, LED count, buzzer polarity and the smoke threshold are design candidates until the
   bench checks are recorded in [`../hardware_docs/`](../hardware_docs/).

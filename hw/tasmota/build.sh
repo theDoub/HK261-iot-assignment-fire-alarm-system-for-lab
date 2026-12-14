@@ -22,7 +22,7 @@ TASMOTA_SRC="${TASMOTA_SRC:-$HOME/.cache/firealarm-tasmota}"
 PIO_CORE="${TASMOTA_PIO_CORE:-$HOME/.cache/firealarm-tasmota-pio-core}"
 DIST_DIR="$KIT_DIR/dist"
 FIRMWARE_NAME="tasmota32s3.factory.bin"
-PATCHES=("$KIT_DIR/patches/aht2x-fresh-sample.patch" "$KIT_DIR/patches/firealarm-node.patch")
+PATCHES=("$KIT_DIR/patches/aht2x-fresh-sample.patch" "$KIT_DIR/patches/firealarm-node.patch" "$KIT_DIR/patches/mqtt-tls.patch")
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -43,8 +43,17 @@ for path in "$TASMOTA_SRC" "$PIO_CORE"; do
 done
 [ "$PIO_CORE" != "$TASMOTA_SRC" ] || die "TASMOTA_PIO_CORE must not be TASMOTA_SRC"
 
-export FIRE_PRIVATE_HEADER="$KIT_DIR/secrets.h"
-[ -f "$FIRE_PRIVATE_HEADER" ] || die "create $FIRE_PRIVATE_HEADER from secrets.example.h"
+export FIRE_PAIR_HEADER="$KIT_DIR/fire-pair.h"
+PIO_BIN="$(command -v pio || true)"
+[ -n "$PIO_BIN" ] || PIO_BIN="$HOME/.platformio/penv/bin/pio"
+[ -x "$PIO_BIN" ] || die "PlatformIO not found on PATH or at ~/.platformio/penv/bin/pio"
+
+CA_CERT="$REPO_ROOT/gateway/tls/ca.crt"
+[ -f "$CA_CERT" ] || die "provision the public lab CA per gateway/README.md"
+CA_PYTHON="${CA_PYTHON:-$(dirname "$PIO_BIN")/python}"
+export FIRE_CA_HEADER="$PIO_CORE/firealarm-lab-ca.h"
+CA_DATA="$("$CA_PYTHON" "$KIT_DIR/lab-ca.py" "$CA_CERT")" ||
+  die "invalid lab CA or missing Python cryptography >=42 (set CA_PYTHON)"
 
 verify_checkout() {
   local head
@@ -77,6 +86,9 @@ if [ -d "$TASMOTA_SRC/.pio-core" ] && [ ! -e "$PIO_CORE" ]; then
   mv "$TASMOTA_SRC/.pio-core" "$PIO_CORE"
   echo "moved the old PlatformIO core to $PIO_CORE"
 fi
+
+mkdir -p "$PIO_CORE"
+printf '%s\n' "$CA_DATA" > "$FIRE_CA_HEADER"
 
 # The SHA only covers committed content: an edited driver or extra script in the
 # cached worktree would be built and hashed without changing HEAD.
@@ -127,10 +139,6 @@ done
 cp "$KIT_DIR/user_config_override.h" "$TASMOTA_SRC/tasmota/user_config_override.h"
 cp "$KIT_DIR/platformio_override.ini" "$TASMOTA_SRC/platformio_override.ini"
 
-PIO_BIN="$(command -v pio || true)"
-[ -n "$PIO_BIN" ] || PIO_BIN="$HOME/.platformio/penv/bin/pio"
-[ -x "$PIO_BIN" ] || die "PlatformIO not found on PATH or at ~/.platformio/penv/bin/pio"
-
 # Private core dir: Tasmota's platform pins its own Arduino framework version,
 # and the shared ~/.platformio/packages holds other projects' versions of the
 # same package, which makes package resolution fail mid-build.
@@ -169,6 +177,7 @@ sha256_of() {
 
 echo "firmware: $DIST_DIR/$FIRMWARE_NAME"
 echo "sha256:   $(sha256_of "$DIST_DIR/$FIRMWARE_NAME")"
+echo "pair header sha256: $(sha256_of "$FIRE_PAIR_HEADER")"
 for patch in "${PATCHES[@]}"; do
   echo "patch:    $patch"
   echo "sha256:   $(sha256_of "$patch")"

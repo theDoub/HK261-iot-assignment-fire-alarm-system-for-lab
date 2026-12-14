@@ -43,7 +43,7 @@ Keep these names fixed; every component depends on them.
 
 Broker access is per client login: the gateway uses `gateway`, Node 1 uses `node1`, Node 2 uses `node2`; `monitor` (read-only, node topics) and `simulator` (bench only) are optional. Create the passwords with `mosquitto_passwd` as shown at the top of [`gateway/mosquitto.conf`](gateway/mosquitto.conf); the password file is never committed.
 
-The broker's default listener is `127.0.0.1:1883`. Boards reach it only through the commented `listener 1883 <HOTSPOT_IP>` line, which you enable with the laptop's IPv4 address on an isolated demo hotspot. The `allow_anonymous false`, `password_file` and `acl_file` options are global, so both listeners require the same logins and ACL. There is no TLS.
+MQTT requires verified TLS on port `8883` locally and on CoreIOT. Mosquitto binds only `127.0.0.1` by default. For boards, pass the laptop's hotspot IPv4 address to `bash gateway/create-tls.sh` to issue the certificate and configure the second TLS listener together. Both listeners enforce logins and ACLs.
 
 Board credentials are set once, during provisioning (Node 1 over USB serial per `docs/t01-tasmota-sensor-node.md`; Node 2 in `hw/firmware/include/secrets.h`), and nothing here changes a board's host or credentials at run time.
 
@@ -51,11 +51,13 @@ The gateway HTTP API (polled by T10 over plain HTTP; no WebSocket) binds to `127
 
 ## 🚀 Step 1 — Local gateway and broker (core path)
 
-1. From this directory, create the logins and start the broker:
+1. For a new installation follow [broker setup](gateway/README.md#broker-authentication-and-listener). Run these commands once, adding the laptop's hotspot IPv4 to the first command for physical boards. Skip certificate and password creation if already provisioned:
    ```bash
+   bash gateway/create-tls.sh
    mosquitto_passwd -c gateway/mosquitto.passwd gateway
    mosquitto_passwd gateway/mosquitto.passwd node1
    mosquitto_passwd gateway/mosquitto.passwd node2
+   mosquitto_passwd gateway/mosquitto.passwd simulator  # simulation only
    mosquitto -c gateway/mosquitto.conf -v
    ```
 2. In `gateway/`, install and configure:
@@ -125,7 +127,7 @@ Thresholds are provisional until measured: the SEN0570 baseline and alcohol-vapo
 On the real boards and hotspot, before demo:
 
 - [ ] Node 1: `I2CScan` shows `0x38`, the Information page reads `firealarm`, and `SENSOR` arrives every 5 s (with the boot-armed rule).
-- [ ] Broker: an anonymous client is refused and `monitor`/`gateway` clients work; `lsof -nP -iTCP:1883 -sTCP:LISTEN` lists exactly the intended sockets.
+- [ ] Broker: plaintext, anonymous and wrong-CA clients are refused; `monitor`/`gateway` clients work over TLS. `lsof -nP -iTCP:8883 -sTCP:LISTEN` lists only the intended sockets. No listener on 1883.
 - [ ] Node 2: `lab/node2/state`, `ack` and the heartbeat/stale fallback behave as `hw/firmware/README.md` describes.
 - [ ] Cloud: a real reading raises `FIRE_ALARM`, dashboard Mute silences the buzzer, `buzzerStatus=false` shows on both sides, and Clear returns to `NORMAL`.
 
