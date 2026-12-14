@@ -8,6 +8,8 @@
 #ifndef FIREALARM_USER_CONFIG_OVERRIDE_H
 #define FIREALARM_USER_CONFIG_OVERRIDE_H
 
+#define USE_FIREALARM_NODE
+
 #warning **** firealarm build: AHT2x driver enabled, image string "firealarm" ****
 
 // AHT20/AM2301B temperature and humidity sensor at I2C address 0x38.

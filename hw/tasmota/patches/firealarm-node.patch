@@ -1,0 +1,208 @@
+diff --git a/tasmota/tasmota_support/support_wifi.ino b/tasmota/tasmota_support/support_wifi.ino
+index b4e1253..48bc7ae 100644
+--- a/tasmota/tasmota_support/support_wifi.ino
++++ b/tasmota/tasmota_support/support_wifi.ino
+@@ -396,7 +396,11 @@ void WifiBegin(uint8_t flag, uint8_t channel) {
+ #ifdef ESP32
+   WiFiHelper::setPhyMode(WiFiPhyMode_t((Wifi.phy_mode > 0) ? Wifi.phy_mode : 4));  // 1-B/2-BG/3-BGN/4-BGNAX
+ #endif  // ESP32
++#ifdef USE_FIREALARM_NODE
++  WiFi.setAutoReconnect(false);  // Leave airtime between station scans for ESP-NOW.
++#else
+   WiFi.setAutoReconnect(true);
++#endif
+   switch (flag) {
+   case 0:  // AP1
+   case 1:  // AP2
+@@ -1185,6 +1189,12 @@ bool HasIP(void) {
+  * - Implements exponential backoff for retries
+  * - Triggers device restart after excessive failures (100 max retries)
+  */
++#ifdef USE_FIREALARM_NODE
++#include <esp_wifi.h>
++uint32_t fireScanStarted;
++bool fireScanning;
++#endif
++
+ void WifiCheckIp(void) {
+   AddLog(LOG_LEVEL_DEBUG_MORE, PSTR(D_LOG_WIFI D_CHECKING_CONNECTION));
+   Wifi.counter = WIFI_CHECK_SEC;
+@@ -1211,6 +1221,25 @@ void WifiCheckIp(void) {
+     Wifi.status = WL_CONNECTED;
+   } else {
+     WifiSetState(0);
++#ifdef USE_FIREALARM_NODE
++    // Keep initial provisioning available, but never enter the manager or
++    // reboot because a configured AP is absent. Reuse the running station.
++    if (strlen(SettingsText(SET_STASSID1)) || strlen(SettingsText(SET_STASSID2))) {
++      wifi_ap_record_t ap;
++      if (esp_wifi_sta_get_ap_info(&ap) == ESP_ERR_WIFI_NOT_CONNECT ||
++          !(WiFi.getMode() & WIFI_STA)) {
++        fireScanStarted = millis();
++        fireScanning = true;
++        if (!(WiFi.getMode() & WIFI_STA) || !Wifi.status) {
++          WifiBegin(3, 0);
++        } else {
++          esp_wifi_connect();
++        }
++      }
++      Wifi.status = WL_DISCONNECTED;
++      return;
++    }
++#endif
+     uint8_t wifi_config_tool = Settings->sta_config;
+     Wifi.status = (Wifi.retry &1) ? WiFi.status() : 0;  // Skip every second to reset result WiFi.status()
+     switch (Wifi.status) {
+diff --git a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
+new file mode 100644
+index 0000000..5b081d3
+--- /dev/null
++++ b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
+@@ -0,0 +1,147 @@
++// After xsns_63 for read-only access to its sample, before xdrv_interface.
++#ifdef USE_FIREALARM_NODE
++#define XDRV_98 98
++#ifdef USE_TASMESH
++#error "Firealarm requires exclusive ESP-NOW ownership"
++#endif
++#include <esp_now.h>
++#include <atomic>
++#include FIRE_PRIVATE_HEADER
++
++static_assert(sizeof(FIRE_PEER_MAC) == 6 && !(FIRE_PEER_MAC[0] & 1) &&
++              (FIRE_PEER_MAC[0] | FIRE_PEER_MAC[1] | FIRE_PEER_MAC[2] |
++               FIRE_PEER_MAC[3] | FIRE_PEER_MAC[4] | FIRE_PEER_MAC[5]), "Invalid station MAC");
++static_assert(sizeof(FIRE_PMK) == ESP_NOW_KEY_LEN && sizeof(FIRE_LMK) == ESP_NOW_KEY_LEN,
++              "Supply two 16-byte keys");
++static_assert(FIRE_FALLBACK_CHANNEL >= 1 && FIRE_FALLBACK_CHANNEL <= 13, "Invalid channel");
++static_assert([] {
++  bool pmk = false, lmk = false, different = false;
++  for (size_t i = 0; i < ESP_NOW_KEY_LEN; i++) {
++    pmk |= FIRE_PMK[i] != FIRE_PMK[0];
++    lmk |= FIRE_LMK[i] != FIRE_LMK[0];
++    different |= FIRE_LMK[i] != FIRE_PMK[i];
++  }
++  return pmk && lmk && different;
++}(), "Use independent random PMK and LMK");
++
++struct FireNode {
++  std::atomic<bool> reset{false};
++  std::atomic<int> completion{0};
++  bool ready = false;
++  bool pending = false;
++  uint32_t boot, tick, sent, seq = 0, failures = 0;
++
++  void stop() {
++    if (ready) { esp_now_deinit(); }
++    ready = pending = false;
++    completion.store(0);
++  }
++
++  bool start() {
++    esp_now_peer_info_t peer = {};
++    memcpy(peer.peer_addr, FIRE_PEER_MAC, sizeof(peer.peer_addr));
++    memcpy(peer.lmk, FIRE_LMK, sizeof(peer.lmk));
++    peer.ifidx = WIFI_IF_STA;
++    peer.channel = 0;  // Follow the associated AP or the local fallback.
++    peer.encrypt = true;
++    if (esp_now_init() != ESP_OK) { return false; }
++    if (esp_now_set_pmk(FIRE_PMK) != ESP_OK ||
++        esp_now_add_peer(&peer) != ESP_OK ||
++        esp_now_register_send_cb(onSent) != ESP_OK) {
++      esp_now_deinit();
++      return false;
++    }
++    return true;
++  }
++
++  static void onSent(const esp_now_send_info_t *, esp_now_send_status_t status);
++
++  void failure() {
++    AddLog(LOG_LEVEL_DEBUG, PSTR("FIR: ESP-NOW failures %u"), ++failures);
++  }
++
++  void poll() {
++    uint32_t now = millis();
++    if (reset.exchange(false)) { stop(); }
++    int result = completion.exchange(0);
++    if (pending && result) {
++      pending = false;
++      if (result < 0) { failure(); }
++    }
++    if (pending && now - sent >= 2000) {
++      failure();
++      stop();
++    }
++    if (now - tick < 1000) { return; }
++    tick += ((now - tick) / 1000) * 1000;
++    ++seq;
++    if (pending || WiFi.getMode() != WIFI_STA) { return; }
++
++    wifi_ap_record_t ap;
++    esp_err_t state = esp_wifi_sta_get_ap_info(&ap);
++    if (state == ESP_OK) {
++      fireScanning = false;
++    } else if (state == ESP_ERR_WIFI_NOT_CONNECT) {
++      if (fireScanning && now - fireScanStarted >= 4000) {
++        esp_wifi_disconnect();
++        fireScanning = false;
++      }
++      if (!fireScanning && !Wifi.scan_state && WiFi.channel() != FIRE_FALLBACK_CHANNEL &&
++          esp_wifi_set_channel(FIRE_FALLBACK_CHANNEL, WIFI_SECOND_CHAN_NONE) != ESP_OK) {
++        failure();
++        return;
++      }
++    } else {
++      return;
++    }
++    if (!ready) { ready = start(); }
++    if (!ready) { failure(); return; }
++
++    char aht[100] = {};
++    const auto &sample = aht1x_sensors[0];
++    if (aht1x.count && sample.address == AHT1X_ADDR1 &&
++        now - sample.valid_ms < AHT1X_FRESH_WINDOW * 1000 &&
++        std::isfinite(sample.temperature) && std::isfinite(sample.humidity)) {
++      int n = snprintf(aht, sizeof(aht), ",\"ahtMs\":%u,\"temperature\":%.2f,\"humidity\":%.2f",
++                       sample.valid_ms, sample.temperature, sample.humidity);
++      if (n < 0 || n >= sizeof(aht)) { failure(); return; }
++    }
++    char frame[251];
++    int n = snprintf(frame, sizeof(frame),
++        "{\"v\":1,\"boot\":\"%08x\",\"seq\":%u,\"ms\":%u,\"smokeFault\":\"invalid\"%s}",
++        boot, seq, now, aht);
++    if (n <= 0 || n >= sizeof(frame)) { failure(); return; }
++    if (esp_now_send(FIRE_PEER_MAC, (const uint8_t*)frame, n) != ESP_OK) {
++      failure();
++      stop();
++      return;
++    }
++    sent = now;
++    pending = true;
++  }
++} fireNode;
++
++void FireNode::onSent(const esp_now_send_info_t *, esp_now_send_status_t status) {
++  fireNode.completion.store(status == ESP_NOW_SEND_SUCCESS ? 1 : -1);
++}
++
++bool Xdrv98(uint32_t function) {
++  switch (function) {
++    case FUNC_INIT:
++      fireNode.boot = esp_random();
++      fireNode.tick = millis();
++      WiFi.onEvent([](arduino_event_id_t event) {
++        if (event == ARDUINO_EVENT_WIFI_STA_STOP || event == ARDUINO_EVENT_WIFI_STA_START) {
++          fireNode.reset.store(true);
++        }
++      });
++      break;
++    case FUNC_EVERY_100_MSECOND:
++      fireNode.poll();
++      break;
++    case FUNC_ACTIVE:
++      return true;
++  }
++  return false;
++}
++#endif
