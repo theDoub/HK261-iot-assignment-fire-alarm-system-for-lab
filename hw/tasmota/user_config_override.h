@@ -9,6 +9,10 @@
 #define FIREALARM_USER_CONFIG_OVERRIDE_H
 
 #define USE_FIREALARM_NODE
+#ifndef FIRE_ADC_GPIO
+#error "Build with FIRE_ADC_GPIO set to the verified ADC1 pin"
+#endif
+#undef USE_ADC  // Firealarm owns ADC1 exclusively.
 #ifndef USE_MQTT_TLS
 #define USE_MQTT_TLS
 #endif

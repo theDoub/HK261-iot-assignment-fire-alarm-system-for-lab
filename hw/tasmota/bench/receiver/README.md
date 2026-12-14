@@ -173,6 +173,37 @@ non-unicast destination, or a frame before the encrypted peer existed), `duplica
 `connectFailed`/`subscribeFailed` states, never payloads or keys. `storageFault` includes a sanitized
 `op` (`open`, `read`, `write`, `erase`, `readback`) and NVS slot, not the record or its data.
 
+## Offline capture comparison
+
+`tools/compare_rx_mqtt.py` matches sanitized `rx` records against `tele/lab_node1/SENSOR` payloads
+by `(boot, seq)`. It reads files only: no broker, no network, nothing is published. Keep captures
+sanitized and outside the checkout.
+
+```sh
+python3 tools/compare_rx_mqtt.py --rx receiver.log --mqtt sensor.ndjson [--decimals 1]
+python3 tools/compare_rx_mqtt.py --self-test   # built-in deterministic vectors
+```
+
+- `receiver.log` is the receiver's own stdout; only `{"ev":"rx",...}` lines are compared and every
+  other event is counted as ignored.
+- `sensor.ndjson` is one `SENSOR` payload per line, for example
+  `mosquitto_sub -t tele/lab_node1/SENSOR > sensor.ndjson` without `-v`. The nested `Fire` object
+  supplies `v`, `boot`, `seq`, `smoke` or `smokeFault` and `ahtMs`; the driver object supplies
+  `Temperature`/`Humidity`.
+- `match`: smoke equal, or the same `smokeFault`; `ahtMs` equal when either side carries it;
+  `Temperature`/`Humidity` within half a display step, where `--decimals` is the MQTT precision
+  (default one decimal, so 0.05). Smoke is compared exactly and never with a tolerance.
+- `mismatch`: both sides carry the key but a channel or value differs. `missing_rx` and
+  `missing_mqtt` mean the key exists on one side only, so radio loss and MQTT loss stay
+  distinguishable. The summary counts each category plus the sample and ignored line counts on both
+  sides, and the exit status is 0 only when every key matches. An input that yields no samples at
+  all (wrong file, `mosquitto_sub -v` topic prefixes, or no `Fire` object) exits 2 instead of
+  passing.
+
+Running it on a real capture pair is an operator gate, before and after a broker outage. Acceptance
+needs three distinct AHT conversions across three healthy five-second publications on both sides;
+during the outage only new conversions on the peer (`ahtNew`) count.
+
 ## Host-testable core (`lib/enroll`, `lib/v1frame`)
 
 - `enroll::parseConfig` validates one config message; `enroll::decide` applies nonce/MAC binding,
@@ -189,6 +220,11 @@ non-unicast destination, or a frame before the encrypted peer existed), `duplica
   truncating.
 - `test/test_enrollment` covers malformed records, key/MAC validation, replay, conflict, interrupted
   rotation, storage recovery and unpaired operation.
+- `test/test_v1frame` covers the decoder on synthesized vectors: accepted reference and fault-only
+  frames, the highest legal field width, exactly 250 versus 251 bytes, malformed input, unknown
+  versions, bad boot ids, invalid numbers, wrong or missing channels, plus duplicate, late,
+  reboot, wrap and repeated-AHT behaviour through `PeerSession` and both record formats.
+- `tools/compare_rx_mqtt.py` is the offline `(boot, seq)` comparison described above.
 
 ## Open physical evidence
 

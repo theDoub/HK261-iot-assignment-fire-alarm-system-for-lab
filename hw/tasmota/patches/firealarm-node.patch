@@ -53,12 +53,83 @@ index b4e1253..48bc7ae 100644
      uint8_t wifi_config_tool = Settings->sta_config;
      Wifi.status = (Wifi.retry &1) ? WiFi.status() : 0;  // Skip every second to reset result WiFi.status()
      switch (Wifi.status) {
+diff --git a/tasmota/tasmota_xx2c_global/fire-snapshot.h b/tasmota/tasmota_xx2c_global/fire-snapshot.h
+new file mode 100644
+index 0000000..a65073e
+--- /dev/null
++++ b/tasmota/tasmota_xx2c_global/fire-snapshot.h
+@@ -0,0 +1,65 @@
++#pragma once
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++
++struct FireBatch {
++  unsigned total = 0, count = 0;
++  bool clipped = false;
++
++  void add(int raw, int mv) {
++    // S3 12-bit full scale or the upper usable range at maximum attenuation.
++    if (raw >= 4095 || mv >= 3100) { clipped = true; }
++    else if (raw > 0 && mv > 0) { total += mv; ++count; }
++  }
++};
++
++struct FireWarmup {
++  uint32_t powered = 0;
++  bool lost = false, warming = true;
++
++  bool update(uint32_t now, const FireBatch &batch) {
++    if (!batch.count && !batch.clipped) {
++      lost = true;
++      return false;  // Report an empty batch as invalid, even during warm-up.
++    }
++    if (lost) {
++      powered = now;  // Treat loss of the entire signal as possible power loss.
++      lost = false;
++      warming = true;
++    }
++    if (now - powered >= 300000) warming = false;
++    return warming;
++  }
++};
++
++struct FireSnapshot {
++  uint32_t boot, seq, ms;
++  unsigned smoke;
++  const char *fault;
++  uint32_t ahtMs = 0;
++  float temperature = NAN, humidity = NAN;
++
++  FireSnapshot(uint32_t id, uint32_t number, uint32_t now, const FireBatch &batch, bool warming)
++    : boot(id), seq(number), ms(now), smoke(batch.count ? batch.total / batch.count : 0),
++      fault(batch.clipped ? "saturated" : warming ? "warming" : !smoke ? "invalid" : nullptr) {}
++
++  bool fresh(uint32_t now) const {
++    return std::isfinite(temperature) && std::isfinite(humidity) && now - ahtMs < 30000;
++  }
++
++  int encode(char (&frame)[251], bool radio, bool hasAht) const {
++    char channel[40], aht[100] = {};
++    if (fault) { snprintf(channel, sizeof channel, "\"smokeFault\":\"%s\"", fault); }
++    else { snprintf(channel, sizeof channel, "\"smoke\":%u", smoke); }
++    if (hasAht) {
++      int n = snprintf(aht, sizeof aht, radio ?
++          ",\"ahtMs\":%u,\"temperature\":%.2f,\"humidity\":%.2f" : ",\"ahtMs\":%u",
++          ahtMs, temperature, humidity);
++      if (n < 0 || n >= (int)sizeof aht) { return 0; }
++    }
++    int n = snprintf(frame, sizeof frame,
++        "{\"v\":1,\"boot\":\"%08x\",\"seq\":%u,\"ms\":%u,%s%s}", boot, seq, ms, channel, aht);
++    return n > 0 && n < (int)sizeof frame ? n : 0;
++  }
++};
 diff --git a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
 new file mode 100644
-index 0000000..5e2b206
+index 0000000..dbf87cc
 --- /dev/null
 +++ b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
-@@ -0,0 +1,240 @@
+@@ -0,0 +1,303 @@
 +// After xsns_63 for read-only access to its sample, before xdrv_interface.
 +#ifdef USE_FIREALARM_NODE
 +#define XDRV_98 98
@@ -70,6 +141,9 @@ index 0000000..5e2b206
 +#include FIRE_PAIR_HEADER
 +#include <esp_mac.h>
 +#include <nvs.h>
++#include <esp_adc/adc_oneshot.h>
++#include <esp_adc/adc_cali_scheme.h>
++#include "tasmota_xx2c_global/fire-snapshot.h"
 +
 +struct FireStorage {
 +  nvs_handle_t handle;
@@ -145,7 +219,74 @@ index 0000000..5e2b206
 +  }
 +} fireEnrollment;
 +
++struct FireAdc {
++  adc_oneshot_unit_handle_t unit = nullptr;
++  adc_cali_handle_t calibration = nullptr;
++  adc_channel_t channel;
++  FireWarmup warmup;
++
++  void init() {
++    warmup.powered = millis();
++    adc_unit_t id;
++    if (GetPin(FIRE_ADC_GPIO) != GPIO_NONE ||
++        adc_oneshot_io_to_channel(FIRE_ADC_GPIO, &id, &channel) != ESP_OK || id != ADC_UNIT_1) return;
++    adc_oneshot_unit_init_cfg_t config = {};
++    config.unit_id = id;
++    if (adc_oneshot_new_unit(&config, &unit) != ESP_OK) return;
++    adc_oneshot_chan_cfg_t input = {};
++    input.atten = ADC_ATTEN_DB_12;
++    input.bitwidth = ADC_BITWIDTH_12;
++    adc_cali_curve_fitting_config_t curve = {id, channel, input.atten, input.bitwidth};
++    if (adc_oneshot_config_channel(unit, channel, &input) != ESP_OK ||
++        adc_cali_create_scheme_curve_fitting(&curve, &calibration) != ESP_OK) {
++      adc_oneshot_del_unit(unit);
++      unit = nullptr;
++    }
++  }
++
++  FireBatch read() {
++    FireBatch batch;
++    if (!unit) return batch;
++    for (unsigned i = 0; i < 10; ++i) {
++      int raw, mv = 0;
++      if (adc_oneshot_read(unit, channel, &raw) != ESP_OK || raw <= 0) continue;
++      if (raw >= 4095 || adc_cali_raw_to_voltage(calibration, raw, &mv) == ESP_OK) batch.add(raw, mv);
++    }
++    return batch;
++  }
++};
++
 +struct FireNode {
++  FireAdc adc;
++  FireSnapshot snapshot{0, 0, 0, {}, true};
++  bool sampled = false;
++
++  void capture(uint32_t now) {
++    const FireBatch batch = adc.read();
++    FireSnapshot next(boot, ++seq, millis(), batch, adc.warmup.update(now, batch));
++    const auto &sample = aht1x_sensors[0];
++    if (aht1x.count && sample.address == AHT1X_ADDR1 && AHT1XFresh(0, next.ms)) {
++      Settings->flag.temperature_conversion = 0;
++      next.ahtMs = sample.valid_ms;
++      next.temperature = ConvertTemp(sample.temperature);
++      next.humidity = ConvertHumidity(sample.humidity);
++    }
++    snapshot = next;
++    sampled = true;
++  }
++
++  void json() const {
++    if (!sampled) return;
++    char frame[251];
++    bool hasAht = snapshot.fresh(millis());
++    if (!snapshot.encode(frame, false, hasAht)) return;
++    if (hasAht) {
++      TempHumDewShow(true, !TasmotaGlobal.tele_period, aht1x_sensors[0].types,
++                     snapshot.temperature, snapshot.humidity);
++    }
++    ResponseAppend_P(PSTR(",\"Fire\":%s"), frame);
++  }
++
 +  std::atomic<bool> reset{false};
 +  std::atomic<int> completion{0};
 +  bool ready = false;
@@ -196,7 +337,7 @@ index 0000000..5e2b206
 +    }
 +    if (now - tick < 1000) { return; }
 +    tick += ((now - tick) / 1000) * 1000;
-+    ++seq;
++    capture(now);
 +    if (pending || WiFi.getMode() != WIFI_STA) { return; }
 +
 +    wifi_ap_record_t ap;
@@ -220,20 +361,9 @@ index 0000000..5e2b206
 +    if (!ready) { ready = start(); }
 +    if (!ready) { failure(); return; }
 +
-+    char aht[100] = {};
-+    const auto &sample = aht1x_sensors[0];
-+    if (aht1x.count && sample.address == AHT1X_ADDR1 &&
-+        now - sample.valid_ms < AHT1X_FRESH_WINDOW * 1000 &&
-+        std::isfinite(sample.temperature) && std::isfinite(sample.humidity)) {
-+      int n = snprintf(aht, sizeof(aht), ",\"ahtMs\":%u,\"temperature\":%.2f,\"humidity\":%.2f",
-+                       sample.valid_ms, sample.temperature, sample.humidity);
-+      if (n < 0 || n >= sizeof(aht)) { failure(); return; }
-+    }
 +    char frame[251];
-+    int n = snprintf(frame, sizeof(frame),
-+        "{\"v\":1,\"boot\":\"%08x\",\"seq\":%u,\"ms\":%u,\"smokeFault\":\"invalid\"%s}",
-+        boot, seq, now, aht);
-+    if (n <= 0 || n >= sizeof(frame)) { failure(); return; }
++    int n = snapshot.encode(frame, true, snapshot.fresh(snapshot.ms));
++    if (!n) { failure(); return; }
 +    if (esp_now_send(fireEnrollment.journal.active.peer, (const uint8_t*)frame, n) != ESP_OK) {
 +      failure();
 +      stop();
@@ -283,6 +413,7 @@ index 0000000..5e2b206
 +      }
 +      fireNode.boot = esp_random();
 +      fireNode.tick = millis();
++      fireNode.adc.init();
 +      WiFi.onEvent([](arduino_event_id_t event) {
 +        if (event == ARDUINO_EVENT_WIFI_STA_STOP || event == ARDUINO_EVENT_WIFI_STA_START) {
 +          fireNode.reset.store(true);
@@ -292,6 +423,9 @@ index 0000000..5e2b206
 +    case FUNC_EVERY_100_MSECOND:
 +      fireNode.poll();
 +      fireEnrollment.hello();
++      break;
++    case FUNC_JSON_APPEND:
++      fireNode.json();
 +      break;
 +    case FUNC_ACTIVE:
 +      return true;

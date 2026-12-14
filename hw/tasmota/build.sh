@@ -31,6 +31,12 @@ canonical_path() {
   python3 -c 'import os, sys; print(os.path.realpath(os.path.abspath(os.path.expanduser(sys.argv[1]))))' "$1"
 }
 
+# Set only after verifying the board header. Leave this GPIO unassigned in Tasmota.
+case "${FIRE_ADC_GPIO:-}" in
+  [1-9]|10) ;;
+  *) die "set FIRE_ADC_GPIO to a verified free ESP32-S3 ADC1 GPIO (1-10)" ;;
+esac
+
 REPO_ROOT="$(canonical_path "$REPO_ROOT")"
 TASMOTA_SRC="$(canonical_path "$TASMOTA_SRC")"
 PIO_CORE="$(canonical_path "$PIO_CORE")"
@@ -136,7 +142,10 @@ for patch in "${PATCHES[@]}"; do
   git -C "$TASMOTA_SRC" apply "$patch" || die "could not apply $patch to $TASMOTA_TAG"
 done
 
-cp "$KIT_DIR/user_config_override.h" "$TASMOTA_SRC/tasmota/user_config_override.h"
+{
+  printf '#define FIRE_ADC_GPIO %s\n' "$FIRE_ADC_GPIO"
+  cat "$KIT_DIR/user_config_override.h"
+} > "$TASMOTA_SRC/tasmota/user_config_override.h"
 cp "$KIT_DIR/platformio_override.ini" "$TASMOTA_SRC/platformio_override.ini"
 
 # Private core dir: Tasmota's platform pins its own Arduino framework version,
