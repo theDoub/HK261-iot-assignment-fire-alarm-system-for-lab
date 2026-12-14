@@ -35,9 +35,9 @@ export function HomeScreen() {
   const fetchLive = useCallback(async () => {
     try {
       const state = await labService.getLiveState();
-      setLiveState(state);
+      setLiveState(state.reachable ? state : null);
     } catch {
-      // Keep previous state if backend/gateway is temporarily unreachable
+      setLiveState(null);
     }
   }, []);
 
@@ -73,7 +73,8 @@ export function HomeScreen() {
 
   const latestAlert = activeAlerts.length > 0 ? activeAlerts[0] : null;
   // A failed sync must not read as "All Clear"; the card shows the sync fault instead.
-  const safetyState = alertsError ? 'unknown' : highAlerts.length > 0 ? 'alert' : 'clear';
+  const unavailable = liveState?.node1?.smoke == null || liveState.node1.temperature == null;
+  const safetyState = highAlerts.length > 0 ? 'alert' : alertsError || unavailable ? 'unknown' : 'clear';
 
   return (
     <View style={styles.safeContainer}>
@@ -113,7 +114,7 @@ export function HomeScreen() {
             <View style={styles.safetyInfo}>
               <Text style={styles.safetyLabelTranslucent}>SAFETY STATUS</Text>
               <Text style={styles.safetyValueTranslucent}>
-                {safetyState === 'alert' ? 'Alert Active' : safetyState === 'unknown' ? 'Sync Offline' : 'All Clear'}
+                {safetyState === 'alert' ? 'Alert Active' : safetyState === 'unknown' ? (alertsError ? 'Sync Offline' : 'Monitoring incomplete') : 'All Clear'}
               </Text>
             </View>
           </View>
@@ -178,7 +179,7 @@ export function HomeScreen() {
               <View style={styles.liveStat}>
                 <Text style={styles.liveLabel}>Smoke (ADC)</Text>
                 <Text style={styles.liveValue}>
-                  {liveState?.node2?.smoke != null ? `${liveState.node2.smoke} mV` : '—'}
+                  {liveState?.node1?.smoke != null ? `${liveState.node1.smoke} mV` : liveState?.node1?.smokeFault ?? '—'}
                 </Text>
               </View>
               <View style={styles.liveStat}>

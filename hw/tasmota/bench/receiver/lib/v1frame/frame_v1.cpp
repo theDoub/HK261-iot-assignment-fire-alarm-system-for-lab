@@ -123,9 +123,12 @@ Reject parseFrameV1(const char* data, size_t len, Frame& out) {
   const JsonVariantConst fault = o["smokeFault"];
   if (!smoke.isNull() && !fault.isNull()) return Reject::Channel;
   if (!smoke.isNull()) {
-    if (!smoke.is<int32_t>() || smoke.as<int32_t>() < 0) return Reject::Number;
+    if (!smoke.is<int32_t>()) return Reject::Number;
+    const int32_t mv = smoke.as<int32_t>();
+    // The sender excludes zero reads and reports 3100 mV and up as saturated.
+    if (mv <= 0 || mv >= 3100) return Reject::Number;
     out.hasSmoke = true;
-    out.smokeMv = smoke.as<int32_t>();
+    out.smokeMv = mv;
   } else {
     // A snapshot with neither channel would read as an all-clear downstream.
     if (fault.isNull()) return Reject::Channel;
@@ -142,10 +145,13 @@ Reject parseFrameV1(const char* data, size_t len, Frame& out) {
     const float t = temperature.as<float>();
     const float h = humidity.as<float>();
     if (!std::isfinite(t) || !std::isfinite(h)) return Reject::Number;
-    out.hasAht = true;
-    out.ahtMs = ahtMs.as<uint32_t>();
-    out.temperature = t;
-    out.humidity = h;
+    const uint32_t measuredAt = ahtMs.as<uint32_t>();
+    if (out.ms - measuredAt < 30000u) {
+      out.hasAht = true;
+      out.ahtMs = measuredAt;
+      out.temperature = t;
+      out.humidity = h;
+    }
   } else if (!temperature.isNull() || !humidity.isNull()) {
     return Reject::Channel;
   }

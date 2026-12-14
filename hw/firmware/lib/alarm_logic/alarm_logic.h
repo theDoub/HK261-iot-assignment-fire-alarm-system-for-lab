@@ -3,7 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// Alarm decision logic for the sensor node, free of Arduino calls. It layers the outputs
+// Alarm decision logic for the actuator node, free of Arduino calls. It layers the outputs
 // commanded by the cloud with a local smoke alarm, applies the mute latch, and turns
 // commands into acks. All durations use wrap-safe uint32_t millisecond arithmetic.
 
@@ -51,10 +51,9 @@ class AlarmLogic {
 
   void onGatewayHeartbeat(uint32_t nowMs);
 
-  // Feeds one 5 s smoke cycle and re-evaluates whether the gateway is online. A negative
-  // smokeMv (-1: no valid reading) changes neither count and never raises or clears the local
-  // alarm; a fallback due when the gateway goes stale in that call waits for the next
-  // refreshGateway call or valid cycle.
+  // An interrupted stream breaks both evidence streaks without clearing any active alarm.
+  void interruptSmoke();
+  // Feeds one 5 s decision window. A negative value means that no fresh reading was available.
   void onSmokeCycle(int smokeMv, uint32_t nowMs);
 
   // Re-evaluates gateway liveness at nowMs and raises revision() when the state changed. Call

@@ -52,7 +52,7 @@ def test_alarm_endpoint_is_removed(gateway):
 
 
 def test_devices_lists_child_names_and_last_seen(gateway, config):
-    gateway.temperature()
+    gateway.sensor(temp=None)
     gateway.now = 1.5
     gateway.node2()
     gateway.presence(False)
@@ -97,3 +97,16 @@ def test_cors_allows_dev_origin_not_foreign_origin(gateway):
         assert local.headers["access-control-allow-origin"] == "http://localhost:5173"
         assert set(local.headers["access-control-allow-methods"].split(", ")) == {"GET", "POST"}
         assert "access-control-allow-credentials" not in local.headers
+
+def test_state_keeps_smoke_on_node1_and_drops_unavailable_readings(gateway):
+    with _http(gateway) as http:
+        gateway.sensor(420)
+        gateway.node2()
+        state = http.get("/api/state").json()
+        assert state["node1"]["smoke"] == 420
+        assert state["node1"]["smokeFault"] is None
+        assert {"smoke", "rawSmoke", "sampleId"}.isdisjoint(state["node2"])
+        gateway.sensor("saturated", temp=None)
+        sensor = http.get("/api/state").json()["node1"]
+        assert sensor["smokeFault"] == "saturated"
+        assert sensor["smoke"] is sensor["temperature"] is sensor["humidity"] is None

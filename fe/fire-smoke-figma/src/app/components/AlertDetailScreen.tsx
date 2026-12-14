@@ -1,6 +1,6 @@
 import { Link, useParams } from 'react-router';
 import { ArrowLeft, AlertTriangle, Eye, BellOff, Info, Loader2 } from 'lucide-react';
-import { formatTime, incidentAlarmActive, useSession } from '../session';
+import { formatSmoke, formatTime, incidentAlarmActive, useSession } from '../session';
 
 export default function AlertDetailScreen() {
   const { id } = useParams();
@@ -63,7 +63,7 @@ export default function AlertDetailScreen() {
             </div>
             <div className="flex justify-between py-2">
               <span className="text-gray-500">Smoke now</span>
-              <span className="font-medium text-gray-900">{snapshot?.node2.smoke != null ? `${Math.round(snapshot.node2.smoke)} mV` : 'invalid sample'}</span>
+              <span className="font-medium text-gray-900">{formatSmoke(snapshot?.node1)}</span>
             </div>
           </div>
         </div>

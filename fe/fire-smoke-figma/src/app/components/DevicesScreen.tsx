@@ -2,7 +2,7 @@ import { Link } from 'react-router';
 import { ArrowLeft, Wifi, WifiOff, MapPin } from 'lucide-react';
 import { formatAge, useSession } from '../session';
 
-const roleLabel = { sensor: 'Temperature & humidity (Tasmota)', actuator: 'Smoke sensor & alarm (YoloUNO)' } as const;
+const roleLabel = { sensor: 'Temperature, humidity & smoke (Tasmota)', actuator: 'Buzzer & LED ring (YoloUNO)' } as const;
 
 
 export default function DevicesScreen() {

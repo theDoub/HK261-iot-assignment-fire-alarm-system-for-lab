@@ -1,17 +1,17 @@
-// Live client for gateway/api.py (T10). Node 1 = Tasmota temperature sensor, Node 2 = YoloUNO smoke/actuator.
+// Live client for gateway/api.py (T10). Node 1 = Tasmota sensors, Node 2 = YoloUNO actuator.
 
 export interface Node1 {
   online: boolean;
   temperature: number | null;
   humidity: number | null;
+  smoke: number | null; // mV
+  smokeFault: 'warming' | 'invalid' | 'saturated' | null;
   sensorFault: boolean;
   lastSeenAgoSec: number | null;
 }
 
 export interface Node2 {
   online: boolean;
-  smoke: number | null; // mV; null when the board reports an invalid ADC sample
-  rawSmoke: number | null;
   buzzerStatus: boolean;
   ledStatus: boolean;
   fireStatus: 'NORMAL' | 'FIRE_ALARM' | 'LOCAL_ALARM' | 'UNKNOWN' | string;
@@ -45,8 +45,8 @@ export interface MuteResult {
 export const NODE1_ID = 'sensor';
 export const NODE2_ID = 'actuator';
 
-// Both boards are stale after GATEWAY's windows: Node 1 temp fault 30 s, Node 2 state 15 s.
-export const STALE_AFTER_SEC: Record<string, number> = { [NODE1_ID]: 30, [NODE2_ID]: 15 };
+// Device readiness follows snapshot arrival. The gateway expires each channel separately.
+export const STALE_AFTER_SEC: Record<string, number> = { [NODE1_ID]: 15, [NODE2_ID]: 15 };
 
 const ORIGIN_KEY = 'gateway.origin';
 const TOKEN_KEY = 'gateway.token';

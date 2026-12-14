@@ -29,7 +29,7 @@ index f5d5fb9..39497b1 100755
        _domain = domain;
      }
 diff --git a/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino b/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino
-index 0393279..07f3f0a 100644
+index 0393279..fcbc753 100644
 --- a/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino
 +++ b/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino
 @@ -23,10 +23,12 @@
@@ -48,7 +48,15 @@ index 0393279..07f3f0a 100644
  WiFiClient EspClient;                     // Wifi Client - non-TLS
  
  #ifdef USE_MQTT_AZURE_IOT
-@@ -165,17 +167,6 @@ tls_dir_t tls_dir;          // memory copy of tls_dir from flash
+@@ -100,7 +102,6 @@ void (* const MqttCommand[])(void) PROGMEM = {
+ struct MQTT {
+   uint16_t connect_count = 0;            // MQTT re-connect count
+   uint16_t retry_counter = 1;            // MQTT connection retry counter
+-  uint16_t retry_counter_multiplier = 1; // MQTT retry counter multiplier
+   uint8_t initial_connection_state = 2;  // MQTT connection messages state
+   bool connected = false;                // MQTT virtual connection status
+   bool allowed = false;                  // MQTT enabled and parameters valid
+@@ -165,17 +166,6 @@ tls_dir_t tls_dir;          // memory copy of tls_dir from flash
  
  #endif  // USE_MQTT_CLIENT_CERT
  
@@ -66,7 +74,7 @@ index 0393279..07f3f0a 100644
  #endif  // USE_MQTT_TLS
  
  void MakeValidMqtt(uint32_t option, char* str) {
-@@ -270,61 +261,18 @@ void MqttInit(void) {
+@@ -270,61 +260,19 @@ void MqttInit(void) {
    MqttClient.setBufferSize(MQTT_MAX_PACKET_SIZE);
    MqttClient.setMaxIncomingPacketSize(MQTT_MAX_PACKET_SIZE);
  #if MQTT_VERSION == MQTT_VERSION_5_0 && defined(USE_MQTT_DETAILED_LOGGING_BINARY)
@@ -75,7 +83,7 @@ index 0393279..07f3f0a 100644
  #endif
  
 -#ifdef USE_MQTT_AZURE_IOT
-+  // Stored options must never select plaintext, another CA or fingerprint learning.
++  // Stored options must never select plaintext, another CA, fingerprint learning or slow retries.
 +  Mqtt.mqtt_tls = true;
 +  Settings->flag4.mqtt_tls = true;
 +  Settings->flag5.tls_use_fingerprint = false;
@@ -130,6 +138,7 @@ index 0393279..07f3f0a 100644
 -  MqttClient.setClient(EspClient);
 -  MqttNonTLSWarning();
 -#endif // USE_MQTT_TLS
++  Settings->mqtt_retry = MQTT_RETRY_SECS;
 +  tlsClient = new BearSSL::WiFiClientSecure_light(4096, 2048);
 +  tlsClient->setTrustAnchor(&LabCA, 1);
 +  tlsClient->setECDSA(false);
@@ -156,14 +165,46 @@ index 0393279..07f3f0a 100644
    SHOW_FREE_MEM(PSTR("MqttDataHandler"));
  
  #if MQTT_VERSION == MQTT_VERSION_5_0 && defined(USE_MQTT_DETAILED_LOGGING)
-@@ -1409,6 +1368,7 @@ void MqttConnected(void) {
+@@ -1049,7 +1008,7 @@ void MqttDataHandler(char* mqtt_topic, uint8_t* mqtt_data, unsigned int data_len
+ /*********************************************************************************************/
+ 
+ void MqttRetryCounter(uint8_t value) {
+-  Mqtt.retry_counter = value;
++  Mqtt.retry_counter = (value > MQTT_RETRY_SECS) ? MQTT_RETRY_SECS : value;
+ }
+ 
+ void MqttSubscribe(const char *topic) {
+@@ -1381,8 +1340,8 @@ void MqttDisconnected(int state) {
+   */
+   Mqtt.connected = false;
+ 
+-  Mqtt.retry_counter = Settings->mqtt_retry * Mqtt.retry_counter_multiplier;
+-  if (Mqtt.retry_counter < 120) { Mqtt.retry_counter_multiplier++; }
++  // Bound failed retries to 10 countdown ticks (11 s) for 30 s recovery headroom.
++  Mqtt.retry_counter = MQTT_RETRY_SECS;
+ 
+   if (MqttClient.connected()) {
+     MqttClient.disconnect();
+@@ -1407,8 +1366,8 @@ void MqttConnected(void) {
+ #endif
+     Mqtt.connected = true;
      Mqtt.retry_counter = 0;
-     Mqtt.retry_counter_multiplier = 1;
+-    Mqtt.retry_counter_multiplier = 1;
      Mqtt.connect_count++;
 +    FireSession();
  
      GetTopic_P(stopic, TELE, TasmotaGlobal.mqtt_topic, S_LWT);
      Response_P(PSTR(MQTT_LWT_ONLINE));
+@@ -1531,7 +1490,8 @@ void MqttReconnect(void) {
+ #endif  // USE_EMULATION
+ 
+   Mqtt.connected = false;
+-  Mqtt.retry_counter = Settings->mqtt_retry * Mqtt.retry_counter_multiplier;
++  // Ten countdown ticks plus the next check leave handshake and publish headroom within 30 s.
++  Mqtt.retry_counter = MQTT_RETRY_SECS;
+   TasmotaGlobal.global_state.mqtt_down = 1;
+ 
+ #ifdef FIRMWARE_MINIMAL
 @@ -1550,13 +1510,16 @@ void MqttReconnect(void) {
  
    MqttClient.setCallback(MqttDataHandler);
@@ -292,3 +333,27 @@ index 0393279..07f3f0a 100644
      }
  #endif // USE_MQTT_TLS
      MqttConnected();
+@@ -1954,9 +1838,9 @@ void CmndMqttPort(void) {
+ }
+ 
+ void CmndMqttRetry(void) {
++  Settings->mqtt_retry = MQTT_RETRY_SECS;
+   if ((XdrvMailbox.payload >= MQTT_RETRY_SECS) && (XdrvMailbox.payload < 32001)) {
+-    Settings->mqtt_retry = XdrvMailbox.payload;
+-    Mqtt.retry_counter = Settings->mqtt_retry;
++    Mqtt.retry_counter = MQTT_RETRY_SECS;
+   }
+   ResponseCmndNumber(Settings->mqtt_retry);
+ }
+@@ -2539,6 +2423,11 @@ bool Xdrv02(uint32_t function)
+       case FUNC_COMMAND:
+         result = DecodeCommand(kMqttCommands, MqttCommand, kMqttSynonyms);
+         break;
++      case FUNC_NETWORK_DOWN:
++        if (Mqtt.retry_counter > 1) {
++          Mqtt.retry_counter = 1;
++        }
++        break;
+       case FUNC_PRE_INIT:
+         MqttInit();
+         break;

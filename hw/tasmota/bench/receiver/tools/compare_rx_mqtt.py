@@ -7,7 +7,8 @@ Keyed by (boot, seq), this reports, per sample:
                 and Temperature/Humidity within half a display step of --decimals
   mismatch      both sides present but a channel or value differs
   missing_rx    MQTT published the key, the receiver never logged it
-  missing_mqtt  the receiver logged the key, MQTT never published it
+  peer_only    normal 1 Hz receiver snapshot not selected by MQTT
+  missing_mqtt gap over 7 s between MQTT snapshots or to a receiver capture boundary
 
 Usage (no network, no broker, nothing is published):
 
@@ -16,12 +17,15 @@ Usage (no network, no broker, nothing is published):
 
 Inputs are NDJSON, one JSON object per line:
 
-  --rx    receiver stdout; only {"ev":"rx",...} lines are compared, other events are counted
+  --rx    receiver stdout; only {"ev":"rx",...} lines with sender ms are compared
   --mqtt  one tele/lab_node1/SENSOR payload per line; the nested Fire object carries
           v/boot/seq/ms/smoke|smokeFault/ahtMs and the driver object carries
-          Temperature/Humidity
+          Temperature/Humidity (never from Global)
 
-Exit status: 0 when every key matches, 1 on any mismatch or missing sample, 2 on bad input.
+Use time-aligned captures from a healthy window. From cadence alone we can detect a
+missing-publication gap, not infer exact missing keys or distinguish loss from a broker outage.
+Exit status: 0 when MQTT samples match and no gap is detected, 1 on differences or gaps,
+2 on bad input or no comparable MQTT samples (e.g. a broker-down-only capture).
 Keep captures sanitized: this reader uses only the fields above and never prints other content.
 """
 
@@ -29,6 +33,10 @@ import argparse
 import json
 import math
 import sys
+from collections import defaultdict
+
+UINT32 = 1 << 32
+MQTT_MAX_GAP_MS = 7000
 
 
 def iter_objects(path):
@@ -60,6 +68,7 @@ def mqtt_sample(obj):
     sample = {
         "boot": fire.get("boot"),
         "seq": fire.get("seq"),
+        "ms": fire.get("ms"),
         "ahtMs": fire.get("ahtMs"),
         "temperature": None,
         "humidity": None,
@@ -73,7 +82,7 @@ def mqtt_sample(obj):
     else:
         return None
     for name, value in obj.items():
-        if name == "Fire" or not isinstance(value, dict):
+        if name in ("Fire", "Global") or not isinstance(value, dict):
             continue
         if "Temperature" in value and "Humidity" in value:
             sample["temperature"] = value["Temperature"]
@@ -89,6 +98,8 @@ def as_number(value):
 def compare_sample(rx, mq, tolerance):
     """Returns a list of human-readable differences; empty means the sample matches."""
     problems = []
+    if rx["ms"] != mq["ms"]:
+        problems.append("ms differs")
     rx_smoke = "smoke" in rx
     mq_smoke = "smoke" in mq
     rx_fault = "smokeFault" in rx
@@ -120,8 +131,38 @@ def compare_sample(rx, mq, tolerance):
     return problems
 
 
+def times_by_boot(samples):
+    times = defaultdict(list)
+    for (boot, _), sample in samples.items():
+        times[boot].append(sample["ms"])
+    return times
+
+
+def mqtt_gaps(receiver, mqtt):
+    rx_times, mq_times = times_by_boot(receiver), times_by_boot(mqtt)
+    for boot in sorted(rx_times.keys() | mq_times.keys()):
+        peer, published = rx_times[boot], mq_times[boot]
+        origin = (published or peer)[0]
+
+        def relative(ms):
+            # Bench captures are much shorter than half the uint32 clock range.
+            return (ms - origin + UINT32 // 2) % UINT32 - UINT32 // 2
+
+        points = sorted(relative(ms) for ms in published)
+        if peer:
+            edges = [relative(ms) for ms in peer]
+            if not points or min(edges) < points[0]:
+                points.insert(0, min(edges))
+            if max(edges) > points[-1]:
+                points.append(max(edges))
+        for start, end in zip(points, points[1:]):
+            if end - start > MQTT_MAX_GAP_MS:
+                first, last = (origin + start) % UINT32, (origin + end) % UINT32
+                yield ("missing_mqtt", f"boot={boot} ms={first}..{last}", f"{end - start} ms gap")
+
+
 def compare(receiver, mqtt, decimals):
-    """Compares two {key: sample} maps. Returns (verdicts, ignored_counts)."""
+    """Compares samples by key and checks for gaps in the slower MQTT stream."""
     tolerance = 10.0 ** -decimals / 2.0 + 1e-6
     verdicts = []
     for key in sorted(set(receiver) | set(mqtt)):
@@ -130,14 +171,18 @@ def compare(receiver, mqtt, decimals):
         if key not in receiver:
             verdicts.append(("missing_rx", label, "in MQTT, no receiver record"))
         elif key not in mqtt:
-            verdicts.append(("missing_mqtt", label, "in receiver, no MQTT record"))
+            verdicts.append(("peer_only", label, ""))
         else:
             problems = compare_sample(receiver[key], mqtt[key], tolerance)
             if problems:
                 verdicts.append(("mismatch", label, "; ".join(problems)))
             else:
                 verdicts.append(("match", label, ""))
-    return verdicts
+    return verdicts + list(mqtt_gaps(receiver, mqtt))
+
+
+def u32(value):
+    return type(value) is int and 0 <= value < UINT32
 
 
 def load(paths, flatten):
@@ -146,10 +191,14 @@ def load(paths, flatten):
     for path in paths:
         for _, obj in iter_objects(path):
             sample = None if obj is None else flatten(obj)
-            if sample is None or sample[0] is None or sample[1] is None:
-                ignored += 1
-                continue
-            samples[(sample[0], sample[1])] = sample[2]
+            if sample is not None:
+                boot, seq, record = sample
+                if (isinstance(boot, str) and len(boot) == 8
+                        and all(c in "0123456789abcdef" for c in boot)
+                        and u32(seq) and u32(record.get("ms"))):
+                    samples[boot, seq] = record
+                    continue
+            ignored += 1
     return samples, ignored
 
 
@@ -170,26 +219,28 @@ def mqtt_flatten(obj):
 def input_problem(receiver, mqtt):
     """An empty sample set is a mis-captured input, never a pass."""
     if not receiver:
-        return "no receiver samples in --rx (wrong file, or no {\"ev\":\"rx\"} lines)"
+        return "no receiver samples in --rx (expected {\"ev\":\"rx\"} lines with sender ms)"
     if not mqtt:
         return "no SENSOR samples in --mqtt (wrong file, missing Fire, or a -v topic prefix)"
     return None
 
 
 def report(verdicts, rx_samples, mqtt_samples, ignored_rx, ignored_mqtt, decimals):
-    counts = {"match": 0, "mismatch": 0, "missing_rx": 0, "missing_mqtt": 0}
+    counts = {"match": 0, "mismatch": 0, "missing_rx": 0, "missing_mqtt": 0, "peer_only": 0}
     for kind, label, detail in verdicts:
         counts[kind] += 1
-        if kind != "match":
+        if kind not in ("match", "peer_only"):
             print("%-12s %s  %s" % (kind, label, detail))
     print(
-        "matched=%d mismatch=%d missing_rx=%d missing_mqtt=%d rx_samples=%d mqtt_samples=%d "
+        "matched=%d mismatch=%d missing_rx=%d missing_mqtt_gaps=%d peer_only=%d "
+        "rx_samples=%d mqtt_samples=%d "
         "ignored_rx=%d ignored_mqtt=%d aht_decimals=%d"
         % (
             counts["match"],
             counts["mismatch"],
             counts["missing_rx"],
             counts["missing_mqtt"],
+            counts["peer_only"],
             rx_samples,
             mqtt_samples,
             ignored_rx,
@@ -203,33 +254,60 @@ def report(verdicts, rx_samples, mqtt_samples, ignored_rx, ignored_mqtt, decimal
 
 
 def self_test():
-    rx = {
-        ("7ab032cf", 42): {"smoke": 420, "ahtMs": 40000, "temperature": 31.50, "humidity": 55.00},
-        ("7ab032cf", 43): {"smokeFault": "invalid"},
-        ("7ab032cf", 44): {"smoke": 421, "ahtMs": 45000, "temperature": 31.5, "humidity": 55.0},
-        ("7ab032cf", 45): {"smoke": 420, "ahtMs": 50000, "temperature": 31.5, "humidity": 55.0},
-    }
-    mqtt = {
-        ("7ab032cf", 42): {"smoke": 420, "ahtMs": 40000, "temperature": 31.5, "humidity": 55.0},
-        ("7ab032cf", 43): {"smokeFault": "invalid", "ahtMs": None},
-        ("7ab032cf", 44): {"smoke": 422, "ahtMs": 45000, "temperature": 31.5, "humidity": 55.0},
-        ("7ab032cf", 46): {"smoke": 420, "ahtMs": 55000, "temperature": 31.5, "humidity": 55.0},
-    }
-    verdicts = {label: kind for kind, label, _ in compare(rx, mqtt, 1)}
-    assert verdicts["boot=7ab032cf seq=42"] == "match", verdicts
-    assert verdicts["boot=7ab032cf seq=43"] == "match", verdicts
-    assert verdicts["boot=7ab032cf seq=44"] == "mismatch", verdicts
-    assert verdicts["boot=7ab032cf seq=45"] == "missing_mqtt", verdicts
-    assert verdicts["boot=7ab032cf seq=46"] == "missing_rx", verdicts
+    boot = "7ab032cf"
+    rx, mqtt = {}, {}
+    for seq in range(60):
+        # Exercise sender millis wrap and a nonzero cadence phase in the same capture.
+        ms = (UINT32 - 20000 + seq * 1000) % UINT32
+        sample = {"v": 1, "boot": boot, "seq": seq, "ms": ms}
+        if seq < 29:
+            sample.update(smoke=420, ahtMs=ms, temperature=31.54, humidity=55.0)
+        else:
+            sample.update(smokeFault="invalid")
+        rx[boot, seq] = sample
+        if seq % 5 == 3:
+            payload = {"Fire": sample, "Global": {"Temperature": 42, "Humidity": 0}}
+            if "ahtMs" in sample:
+                payload["AHT2X"] = {"Temperature": 31.5, "Humidity": 55.0}
+            mqtt[boot, seq] = mqtt_sample(payload)
+
+    verdicts = compare(rx, mqtt, 1)
+    assert [kind for kind, _, _ in verdicts].count("match") == 12, verdicts
+    assert [kind for kind, _, _ in verdicts].count("peer_only") == 48, verdicts
+
+    dropped = dict(mqtt)
+    del dropped[boot, 18]
+    gaps = list(mqtt_gaps(rx, dropped))
+    assert len(gaps) == 1 and gaps[0][2] == "10000 ms gap", gaps
+    outage = {key: value for key, value in mqtt.items() if not 18 <= key[1] <= 38}
+    gaps = list(mqtt_gaps(rx, outage))
+    assert len(gaps) == 1 and gaps[0][2] == "30000 ms gap", gaps
+    for end in (10, 50):
+        trailing = {key: value for key, value in mqtt.items() if key[1] < end}
+        assert len(list(mqtt_gaps(rx, trailing))) == 1
+    leading = {key: value for key, value in mqtt.items() if key[1] >= 13}
+    assert len(list(mqtt_gaps(rx, leading))) == 1
+
+    bad_radio = dict(rx)
+    del bad_radio[boot, 8]
+    bad_radio[boot, 3] = dict(rx[boot, 3], smoke=421)
+    # Global cannot fill in a missing AHT driver object, even if it has matching values.
+    missing_aht = {"Fire": rx[boot, 13], "Global": {"Temperature": 31.5, "Humidity": 55.0}}
+    bad_mqtt = dict(mqtt)
+    bad_mqtt[boot, 13] = mqtt_sample(missing_aht)
+    verdicts = {label: kind for kind, label, _ in compare(bad_radio, bad_mqtt, 1)}
+    assert verdicts[f"boot={boot} seq=3"] == "mismatch", verdicts
+    assert verdicts[f"boot={boot} seq=8"] == "missing_rx", verdicts
+    assert verdicts[f"boot={boot} seq=13"] == "mismatch", verdicts
     # Display precision: 31.54 and 31.50 differ by 0.04, inside half a 0.1 step.
     assert compare_sample(
-        {"smoke": 1, "ahtMs": 1, "temperature": 31.54, "humidity": 55.0},
-        {"smoke": 1, "ahtMs": 1, "temperature": 31.50, "humidity": 55.0},
+        {"ms": 1, "smoke": 1, "ahtMs": 1, "temperature": 31.54, "humidity": 55.0},
+        {"ms": 1, "smoke": 1, "ahtMs": 1, "temperature": 31.50, "humidity": 55.0},
         0.050001,
     ) == []
     assert compare_sample(
-        {"smoke": 1, "ahtMs": 1, "temperature": 31.56, "humidity": 55.0},
-        {"smoke": 1, "ahtMs": 1, "temperature": 31.50, "humidity": 55.0},
+        {"ms": 1, "smoke": 1, "ahtMs": 1, "temperature": 31.56, "humidity": 55.0},
+        {"ms": 1, "smoke": 1, "ahtMs": 1, "temperature": 31.50, "humidity": 55.0},
         0.050001,
     ) != []
     # A SENSOR payload without Fire is not a comparison sample.

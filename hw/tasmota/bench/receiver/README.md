@@ -75,9 +75,11 @@ receiver has no actuator, command, telemetry, simulator or cloud topic.
   then publishes `{"v":1,"nonce":...,"generation":N,"state":"staged"}`. It never replaces the
   running pair at stage time.
 - **Activate.** A `config` with `action:"activate"` has no keys. The receiver promotes the staged
-  record and publishes `state:"active"` only after verified storage writes. It retains the prior
-  active record for a same-peer rotation, but deletes any `prev` record before activating a
-  replacement peer. Previous records are never installed automatically. Only literally identical
+  record and publishes `state:"active"` only after verified storage writes and successful encrypted
+  ESP-NOW registration for that generation. A registration failure defers the ACK and retries the
+  durable generation, even after reboot. It retains the prior active record for a same-peer
+  rotation, but deletes any `prev` record before activating a replacement peer. Previous records
+  are never installed automatically. Only literally identical
   re-delivery is idempotent: the same generation staged again re-acks `staged`, the active
   generation staged again re-acks `active`, and an activate for the active generation re-acks
   `active`. A different payload for an installed generation is rejected as `conflict`; a generation
@@ -113,7 +115,7 @@ association, so a valid active pair can run without an AP, broker, DNS or gatewa
    when the AP and broker return.
 3. **Rotate.** Run `python pairing.py rotate --channel N` and approve it; the gateway issues the next
    generation to both roles. The receiver stages the new record without disturbing the running pair,
-   acks staged, then promotes and acks active. The station re-registers its peer from the new record.
+   acks staged, then promotes and re-registers the peer before acking active.
    An interrupted stage or activation is retried by re-sending the same generation against the
    current hello. Do not treat a split pair as healthy or fall back to old radio keys.
 4. **Recover under supervision.** With an intact journal retry the approved generation first. If
@@ -138,8 +140,12 @@ association, so a valid active pair can run without an AP, broker, DNS or gatewa
   after a disconnect, `scanning` is one bounded association attempt (5 s, doubling to 30 s on
   failure), `up` means associated and the AP owns the channel. The channel is forced only in `dwell`,
   its result is checked (`channelFails`), and while associated or scanning nothing here touches it.
-- The radio callback filters and copies one frame into a 4-slot ring with that frame's own arrival
-  time; decoding, ordering and printing happen in `loop()`. A full ring drops the newest frame.
+- The radio callback queues frames with their own arrival time. Rotation discards queued and
+  in-flight old callbacks and resets sequence, boot, arrival and AHT history. Re-registering the
+  same generation does not reset that history. A full ring drops the newest frame.
+- AHT is unavailable at a sender-relative age of 30 s or more, even across rollover; a valid smoke
+  reading remains usable. The sender's numeric smoke range is 1-3099 mV; zero and saturation are
+  represented by faults, not numeric readings.
 
 ## Records
 
@@ -154,8 +160,8 @@ missing peer never appears as an rx line: `peer` turns `missing` when the last a
 {"ev":"pair","at":8400,"state":"staged","gen":4}
 {"ev":"pair","at":9100,"state":"active","gen":4}
 {"ev":"pair","at":12000,"state":"reject","gen":3,"why":"older"}
-{"ev":"rx","at":1234,"boot":"7ab032cf","seq":42,"gapMs":1000,"smoke":420,"ahtMs":40000,"ahtNew":true,"temperature":31.50,"humidity":55.00}
-{"ev":"rx","at":2234,"boot":"7ab032cf","seq":43,"gapMs":1000,"smokeFault":"invalid"}
+{"ev":"rx","at":1234,"boot":"7ab032cf","seq":42,"ms":42000,"gapMs":1000,"smoke":420,"ahtMs":40000,"ahtNew":true,"temperature":31.50,"humidity":55.00}
+{"ev":"rx","at":2234,"boot":"7ab032cf","seq":43,"ms":43000,"gapMs":1000,"smokeFault":"invalid"}
 {"ev":"reject","at":3234,"why":"outOfOrder","len":98}
 {"ev":"stats","at":60000,"ch":6,"wifi":"up","radio":"up","peer":"ok","peerAgeMs":1200,"n":{"accepted":57,"boots":1,"ahtUpdates":3,"empty":0,...}}
 {"ev":"link","at":9000,"state":"scanning","ch":6,"attempts":2}
@@ -184,21 +190,21 @@ python3 tools/compare_rx_mqtt.py --rx receiver.log --mqtt sensor.ndjson [--decim
 python3 tools/compare_rx_mqtt.py --self-test   # built-in deterministic vectors
 ```
 
-- `receiver.log` is the receiver's own stdout; only `{"ev":"rx",...}` lines are compared and every
-  other event is counted as ignored.
+- `receiver.log` is the receiver's own stdout; only `{"ev":"rx",...}` lines with sender `ms` are
+  compared. Other events and older log lines without `ms` are counted as ignored.
 - `sensor.ndjson` is one `SENSOR` payload per line, for example
   `mosquitto_sub -t tele/lab_node1/SENSOR > sensor.ndjson` without `-v`. The nested `Fire` object
-  supplies `v`, `boot`, `seq`, `smoke` or `smokeFault` and `ahtMs`; the driver object supplies
-  `Temperature`/`Humidity`.
+  supplies `v`, `boot`, `seq`, `ms`, `smoke` or `smokeFault` and `ahtMs`; the driver object supplies
+  `Temperature`/`Humidity`. The cached `Global` object is never used.
 - `match`: smoke equal, or the same `smokeFault`; `ahtMs` equal when either side carries it;
   `Temperature`/`Humidity` within half a display step, where `--decimals` is the MQTT precision
   (default one decimal, so 0.05). Smoke is compared exactly and never with a tolerance.
-- `mismatch`: both sides carry the key but a channel or value differs. `missing_rx` and
-  `missing_mqtt` mean the key exists on one side only, so radio loss and MQTT loss stay
-  distinguishable. The summary counts each category plus the sample and ignored line counts on both
-  sides, and the exit status is 0 only when every key matches. An input that yields no samples at
-  all (wrong file, `mosquitto_sub -v` topic prefixes, or no `Fire` object) exits 2 instead of
-  passing.
+- `mismatch` means the matched snapshot time or channel differs. `missing_rx` means MQTT has a
+  snapshot the receiver did not log. `peer_only` is expected between the five-second publications.
+- `missing_mqtt_gaps` counts same-boot sender-time gaps over 7 s, including at receiver capture
+  boundaries. It does not invent the exact dropped snapshot keys or identify the cause of a gap.
+  Align the capture windows. Any gap, mismatch or missing receiver publication exits 1. No samples
+  on either input (including an entirely MQTT-down capture) exits 2 instead of passing.
 
 Running it on a real capture pair is an operator gate, before and after a broker outage. Acceptance
 needs three distinct AHT conversions across three healthy five-second publications on both sides;
@@ -212,18 +218,17 @@ during the outage only new conversions on the peer (`ahtNew`) count.
   the valid active pair and a newer stage, never the previous pair. `persistActivation` drops the
   previous backup on peer replacement before installing the new active record.
 - `enroll::formatHello`/`formatAck` build the wire lines; ack never includes key material.
-- `rx::parseFrameV1(const char* data, size_t len, rx::Frame&)` returns `rx::Reject`; no Arduino calls.
-- `rx::PeerSession::accept(const Frame&, uint32_t arrivalMs, bool* ahtNew)` applies duplicate,
-  wrap-safe ordering, stale-boot and AHT freshness rules and holds `RxCounters`.
+- `rx::parseFrameV1(const char* data, size_t len, rx::Frame&)` returns `rx::Reject` and strips expired
+  AHT values. `rx::PeerSession::accept(const Frame&, uint32_t arrivalMs, bool* ahtNew)` applies
+  duplicate, wrap-safe ordering, stale-boot and AHT deduplication rules and holds `RxCounters`.
 - `rx::PeerSession::peerLive(nowMs)` / `peerAgeMs(nowMs)` decide contact against `kPeerTimeoutMs`.
 - `rx::formatRxRecord` / `rx::formatStatsRecord` build the lines above and fail instead of
   truncating.
-- `test/test_enrollment` covers malformed records, key/MAC validation, replay, conflict, interrupted
-  rotation, storage recovery and unpaired operation.
-- `test/test_v1frame` covers the decoder on synthesized vectors: accepted reference and fault-only
-  frames, the highest legal field width, exactly 250 versus 251 bytes, malformed input, unknown
-  versions, bad boot ids, invalid numbers, wrong or missing channels, plus duplicate, late,
-  reboot, wrap and repeated-AHT behaviour through `PeerSession` and both record formats.
+- `test/test_enrollment` covers storage failure and reboot, replay, duplicate activation, and
+  radio replacement and the receive fence.
+- `test/test_v1frame` checks size, malformed input, faults and ordering. The native build extracts
+  `fire-snapshot.h` from the Tasmota patch and encodes real sender bytes to check ADC fault/range
+  and AHT expiry against the decoder.
 - `tools/compare_rx_mqtt.py` is the offline `(boot, seq)` comparison described above.
 
 ## Open physical evidence

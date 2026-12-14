@@ -52,6 +52,12 @@ function readiness(online: boolean, ageSec: number | null, staleSec: number): Re
   return ageSec > staleSec ? 'stale' : 'fresh';
 }
 
+export function formatSmoke(sensor: GatewaySnapshot['node1'] | undefined): string {
+  if (!sensor?.online) return 'Unavailable';
+  if (sensor.smoke != null) return `${sensor.smoke} mV`;
+  return sensor.smokeFault ?? 'Unavailable';
+}
+
 export function formatAge(ageSec: number | null): string {
   if (ageSec === null) return 'never';
   if (ageSec < 1) return 'just now';

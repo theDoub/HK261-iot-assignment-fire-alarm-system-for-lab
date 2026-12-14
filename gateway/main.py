@@ -89,7 +89,10 @@ class GatewayService:
     def _handle_node1_status(self, online: bool) -> None:
         with self._lock:
             self.state.set_node1_online(online)
-            self.coreiot.publish_attributes(self.config.sensor_device_name, {"node1Online": online})
+            attributes = {"node1Online": online}
+            if not online:
+                attributes.update(tempValid=False, smokeValid=False)
+            self.coreiot.publish_attributes(self.config.sensor_device_name, attributes)
 
     def _handle_node2_status(self, online: bool) -> None:
         with self._lock:

@@ -9,8 +9,8 @@ Wiring order for every module: GND, then VCC, then signal. Never plug a module
 in while the board is powered.
 
 
-BOARD #1 - TEMPERATURE / HUMIDITY NODE
---------------------------------------
+BOARD #1 - SENSOR NODE
+----------------------
 
   AM2301B pin   YoloUNO #1        Note
   ------------  ----------------  -------------------------------------------
@@ -19,16 +19,31 @@ BOARD #1 - TEMPERATURE / HUMIDITY NODE
   SDA           GPIO11 (I2C SDA)  Tasmota: Configure Module -> I2C SDA
   SCL           GPIO12 (I2C SCL)  Tasmota: Configure Module -> I2C SCL
 
+  SEN0570 pin   YoloUNO #1        Note
+  ------------  ----------------  -------------------------------------------
+  VCC           3.3 V             NEVER 5 V; 5 V can exceed the ADC range
+  GND           GND               Same board ground as the ESP32-S3
+  A (AO)        verified ADC1     Compiled in with FIRE_ADC_GPIO; do not
+                GPIO              assign the pin to "ADC Input"
+
+The SEN0570 rows are BENCH ONLY. Production keeps the sensor on Board #2 and
+Board #2 keeps its alarm role; power down and restore the previous wiring when
+the bench run ends. The two boards are not wired together; the radio link needs
+no shared conductor.
+
 Checks after power-up: I2C scan finds 0x38, temperature and humidity appear in
 Tasmota. A visible 0x38 with no readings means the AHT2x driver is missing from
-the flashed binary.
+the flashed binary. Smoke reports "smokeFault":"warming" for five minutes, then
+a plausible integer mV with no clipping.
 
 TO VERIFY: wire colour order on the delivered AM2301B cable
   Source: ______________________________________________
+TO VERIFY: wire colour order on the delivered SEN0570 cable
+  Source: ______________________________________________
 
 
-BOARD #2 - SMOKE + BUZZER + LED RING NODE
------------------------------------------
+BOARD #2 - SMOKE + BUZZER + LED RING NODE (PRODUCTION UNTIL CUTOVER)
+--------------------------------------------------------------------
 
   Module        Module pin   YoloUNO #2              Safety rule
   ------------  -----------  ----------------------  --------------------------------------

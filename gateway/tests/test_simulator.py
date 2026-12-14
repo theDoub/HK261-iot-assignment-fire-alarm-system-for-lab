@@ -1,12 +1,14 @@
 """Check simulator MQTT behavior without running a broker or sleeping."""
 
+import json
 import sys
 from unittest.mock import Mock
 
 import pytest
 
 import simulator
-from config import TOPIC_ACTUATOR_CMD, TOPIC_NODE2_ACK
+from config import TOPIC_ACTUATOR_CMD, TOPIC_NODE1_SENSOR, TOPIC_NODE2_ACK, TOPIC_NODE2_STATE
+from parsers import parse_node2_state, parse_tasmota_sensor
 
 
 @pytest.mark.parametrize("arguments,env_user,expected_credentials", [
@@ -25,12 +27,19 @@ def test_simulator_credentials_and_invalid_command_acks(
     monkeypatch.setattr(simulator.time, "sleep", Mock(side_effect=KeyboardInterrupt))
     simulator.main()
     assert transport.credentials == expected_credentials
+    payload, = transport.bodies(TOPIC_NODE1_SENSOR)
+    reading = parse_tasmota_sensor(json.dumps(payload))
+    assert reading.smoke == 120 and reading.temperature == 28.0 and reading.aht_ms == reading.ms
+    assert all(not retain for topic, _, _, retain in transport.published if topic == TOPIC_NODE1_SENSOR)
 
     transport.connect_ok()
     transport.receive(TOPIC_ACTUATOR_CMD, b"{")
     transport.receive(TOPIC_ACTUATOR_CMD, [1, 2])
     transport.receive(TOPIC_ACTUATOR_CMD, {"id": 7, "method": "setAlarm", "params": {"buzzerStatus": True}})
     transport.receive(TOPIC_ACTUATOR_CMD, {"id": 8, "method": "setBuzzer", "params": False})
+    reports = transport.bodies(TOPIC_NODE2_STATE)
+    assert reports and all(parse_node2_state(json.dumps(report)) for report in reports)
+    assert all({"smoke", "sampleId"}.isdisjoint(report) for report in reports)
     assert transport.bodies(TOPIC_NODE2_ACK) == [
         {"id": None, "success": False, "error": "Invalid JSON request"},
         {"id": None, "success": False, "error": "Invalid JSON request"},

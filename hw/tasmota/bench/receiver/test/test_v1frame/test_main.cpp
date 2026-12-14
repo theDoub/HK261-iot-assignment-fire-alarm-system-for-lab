@@ -1,12 +1,13 @@
-// Host tests for the frozen v1 frame decoder and the ordering/freshness gate built on it. Every
-// vector is synthesized from the contract in the plan; none is a bench capture. No hardware, broker
-// or network is involved.
+// Host tests for the frozen v1 decoder and session gate, including bytes from the sender patch.
+// No hardware, broker or network is involved.
 
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 
 #include <unity.h>
 
+#include <fire-snapshot.h>
 #include <frame_v1.h>
 #include <peer_session.h>
 #include <records.h>
@@ -86,10 +87,10 @@ void test_accepts_reference_frame() {
   TEST_ASSERT_EQUAL_FLOAT(55.0f, f.humidity);
 }
 
-void test_accepts_smoke_only_and_zero() {
-  const rx::Frame f = decodeOk("{\"v\":1,\"boot\":\"7ab032cf\",\"seq\":1,\"ms\":1000,\"smoke\":0}");
+void test_accepts_smoke_only_at_minimum_mv() {
+  const rx::Frame f = decodeOk("{\"v\":1,\"boot\":\"7ab032cf\",\"seq\":1,\"ms\":1000,\"smoke\":1}");
   TEST_ASSERT_TRUE(f.hasSmoke);
-  TEST_ASSERT_EQUAL_INT32(0, f.smokeMv);
+  TEST_ASSERT_EQUAL_INT32(1, f.smokeMv);
   TEST_ASSERT_FALSE(f.hasAht);
 }
 
@@ -119,14 +120,14 @@ void test_highest_legal_field_width_stays_within_budget() {
   const int n = std::snprintf(
       text, sizeof text,
       "{\"v\":1,\"boot\":\"ffffffff\",\"seq\":4294967295,\"ms\":4294967295,"
-      "\"smoke\":2147483647,\"ahtMs\":4294967295,\"temperature\":-1234567.5,"
+      "\"smoke\":3099,\"ahtMs\":4294967295,\"temperature\":-1234567.5,"
       "\"humidity\":1234567.5}");
   TEST_ASSERT_GREATER_THAN_INT(0, n);
   TEST_ASSERT_TRUE((size_t)n <= rx::kMaxFrameBytes);
   const rx::Frame f = decodeOk(text);
   TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFu, f.seq);
   TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFu, f.ms);
-  TEST_ASSERT_EQUAL_INT32(2147483647, f.smokeMv);
+  TEST_ASSERT_EQUAL_INT32(3099, f.smokeMv);
   TEST_ASSERT_EQUAL_UINT32(0xFFFFFFFFu, f.ahtMs);
 }
 
@@ -217,7 +218,11 @@ void test_rejects_invalid_numbers() {
   assertReject(rx::Reject::Number,
                "{\"v\":1,\"boot\":\"7ab032cf\",\"seq\":1.5,\"ms\":1,\"smoke\":1}");
 
-  // Smoke is an integer mV count.
+  // The sender only puts an integer in the usable mV range on the wire.
+  assertReject(rx::Reject::Number,
+               "{\"v\":1,\"boot\":\"7ab032cf\",\"seq\":1,\"ms\":1,\"smoke\":0}");
+  assertReject(rx::Reject::Number,
+               "{\"v\":1,\"boot\":\"7ab032cf\",\"seq\":1,\"ms\":1,\"smoke\":3100}");
   assertReject(rx::Reject::Number,
                "{\"v\":1,\"boot\":\"7ab032cf\",\"seq\":1,\"ms\":1,\"smoke\":-1}");
   assertReject(rx::Reject::Number,
@@ -388,7 +393,7 @@ void test_repeated_aht_timestamp_is_not_a_new_measurement() {
   TEST_ASSERT_FALSE(ahtNew);
   TEST_ASSERT_EQUAL_UINT32(1, s.counters().ahtUpdates);
 
-  snapshot(text, sizeof text, kBoot, 5, 45000);
+  snapshot(text, sizeof text, kBoot, 5, 41000);
   acceptOk(s, decodeOk(text), 5000, &ahtNew);
   TEST_ASSERT_TRUE(ahtNew);
   TEST_ASSERT_EQUAL_UINT32(2, s.counters().ahtUpdates);
@@ -463,6 +468,7 @@ void test_rx_record_lines() {
   TEST_ASSERT_TRUE(rx::formatRxRecord(f, 1234, 1000, true, out, sizeof out));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "{\"ev\":\"rx\",\"at\":1234,\"boot\":\"7ab032cf\""));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"seq\":42"));
+  TEST_ASSERT_NOT_NULL(std::strstr(out, "\"ms\":42042"));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"gapMs\":1000"));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"smoke\":420"));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"ahtMs\":40000"));
@@ -473,6 +479,7 @@ void test_rx_record_lines() {
   faultFrame(text, sizeof text, kBoot, 43, "invalid");
   const rx::Frame ff = decodeOk(text);
   TEST_ASSERT_TRUE(rx::formatRxRecord(ff, 2234, 1000, false, out, sizeof out));
+  TEST_ASSERT_NOT_NULL(std::strstr(out, "\"ms\":42043"));
   TEST_ASSERT_NOT_NULL(std::strstr(out, "\"smokeFault\":\"invalid\""));
   TEST_ASSERT_NULL(std::strstr(out, "\"smoke\":"));
   TEST_ASSERT_NULL(std::strstr(out, "\"ahtMs\""));
@@ -510,10 +517,91 @@ void test_stats_record_line() {
   TEST_ASSERT_FALSE(rx::formatStatsRecord(s, 2000, "up", "up", 6, tiny, sizeof tiny));
 }
 
+rx::Frame decodeSender(const FireSnapshot& snapshot, bool hasAht) {
+  char bytes[251];
+  const int len = snapshot.encode(bytes, true, hasAht);
+  TEST_ASSERT_GREATER_THAN_INT(0, len);
+  TEST_ASSERT_LESS_OR_EQUAL_INT(rx::kMaxFrameBytes, len);
+  rx::Frame f;
+  TEST_ASSERT_TRUE(rx::parseFrameV1(bytes, len, f) == rx::Reject::None);
+  return f;
+}
+
+void test_sender_mv_faults_preserve_fresh_aht() {
+  FireBatch batch;
+  FireWarmup warmup;
+  const auto decode = [&](uint32_t now) {
+    FireSnapshot snap(0xffffffffu, 0xffffffffu, now, batch, warmup.update(now, batch));
+    snap.ahtMs = now;
+    snap.temperature = -40.0f;
+    snap.humidity = 100.0f;
+    const rx::Frame f = decodeSender(snap, snap.fresh(snap.ms));
+    TEST_ASSERT_EQUAL_STRING("ffffffff", f.boot);
+    TEST_ASSERT_EQUAL_UINT32(0xffffffffu, f.seq);
+    TEST_ASSERT_TRUE(f.hasAht);
+    TEST_ASSERT_EQUAL_UINT32(now, f.ahtMs);
+    TEST_ASSERT_EQUAL_FLOAT(-40.0f, f.temperature);
+    TEST_ASSERT_EQUAL_FLOAT(100.0f, f.humidity);
+    return f;
+  };
+
+  batch.add(0, 3099);
+  batch.add(100, 0);
+  batch.add(100, -1);
+  const auto invalid = decode(1000);
+  TEST_ASSERT_FALSE(invalid.hasSmoke);
+  TEST_ASSERT_TRUE(invalid.fault == rx::SmokeFault::Invalid);
+
+  batch.add(4094, 3099);
+  const auto warming = decode(2000);
+  TEST_ASSERT_FALSE(warming.hasSmoke);
+  TEST_ASSERT_TRUE(warming.fault == rx::SmokeFault::Warming);
+  TEST_ASSERT_TRUE(decode(301999).fault == rx::SmokeFault::Warming);
+  const auto usable = decode(302000);
+  TEST_ASSERT_TRUE(usable.hasSmoke);
+  TEST_ASSERT_EQUAL_INT32(3099, usable.smokeMv);
+
+  for (const bool clipRaw : {false, true}) {
+    auto saved = batch;
+    batch.add(clipRaw ? 4095 : 4094, clipRaw ? 0 : 3100);
+    const auto saturated = decode(303000);
+    TEST_ASSERT_FALSE(saturated.hasSmoke);
+    TEST_ASSERT_TRUE(saturated.fault == rx::SmokeFault::Saturated);
+    batch = saved;
+  }
+}
+
+void test_sender_aht_expiry_boundary_with_and_without_clock_wrap() {
+  FireBatch batch;
+  batch.add(800, 420);
+  for (const uint32_t conversion : {40000u, 0xfffffff0u}) {
+    for (const uint32_t age : {29999u, 30000u, 30001u, 0xffffffffu}) {
+      FireSnapshot snap(0x7ab032cf, 42, conversion + age, batch, false);
+      snap.ahtMs = conversion;
+      snap.temperature = 31.5f;
+      snap.humidity = 55.0f;
+      const bool fresh = age < 30000u;
+      TEST_ASSERT_EQUAL(fresh, snap.fresh(snap.ms));
+      const auto wire = decodeSender(snap, snap.fresh(snap.ms));
+      TEST_ASSERT_EQUAL(fresh, wire.hasAht);
+      TEST_ASSERT_EQUAL_INT32(420, wire.smokeMv);
+
+      // Drive the receiver with the actual serializer even if a sender forgot its age gate.
+      const auto forced = decodeSender(snap, true);
+      TEST_ASSERT_EQUAL(fresh, forced.hasAht);
+      TEST_ASSERT_TRUE(forced.hasSmoke);
+      TEST_ASSERT_EQUAL_INT32(420, forced.smokeMv);
+      if (fresh) TEST_ASSERT_EQUAL_UINT32(conversion, forced.ahtMs);
+    }
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_accepts_reference_frame);
-  RUN_TEST(test_accepts_smoke_only_and_zero);
+  RUN_TEST(test_accepts_smoke_only_at_minimum_mv);
+  RUN_TEST(test_sender_mv_faults_preserve_fresh_aht);
+  RUN_TEST(test_sender_aht_expiry_boundary_with_and_without_clock_wrap);
   RUN_TEST(test_accepts_each_fault_code_without_smoke);
   RUN_TEST(test_highest_legal_field_width_stays_within_budget);
   RUN_TEST(test_exact_250_byte_frame_is_accepted_and_251_rejected);

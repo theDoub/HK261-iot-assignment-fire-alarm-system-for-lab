@@ -92,10 +92,10 @@ class LocalMqttClient:
                 if not message.retain:
                     for reply, body in self._pairing.receive(topic, payload):
                         client.publish(reply, body, qos=0, retain=False)
-            elif topic == TOPIC_NODE1_SENSOR:
+            elif topic == TOPIC_NODE1_SENSOR and not message.retain:
                 reading = parse_tasmota_sensor(payload)
                 if reading is None:
-                    logger.warning("Malformed or non-Celsius Tasmota SENSOR payload dropped")
+                    logger.warning("Malformed Tasmota SENSOR payload dropped")
                 else:
                     self._state.update_node1_reading(reading)
             elif topic == TOPIC_NODE2_STATE:

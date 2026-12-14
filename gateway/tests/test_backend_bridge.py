@@ -149,7 +149,7 @@ def test_alert_is_created_once_per_episode_and_resolved_once(backend, now, mute_
     bridge = make_bridge(backend, now, mute_calls)
     bridge._snapshot = lambda: {
         "alarmActive": True,
-        "node1": {"temperature": 41.5}, "node2": {"smoke": 620.0},
+        "node1": {"temperature": 41.5, "smoke": 620.0}, "node2": {"smoke": 1},
     }
     bridge._sync()
     bridge._sync()

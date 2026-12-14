@@ -1,11 +1,11 @@
 import { Link, useParams } from 'react-router';
 import { ArrowLeft, MapPin, Wifi, WifiOff, AlertTriangle, BellOff, Flame, Droplets, Thermometer, Volume2, Sun, Check, Loader2, Wind } from 'lucide-react';
 import { STALE_AFTER_SEC } from '../api';
-import { formatAge, formatTime, incidentAlarmActive, useSession } from '../session';
+import { formatAge, formatSmoke, formatTime, incidentAlarmActive, useSession } from '../session';
 
 const ROLE_TEXT = {
-  sensor: 'YoloUNO #1 · Tasmota · AM2301B temperature & humidity',
-  actuator: 'YoloUNO #2 · SEN0570 smoke (mV) · buzzer + WS2812 ring',
+  sensor: 'YoloUNO #1 · Tasmota · AM2301B temperature & humidity · SEN0570 smoke (mV)',
+  actuator: 'YoloUNO #2 · buzzer + WS2812 ring',
 } as const;
 
 export default function DeviceDetailScreen() {
@@ -91,11 +91,10 @@ export default function DeviceDetailScreen() {
                   snapshot?.node1.temperature != null ? `${snapshot.node1.temperature.toFixed(1)}°C` : snapshot?.node1.sensorFault ? 'Sensor fault' : 'No reading')}
                 {reading('Humidity', Droplets, 'text-blue-600', 'bg-blue-100',
                   snapshot?.node1.humidity != null ? `${snapshot.node1.humidity.toFixed(0)} %` : '—')}
+                {reading('Smoke', Wind, 'text-orange-600', 'bg-orange-100', formatSmoke(snapshot?.node1))}
               </>
             ) : (
               <>
-                {reading('Smoke', Wind, 'text-orange-600', 'bg-orange-100',
-                  node2?.smoke != null ? `${Math.round(node2.smoke)} mV` : 'Invalid sample')}
                 {reading('Fire status', Flame, 'text-red-600', 'bg-red-100', node2?.fireStatus ?? 'UNKNOWN')}
                 {reading('Buzzer', Volume2, 'text-purple-600', 'bg-purple-100',
                   node2 ? (node2.buzzerStatus ? 'ON' : 'OFF') + (node2.muted ? ' (muted)' : '') : '—')}

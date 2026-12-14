@@ -1,8 +1,8 @@
 # Local IoT Gateway (`gateway/`) — Tasks T08, T15 and the N05 bridge
 
-Python 3.11+ service for the lab laptop. It bridges Node 1 (Tasmota AM2301B) and Node 2 (YoloUNO SEN0570, buzzer and LED) to CoreIOT through `v1/gateway/*`, and exposes the local HTTP API used by T10 (and, optionally, the N05 bridge to `be/`).
+Python 3.11+ service for the lab laptop. The Phase 3 software bridges Node 1 (AM2301B and SEN0570) and Node 2 (buzzer and LED) to CoreIOT through `v1/gateway/*`, and exposes the local HTTP API used by T10 and the optional N05 bridge. Do not pair this version with the legacy Node 2 smoke publisher.
 
-Entry point: `python main.py` in `gateway/` starts the FastAPI app in the same process. The design document calls this file `gateway/gateway.py`; that is a naming slip, use `main.py`.
+Entry point: `python main.py` in `gateway/` starts the FastAPI app in the same process.
 
 ## Setup and run
 
@@ -24,7 +24,7 @@ Env settings, defaults and the bridge switches are all listed in `.env.example`;
 | `HEARTBEAT_INTERVAL_SEC` | `5.0` | Published on `lab/gateway/heartbeat` while CoreIOT is live |
 | `TELEMETRY_INTERVAL_SEC` | `5.0` | Sensor record cadence |
 | `TEMP_FAULT_TIMEOUT_SEC` | `30.0` | Time since startup or the last valid temperature before `tempSensorFault` |
-| `NODE2_STATE_STALE_SEC` | `15` | Maximum age of a Node 2 report used for smoke and reconciliation |
+| `NODE2_STATE_STALE_SEC` | `15` | Maximum age of a Node 2 report used for actuator reconciliation |
 | `RECONCILE_INTERVAL_SEC` | `3` | Desired-state check interval; also runs when Node 2 comes online |
 | `RPC_REPLY_TIMEOUT_SEC` | `4.0` | Board ACK deadline, below the dashboard's 4,999 ms limit |
 | `GATEWAY_STATE_FILE` | `gateway/.gateway_state.json` | Desired alarm and mute latch; its directory must be writable |
@@ -72,12 +72,12 @@ The gateway does not expose pairing through HTTP, CoreIOT, monitor or simulator 
 | Link | Topic / endpoint | Shape |
 |---|---|---|
 | Node 1 → gateway | `tele/lab_node1/SENSOR`, `tele/lab_node1/LWT` | Tasmota `SENSOR` JSON with `Temperature`/`Humidity` and `TempUnit` `C`; LWT `Online`/`Offline`. Subscribe to these exact topics, never a wildcard |
-| Node 2 → gateway | `lab/node2/state` | `{"sampleId","smoke","buzzerStatus","ledStatus","fireStatus","muted","gatewayOnline"}` |
+| Node 2 → gateway | `lab/node2/state` | Actuator state, `linkFault` and `sensorFault`; no smoke reading or ADC sample ID |
 | Node 2 → gateway | `lab/node2/ack`, `lab/node2/status` | ACK for a command id; retained `online`/`offline` |
 | Gateway → Node 2 | `lab/actuator/cmd` | Non-retained QoS 0 `{"id","method","params"}` using any `id` of 1–32 printable ASCII characters or a 64-bit integer, under 512 bytes. `setAlarm` takes `{buzzerStatus,ledStatus}` and may carry `muted` in the same command |
 | Gateway → Node 2 | `lab/gateway/heartbeat` | Any payload, every 5 s while CoreIOT is alive |
 
-`sampleId` is a string, unique per boot and per ADC cycle, and stays constant across state publishes that only change outputs. It lets the cloud and the bridge tell one smoke sample from a re-reported one. `lab/actuator/cmd` `setAlarm` may include an optional `muted` boolean, applied atomically with the outputs.
+Node 1 supplies `Fire.smoke` in mV or `Fire.smokeFault` independently of temperature. Identify snapshots by `(boot, seq)` and AHT conversions by `(boot, ahtMs)`. `lab/actuator/cmd` `setAlarm` may include an optional `muted` boolean, applied atomically with the outputs.
 
 Cloud (T15), over `v1/gateway/*`:
 

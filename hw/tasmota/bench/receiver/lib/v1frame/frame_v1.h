@@ -53,8 +53,8 @@ struct Frame {
   float humidity = 0;
 };
 
-// Decodes one received frame. Returns Reject::None and fills out when the frame satisfies the v1
-// contract; ordering, duplicate and freshness checks belong to PeerSession.
+// Decodes a v1 frame, omitting AHT at a sender-relative age of 30 seconds or more.
+// PeerSession checks ordering, duplicates and receiver-relative contact freshness.
 Reject parseFrameV1(const char* data, size_t len, Frame& out);
 
 }  // namespace rx

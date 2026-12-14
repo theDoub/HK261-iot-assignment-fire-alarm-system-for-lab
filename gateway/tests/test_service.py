@@ -13,19 +13,19 @@ from config import (
     TOPIC_COREIOT_RPC,
     TOPIC_GATEWAY_HEARTBEAT,
     TOPIC_NODE1_LWT,
+    TOPIC_NODE1_SENSOR,
 )
 from conftest import Harness
 
 
 def test_telemetry_coalesces_new_samples_without_repeating_temperature(gateway):
-    gateway.temperature()
-    gateway.node2(smoke=101)
+    gateway.sensor(101)
     gateway.tick(4.99)
     assert gateway.sensor_records == []
     gateway.tick(5)
-    gateway.node2(smoke=102)
+    gateway.sensor(102, aht_ms=0)
     gateway.tick(7)
-    gateway.node2(smoke=103)
+    gateway.sensor(103, aht_ms=0)
     assert gateway.sensor_records == [{"temperature": 42.5, "humidity": 55.0, "smoke": 101}]
     gateway.tick(10)
     gateway.tick(15)
@@ -34,33 +34,92 @@ def test_telemetry_coalesces_new_samples_without_repeating_temperature(gateway):
     ]
 
 
-@pytest.mark.parametrize("smoke_case", ["stale", "offline", "invalid"])
-def test_telemetry_omits_unusable_smoke(gateway, smoke_case):
-    gateway.presence(True)
-    gateway.node2(smoke=-1 if smoke_case == "invalid" else 120)
-    if smoke_case == "offline":
-        gateway.presence(False)
-    gateway.now = 15.01 if smoke_case == "stale" else 5
-    gateway.temperature(humidity=None)
-    gateway.tick(gateway.now)
-    assert gateway.sensor_records == [{"temperature": 42.5}]
-
-
-def test_telemetry_accepts_fresh_state_received_before_online_status(gateway):
-    gateway.presence(False)
-    gateway.node2(smoke=510)
-    gateway.presence(True)
+@pytest.mark.parametrize("fault", ["warming", "invalid", "saturated"])
+def test_fault_cancels_pending_smoke_but_preserves_aht(gateway, fault):
+    gateway.sensor(450)
+    gateway.sensor(fault)
     gateway.tick(5)
+    assert gateway.sensor_records == [{"temperature": 42.5, "humidity": 55.0}]
+    assert gateway.sensor_attributes[-1] == {"tempValid": True, "smokeValid": False}
+    gateway.sensor(510, temp=None)
+    gateway.tick(10)
+    assert gateway.sensor_records[-1] == {"smoke": 510}
+    assert gateway.sensor_attributes[-1] == {"tempValid": False, "smokeValid": True}
+
+
+def test_smoke_expires_independently_of_temperature_and_actuator(gateway):
+    gateway.sensor()
+    gateway.now = 15.01
+    gateway.node2()
+    gateway.tick(gateway.now)
+    assert gateway.sensor_records == [{"temperature": 42.5, "humidity": 55.0}]
+    assert gateway.service.state.snapshot()["node1"]["smoke"] is None
+    gateway.presence(False)
+    gateway.sensor(510, temp=None)
+    gateway.tick(21)
+    assert gateway.sensor_records[-1] == {"smoke": 510}
+
+
+def test_offline_clears_both_channels_without_forgetting_identifiers(gateway):
+    gateway.sensor(seq=1)
+    gateway.local.receive(TOPIC_NODE1_LWT, b"Offline")
+    assert gateway.sensor_attributes[-1] == {"node1Online": False, "tempValid": False, "smokeValid": False}
+    gateway.local.receive(TOPIC_NODE1_LWT, b"Online")
+    gateway.sensor(seq=1)
+    node = gateway.service.state.snapshot()["node1"]
+    assert node["smoke"] is node["temperature"] is node["humidity"] is None
+    gateway.tick(5)
+    assert gateway.sensor_records == []
+    gateway.sensor(510, seq=2, aht_ms=0)
+    gateway.tick(10)
     assert gateway.sensor_records == [{"smoke": 510}]
 
 
-def test_telemetry_omits_stale_temperature(gateway):
-    gateway.temperature()
-    gateway.now = 30
-    gateway.node2(smoke=540)
+def test_retained_snapshot_cannot_restore_readings(gateway):
+    from types import SimpleNamespace
+
+    payload = {"Fire": {"v": 1, "boot": "7ab032cf", "seq": 42, "ms": 42000, "smoke": 420}}
+    message = SimpleNamespace(topic=TOPIC_NODE1_SENSOR, payload=json.dumps(payload).encode(), retain=True)
+    gateway.local.on_message(gateway.local, None, message)
+    gateway.tick(5)
+    assert gateway.sensor_records == []
+    assert not gateway.service.state.snapshot()["node1"]["online"]
+
+
+def test_aht_expiry_accounts_for_sender_age_and_wrap(gateway):
+    gateway.sensor(510, ms=1000, aht_ms=2**32 - 24000)
+    gateway.tick(5)
+    assert gateway.sensor_records == [{"smoke": 510}]
+    assert gateway.service.state.snapshot()["node1"]["sensorFault"]
+    gateway.sensor(520, ms=6000, aht_ms=5000)
+    gateway.tick(10)
+    assert gateway.sensor_records[-1]["temperature"] == 42.5
+
+
+def test_repeated_aht_does_not_refresh_age_or_change_the_measurement(gateway):
+    gateway.sensor()
+    gateway.tick(5)
+    gateway.now = 25
+    gateway.sensor(540, aht_ms=0, temp=50)
+    assert gateway.service.state.snapshot()["node1"]["temperature"] == 42.5
     gateway.tick(30)
-    gateway.tick(35)
-    assert gateway.sensor_records == [{"smoke": 540}]
+    node = gateway.service.state.snapshot()["node1"]
+    assert node["temperature"] is None and node["sensorFault"]
+    assert node["lastSeenAgoSec"] == 5
+    assert gateway.sensor_records[-1] == {"smoke": 540}
+
+
+def test_counter_wrap_reboot_and_late_frames(gateway):
+    gateway.sensor(310, seq=2**32 - 1, ms=2**32 - 1)
+    gateway.tick(5)
+    gateway.sensor(311, seq=0)
+    gateway.sensor(999, seq=2**32 - 1)
+    gateway.tick(10)
+    gateway.sensor(312, seq=0, boot="00001111", ms=5000)
+    gateway.sensor(999, seq=1)
+    gateway.tick(15)
+    assert [record["smoke"] for record in gateway.sensor_records] == [310, 311, 312]
+    assert all("temperature" in record for record in gateway.sensor_records)
 
 
 def test_rpc_ack_is_matched_and_newer_command_supersedes_older(gateway):
@@ -281,7 +340,7 @@ def test_temperature_fault_starts_at_boot_and_recovery_is_published(gateway, con
     gateway.tick(29.99)
     assert fault_bodies() == []
     gateway.tick(30)
-    gateway.temperature()
+    gateway.sensor()
     assert gateway.service.state.snapshot()["node1"]["sensorFault"] is True
     gateway.tick(30.1)
     gateway.tick(31)
@@ -358,23 +417,23 @@ def test_legacy_set_alarm_without_revision_still_controls_the_board(gateway):
     assert gateway.replies[1] == {"success": True, "buzzerStatus": True, "ledStatus": True}
 
 
-def test_repeated_sample_id_after_a_command_does_not_republish_smoke(gateway):
+def test_duplicate_snapshot_and_actuator_republish_do_not_repeat_smoke(gateway):
     gateway.presence(True)
-    gateway.node2(smoke=310, sample_id="boot-1")
+    gateway.sensor(310, seq=1, temp=None)
     gateway.tick(5)
     gateway.alarm(1)
     gateway.ack(gateway.commands[-1])
-    gateway.node2(smoke=310, sample_id="boot-1")  # Actuator-only republish of the same ADC cycle.
+    gateway.node2(buzzer=True, led=True)
+    gateway.sensor(310, seq=1, temp=None)
     gateway.tick(10)
-    gateway.node2(smoke=330, sample_id="boot-2")
+    gateway.sensor(330, seq=2, temp=None)
     gateway.tick(15)
     assert gateway.sensor_records == [{"smoke": 310}, {"smoke": 330}]
 
 
 def test_sensor_record_carries_sample_timestamp_and_channel_valid_attributes(gateway):
     gateway.presence(True)
-    gateway.temperature()
-    gateway.node2(smoke=250)
+    gateway.sensor(250)
     gateway.tick(5)
     assert gateway.sensor_records == [{"temperature": 42.5, "humidity": 55.0, "smoke": 250}]
     assert all(isinstance(ts, int) and ts > 0 for ts in gateway.sensor_timestamps)

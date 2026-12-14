@@ -19,7 +19,7 @@
 // this must stay 8883; the build rejects any other value.
 #define MQTT_PORT 8883
 
-// Node 2's broker login. An empty username selects anonymous MQTT.
+// Production actuator login; never use the retired bench login or anonymous MQTT.
 #define MQTT_USERNAME "node2"
 #define MQTT_PASSWORD "YourNode2MqttPassword"
 

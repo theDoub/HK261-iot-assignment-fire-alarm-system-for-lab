@@ -132,7 +132,8 @@ def test_approval_and_transport_boundaries(root, gateway, caplog):
 
 
 @pytest.mark.skipif(os.getenv('PAIRING_DOCKER_TEST') != '1', reason='requires disposable Docker Mosquitto')
-def test_tls_pairing_acls(tmp_path):
+@pytest.mark.parametrize('receiver', ['bench_node2', 'node2'])
+def test_tls_pairing_acls(tmp_path, receiver):
     """Exercise actual broker delivery, not just SUBACK (which may allow a wildcard)."""
     def run(*args):
         return subprocess.check_output(args, text=True, stderr=subprocess.PIPE).strip()
@@ -143,6 +144,18 @@ def test_tls_pairing_acls(tmp_path):
     for name in ('create-tls.sh', 'mosquitto.conf', 'mosquitto.acl'):
         shutil.copyfile(src / name, d / name)
     with ExitStack() as stack:
+        stack.callback(shutil.rmtree, d)
+        if receiver == 'node2':
+            # Rehearse the exclusive grant move on the disposable copy only.
+            acl = d / 'mosquitto.acl'
+            bench = ('user bench_node2\n'
+                     'topic write lab/pair/v1/node2/hello\n'
+                     'topic write lab/pair/v1/node2/ack\n'
+                     'topic read lab/pair/v1/node2/config\n')
+            original = acl.read_text()
+            assert original.count(bench + '\nuser node2\n') == 1
+            acl.write_text(original.replace(bench + '\nuser node2\n', bench.replace('bench_node2', 'node2')))
+
         cid = run('docker', 'run', '-d', '--rm', '-p', '127.0.0.1::8883', '--entrypoint',
                   'tail', 'eclipse-mosquitto:2.0', '-f', '/dev/null')
         stack.callback(run, 'docker', 'rm', '-f', cid)
@@ -155,6 +168,9 @@ def test_tls_pairing_acls(tmp_path):
         password_file.chmod(0o600)
         run('docker', 'cp', d, cid + ':/tmp/gateway')
         run('docker', 'exec', cid, 'sh', '-ec', 'cd /tmp/gateway; mosquitto_passwd -U mosquitto.passwd; chown -R mosquitto:mosquitto .')
+        if receiver == 'node2':
+            run('docker', 'exec', '-u', 'mosquitto', cid, 'mosquitto_passwd', '-D',
+                '/tmp/gateway/mosquitto.passwd', 'bench_node2')
         broker = subprocess.Popen(['docker', 'exec', '-u', 'mosquitto', '-w', '/tmp', cid,
                                    'mosquitto', '-c', 'gateway/mosquitto.conf'], stderr=subprocess.PIPE, text=True)
         stack.callback(broker.wait, timeout=5)
@@ -163,9 +179,10 @@ def test_tls_pairing_acls(tmp_path):
         clients, received = {}, {user: [] for user in users}
         for user, password in users.items():
             client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
-            clients[user] = client
             client.tls_set(ca_certs=str(d / 'tls/ca.crt'))
             client.username_pw_set(user, password)
+            connected = Queue()
+            client.on_connect = lambda c, u, flags, rc, props, q=connected: q.put(rc.value)
             ready = Queue()
             client.on_subscribe = lambda *args, q=ready: q.put(True)
             client.on_message = lambda c, u, msg, who=user: received[who].append(msg.topic)
@@ -173,10 +190,15 @@ def test_tls_pairing_acls(tmp_path):
             client.loop_start()
             stack.callback(client.loop_stop)
             stack.callback(client.disconnect)
-            client.subscribe(PREFIX + '#', qos=1)
+            if receiver == 'node2' and user == 'bench_node2':
+                assert connected.get(timeout=3) in (134, 135)  # Bad login or not authorized.
+                continue
+            assert connected.get(timeout=3) == 0
+            clients[user] = client
+            client.subscribe('lab/#', qos=1)
             ready.get(timeout=3)
         expected = {user: [] for user in users}
-        for role, device in [('node1', 'node1'), ('node2', 'bench_node2')]:
+        for role, device in [('node1', 'node1'), ('node2', receiver)]:
             for operation in ('hello', 'ack', 'config'):
                 topic = f'{PREFIX}{role}/{operation}'
                 writer, reader = ('gateway', device) if operation == 'config' else (device, 'gateway')
@@ -186,6 +208,17 @@ def test_tls_pairing_acls(tmp_path):
                     client.on_publish = lambda c, u, mid, rc, props, q=result: q.put(rc.value)
                     client.publish(topic, '{}', qos=1)
                     assert result.get(timeout=3) == (0 if user == writer else 135)
+        for topic in ('lab/node2/status', 'lab/node2/state', 'lab/node2/ack',
+                      'lab/actuator/cmd', 'lab/gateway/heartbeat'):
+            from_board = topic.startswith('lab/node2/')
+            writer = 'node2' if from_board else 'gateway'
+            readers = ('gateway', 'monitor') if from_board else ('node2', 'monitor', 'simulator')
+            for reader in readers:
+                expected[reader].append(topic)
+            result = Queue()
+            clients[writer].on_publish = lambda c, u, mid, rc, props, q=result: q.put(rc.value)
+            clients[writer].publish(topic, '{}', qos=1)
+            assert result.get(timeout=3) == 0
         # Each SUBACK is a per-connection barrier behind the preceding deliveries.
         for client in clients.values():
             done = Queue()

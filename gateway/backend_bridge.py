@@ -68,10 +68,9 @@ def _number(value: Any) -> float | None:
 
 def _sensor_info(snapshot: dict[str, Any]) -> dict[str, float | None]:
     node1 = snapshot.get("node1") or {}
-    node2 = snapshot.get("node2") or {}
     return {
         "temperature": _number(node1.get("temperature")),
-        "smoke": _number(node2.get("smoke")),
+        "smoke": _number(node1.get("smoke")),
         "gas": None, "flame": None, "sound": None, "light": None,
     }
 

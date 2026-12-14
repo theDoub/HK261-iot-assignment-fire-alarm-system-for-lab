@@ -7,10 +7,6 @@
 
 namespace {
 
-// Full-scale attenuation reaches about 3100 mV on the ESP32-S3 ADC, which covers
-// the SEN0570 output range without clipping.
-constexpr adc_attenuation_t SMOKE_ATTENUATION = ADC_11db;
-
 // Colour intensity for the idle ring. Full-scale red alarms at LED_BRIGHTNESS;
 // green and yellow stay at roughly an eighth of a channel so they read as status.
 constexpr uint8_t DIM_CHANNEL = 255 / 8;
@@ -44,8 +40,6 @@ void buzzerBegin() {
   pinMode(BUZZER_PIN, OUTPUT);
   digitalWrite(BUZZER_PIN, BUZZER_IDLE_LEVEL);
   buzzerLevel = BUZZER_IDLE_LEVEL;
-
-  analogSetPinAttenuation(SMOKE_PIN, SMOKE_ATTENUATION);
 }
 
 void ringBegin() {
@@ -54,25 +48,6 @@ void ringBegin() {
   ring.clear();
   ring.show();  // a strip keeps its last colours across a reset, so push the cleared buffer once
   shownColor = RingColor::Off;
-}
-
-int readSmokeMv() {
-  // The core returns 0 when ADC setup, calibration or a calibrated read fails. The
-  // powered sensor never reads exactly 0 mV, so zero samples are left out of the
-  // average instead of dragging it down, and a set with no valid sample reports -1.
-  int32_t total = 0;
-  int valid = 0;
-  for (int i = 0; i < SMOKE_SAMPLES; i++) {
-    const uint32_t mv = analogReadMilliVolts(SMOKE_PIN);
-    if (mv > 0) {
-      total += mv;
-      valid++;
-    }
-  }
-  if (valid == 0) {
-    return -1;
-  }
-  return static_cast<int>(total / valid);
 }
 
 void setBuzzer(bool on) {

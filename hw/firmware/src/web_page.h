@@ -31,7 +31,8 @@ button:disabled{opacity:.5}
 <p id="gateway" class="banner" hidden>Gateway offline: local mode</p>
 <p id="offline" class="banner" hidden>Board unreachable. Last known values are dimmed; retrying every 2 s.</p>
 <dl>
-<dt>Smoke</dt><dd id="smoke">n/a</dd>
+<dt>Peer link</dt><dd id="peer">n/a</dd>
+<dt>Smoke sensor</dt><dd id="sensor">n/a</dd>
 <dt>Buzzer</dt><dd id="buzzer">n/a</dd>
 <dt>Alarm LED</dt><dd id="led">n/a</dd>
 <dt>Buzzer mute</dt><dd id="muted">n/a</dd>
@@ -63,7 +64,10 @@ function show(s) {
   document.body.classList.remove("stale");
   $("offline").hidden = true;
   $("gateway").hidden = s.gatewayOnline;
-  $("smoke").textContent = s.smoke < 0 ? "no valid reading" : s.smoke + " mV";
+  $("peer").textContent = s.linkFault ? "No recent frame" : "Receiving";
+  $("peer").className = s.linkFault ? "bad" : "";
+  $("sensor").textContent = s.linkFault ? "Unknown" : s.sensorFault || "Available";
+  $("sensor").className = !s.linkFault && s.sensorFault ? "bad" : "";
   $("buzzer").textContent = s.buzzerStatus ? "ON" : "OFF";
   $("led").textContent = s.ledStatus ? "ON" : "OFF";
   $("muted").textContent = s.muted ? "muted" : "not muted";

@@ -1,14 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { incidentAlarmActive, mutedConfirmed, physicalAlarm, formatAge, formatTime } from '../src/app/sessionState';
+import { incidentAlarmActive, mutedConfirmed, physicalAlarm, formatSmoke, formatAge, formatTime } from '../src/app/sessionState';
 
 const base = {
   coreiotConnected: true,
   acknowledged: false,
   ackAgoSec: null,
-  node1: { online: true, temperature: 31.5, humidity: 60, sensorFault: false, lastSeenAgoSec: 1 },
+  node1: { online: true, temperature: 31.5, humidity: 60, smoke: 900, smokeFault: null, sensorFault: false, lastSeenAgoSec: 1 },
   node2: {
-    online: true, smoke: 900, rawSmoke: 900, buzzerStatus: false, ledStatus: false,
+    online: true, buzzerStatus: false, ledStatus: false,
     fireStatus: 'NORMAL', muted: false, gatewayOnline: true, lastSeenAgoSec: 0.5,
   },
 };
@@ -83,4 +83,13 @@ test('incident lifecycle: active -> acknowledged -> resolved, keeping one entry'
 
   const expired = deriveAlerts(snap(), cleared.alerts, cleared.incident, started + 200_000);
   assert.equal(expired.alerts.length, 0);
+});
+
+test('smoke shows fresh Node 1 millivolts or the reported fault', () => {
+  assert.equal(formatSmoke(base.node1), '900 mV');
+  assert.equal(formatSmoke({ ...base.node1, online: false }), 'Unavailable');
+  assert.equal(formatSmoke({ ...base.node1, smoke: null }), 'Unavailable');
+  for (const smokeFault of ['warming', 'invalid', 'saturated'] as const) {
+    assert.equal(formatSmoke({ ...base.node1, smoke: null, smokeFault }), smokeFault);
+  }
 });

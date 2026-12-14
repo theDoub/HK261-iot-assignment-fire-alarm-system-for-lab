@@ -1,5 +1,7 @@
 # Fire alarm sensor node (YoloUNO / ESP32-S3)
 
+> **Phase 3 integration:** The ADC wiring, sampling and smoke payload examples below describe the legacy firmware. This build takes smoke from [encrypted peer frames](src/peer_transport.cpp) and publishes `linkFault` and `sensorFault` instead of `smoke` and `sampleId`. Keep the legacy firmware on the legacy wiring until bench acceptance. The shipped broker ACL reserves receiver enrollment for `bench_node2`, not production `node2`.
+
 Firmware for node 2 of the lab fire alarm system. The board reads the SEN0570 smoke sensor, drives a
 buzzer and a WS2812 ring, and exposes a status page and an MQTT contract. The alarm works without the
 network: a cloud command and a local smoke rule both raise it, and a lost gateway falls back to the

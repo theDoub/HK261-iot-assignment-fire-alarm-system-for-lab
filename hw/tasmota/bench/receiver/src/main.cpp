@@ -20,7 +20,7 @@
 #include <cert_time.h>
 #include <enrollment.h>
 #include <frame_v1.h>
-#include <peer_session.h>
+#include <radio_session.h>
 #include <records.h>
 
 #if __has_include("secrets.h")
@@ -103,7 +103,6 @@ static_assert(sizeof kPass <= 65, "RX_WIFI_PASS must be at most 64 characters");
 constexpr uint8_t kFallbackChannel = RX_FALLBACK_CHANNEL;
 
 constexpr size_t kRecordCap = 512;  // fits one full stats line
-constexpr size_t kRingSlots = 4;    // the callback never waits for the loop
 constexpr uint32_t kStatsPeriodMs = 5000;
 constexpr uint32_t kFallbackDwellMs = 3000;  // real listening on the fallback channel
 constexpr uint32_t kAssocFirstMs = 5000;     // one bounded association attempt
@@ -273,22 +272,10 @@ uint8_t dwellChannel() {
 // ---- radio ------------------------------------------------------------------------------------
 
 char sClientId[32] = {};
-
-struct Slot {
-  uint32_t arrivalMs;
-  uint16_t len;
-  char data[rx::kMaxFrameBytes];
-};
-
-Slot sSlots[kRingSlots];
-uint8_t sStationMac[6] = {};       // this station, written once in setup()
-uint8_t sAppliedPeer[6] = {};      // peer of the registered encrypted station
-uint32_t sAppliedGeneration = 0;  // nonzero generations are immutable
-std::atomic<uint8_t> sHead{0};
-std::atomic<uint8_t> sTail{0};
+uint8_t sStationMac[6] = {};  // written once in setup()
+rx::RadioSession sRadioSession;
 std::atomic<uint32_t> sDropped{0};   // ring full or empty frame
 std::atomic<uint32_t> sForeign{0};   // unexpected source, non-unicast destination, or no registration
-std::atomic<bool> sPeerReady{false};  // set only after the encrypted peer is registered
 
 enum class Link { Dwell, Scanning, Up };
 Link sLink = Link::Dwell;
@@ -305,8 +292,6 @@ uint32_t sRadioRetryMs = kRadioFirstRetryMs;
 uint32_t sRadioStarts = 0;
 uint32_t sRadioFails = 0;
 
-rx::PeerSession sSession;
-uint32_t sLastAcceptedAt = 0;
 uint32_t sStatsAt = 0;
 
 const char* linkName() {
@@ -368,70 +353,48 @@ void emitReject(const char* why, size_t len, uint32_t at) {
 }
 
 void onRecv(const esp_now_recv_info_t* info, const uint8_t* data, int len) {
-  // Nothing is accepted before the encrypted peer exists, so an unencrypted frame cannot slip in.
-  if (!sPeerReady.load(std::memory_order_acquire)) {
-    sForeign.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
+  const uint32_t ticket = sRadioSession.ticket();
   if (info == nullptr || data == nullptr || len <= 0 || info->src_addr == nullptr ||
       info->des_addr == nullptr) {
     sDropped.fetch_add(1, std::memory_order_relaxed);
     return;
   }
-  // Unicast to this station only: broadcast and multicast destinations are never ours.
-  if ((info->des_addr[0] & 0x01) != 0 ||
-      std::memcmp(info->des_addr, sStationMac, sizeof sStationMac) != 0) {
+  if (std::memcmp(info->des_addr, sStationMac, sizeof sStationMac) != 0) {
     sForeign.fetch_add(1, std::memory_order_relaxed);
     return;
   }
-  if (std::memcmp(info->src_addr, sAppliedPeer, sizeof sAppliedPeer) != 0) {
-    sForeign.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-  const uint8_t head = sHead.load(std::memory_order_relaxed);
-  const uint8_t next = (uint8_t)((head + 1) % kRingSlots);
-  if (next == sTail.load(std::memory_order_acquire)) {
-    sDropped.fetch_add(1, std::memory_order_relaxed);
-    return;
-  }
-  Slot& slot = sSlots[head];
-  slot.arrivalMs = millis();
-  // An oversized frame keeps its real length so the decoder rejects it as oversize.
-  slot.len = (uint16_t)(len > 0xFFFF ? 0xFFFF : len);
-  std::memcpy(slot.data, data, (size_t)len < rx::kMaxFrameBytes ? (size_t)len : rx::kMaxFrameBytes);
-  sHead.store(next, std::memory_order_release);
+  // Keep the oversized length so the decoder rejects the truncated handoff as oversize.
+  const auto status = sRadioSession.push(ticket, info->src_addr, data,
+                                         (uint16_t)(len > 0xFFFF ? 0xFFFF : len), millis());
+  if (status == rx::Reject::Peer) sForeign.fetch_add(1, std::memory_order_relaxed);
+  if (status == rx::Reject::QueueFull) sDropped.fetch_add(1, std::memory_order_relaxed);
 }
 
 void handleFrame(const char* data, size_t len, uint32_t arrivalMs) {
+  auto& session = sRadioSession.peer();
   rx::Frame f;
   const rx::Reject r = rx::parseFrameV1(data, len, f);
   if (r != rx::Reject::None) {
-    sSession.noteRejects(r);
+    session.noteRejects(r);
     emitReject(rx::rejectName(r), len, arrivalMs);
     return;
   }
+  const uint32_t gapMs = session.peerAgeMs(arrivalMs);
   bool ahtNew = false;
-  const rx::Reject s = sSession.accept(f, arrivalMs, &ahtNew);
+  const rx::Reject s = session.accept(f, arrivalMs, &ahtNew);
   if (s != rx::Reject::None) {
     emitReject(rx::rejectName(s), len, arrivalMs);
     return;
   }
-  const uint32_t gapMs = sSession.counters().accepted > 1 ? arrivalMs - sLastAcceptedAt : 0;
-  sLastAcceptedAt = arrivalMs;
   char line[kRecordCap];
   if (rx::formatRxRecord(f, arrivalMs, gapMs, ahtNew, line, sizeof line)) emit(line);
 }
 
 void drainRing() {
-  uint8_t tail = sTail.load(std::memory_order_acquire);
-  while (tail != sHead.load(std::memory_order_acquire)) {
-    const Slot& slot = sSlots[tail];
-    handleFrame(slot.data, slot.len, slot.arrivalMs);
-    tail = (uint8_t)((tail + 1) % kRingSlots);
-    sTail.store(tail, std::memory_order_release);
-  }
-  sSession.noteRejects(rx::Reject::QueueFull, sDropped.exchange(0, std::memory_order_relaxed));
-  sSession.noteRejects(rx::Reject::Peer, sForeign.exchange(0, std::memory_order_relaxed));
+  sRadioSession.drain(handleFrame);
+  auto& session = sRadioSession.peer();
+  session.noteRejects(rx::Reject::QueueFull, sDropped.exchange(0, std::memory_order_relaxed));
+  session.noteRejects(rx::Reject::Peer, sForeign.exchange(0, std::memory_order_relaxed));
 }
 
 // The only place the channel is forced: disconnected, before any association attempt. While
@@ -493,54 +456,44 @@ void ensureRadio(uint32_t now) {
   enroll::ClearOnExit<enroll::Record> clearRec{rec};
   if (!snapshotActive(rec)) {
     if (sRadio != Radio::Unconfigured) {
-      sPeerReady.store(false, std::memory_order_release);
+      sRadioSession.close();
       esp_now_deinit();
-      sAppliedGeneration = 0;
       sRadio = Radio::Unconfigured;
       emitRadio("unconfigured", nullptr);
     }
     return;
   }
 
-  if (sAppliedGeneration == rec.generation && esp_now_is_peer_exist(rec.peer)) {
-    if (sRadio != Radio::Up) {
-      sRadio = Radio::Up;
-      sRadioRetryMs = kRadioFirstRetryMs;
-      ++sRadioStarts;
-      emitRadio("up", nullptr);
-    }
-    return;
-  }
+  if (sRadioSession.ready(rec.generation) && esp_now_is_peer_exist(rec.peer)) return;
 
-  sPeerReady.store(false, std::memory_order_release);
-  if (sRadio == Radio::Up) {  // registration was lost, or an activation replaced the peer/keys
-    sRadio = Radio::Down;
-    sNextRadioTry = now;
-    emitRadio("lost", nullptr);
-  }
+  const bool wasUp = sRadio == Radio::Up;
+  if (sRadio != Radio::Down) sNextRadioTry = now;
+  sRadio = Radio::Down;
   if ((int32_t)(now - sNextRadioTry) < 0) return;
-  esp_now_deinit();
-  esp_err_t err = esp_now_init();
-  if (err == ESP_OK) err = esp_now_set_pmk(rec.pmk);
-  if (err == ESP_OK) err = esp_now_register_recv_cb(onRecv);
-  esp_now_peer_info_t peer{};
-  enroll::ClearOnExit<esp_now_peer_info_t> clearPeer{peer};
-  std::memcpy(peer.peer_addr, rec.peer, sizeof rec.peer);
-  std::memcpy(peer.lmk, rec.lmk, sizeof rec.lmk);
-  peer.channel = 0;  // follow the station channel, so an AP channel change needs no re-add
-  peer.ifidx = WIFI_IF_STA;
-  peer.encrypt = true;
-  if (err == ESP_OK) err = esp_now_add_peer(&peer);
-  if (err == ESP_OK) {
-    std::memcpy(sAppliedPeer, rec.peer, sizeof sAppliedPeer);
-    sAppliedGeneration = rec.generation;
-    sPeerReady.store(true, std::memory_order_release);
+  esp_err_t err = ESP_OK;
+  if (sRadioSession.replace(rec.generation, rec.peer, [&] {
+        err = esp_now_deinit();
+        if (err != ESP_OK && err != ESP_ERR_ESPNOW_NOT_INIT) return false;
+        err = esp_now_init();
+        if (err == ESP_OK) err = esp_now_set_pmk(rec.pmk);
+        esp_now_peer_info_t peer{};
+        enroll::ClearOnExit<esp_now_peer_info_t> clearPeer{peer};
+        std::memcpy(peer.peer_addr, rec.peer, sizeof rec.peer);
+        std::memcpy(peer.lmk, rec.lmk, sizeof rec.lmk);
+        peer.channel = 0;  // follow the station channel
+        peer.ifidx = WIFI_IF_STA;
+        peer.encrypt = true;
+        if (err == ESP_OK) err = esp_now_add_peer(&peer);
+        if (err == ESP_OK) err = esp_now_register_recv_cb(onRecv);
+        return err == ESP_OK;
+      })) {
     sRadio = Radio::Up;
     sRadioRetryMs = kRadioFirstRetryMs;
     ++sRadioStarts;
     emitRadio("up", nullptr);
     return;
   }
+  if (wasUp) emitRadio("lost", nullptr);
   ++sRadioFails;
   sRadioRetryMs = sRadioRetryMs * 2 > kRadioMaxRetryMs ? kRadioMaxRetryMs : sRadioRetryMs * 2;
   sNextRadioTry = now + sRadioRetryMs;
@@ -550,8 +503,8 @@ void ensureRadio(uint32_t now) {
 
 void emitStats(uint32_t now) {
   char line[kRecordCap];
-  if (rx::formatStatsRecord(sSession, now, linkName(), radioName(), measuredChannel(), line,
-                             sizeof line))
+  if (rx::formatStatsRecord(sRadioSession.peer(), now, linkName(), radioName(), measuredChannel(),
+                            line, sizeof line))
     emit(line);
   // Radio and association counters, separate so the frame record keeps its fixed shape.
   const int n = snprintf(
@@ -622,12 +575,14 @@ bool sMqttBufferOk = false;
 bool sPairSession = false;
 uint32_t sLastConnectAt = 0;
 uint32_t sHelloAt = 0;
+uint32_t sPendingActiveAck = 0;  // MQTT task only; tied to the current nonce
 
 bool wallClockTrusted() {
   return static_cast<long long>(time(nullptr)) >= kTrustedTimeMinEpoch;
 }
 
 void newNonce() {
+  sPendingActiveAck = 0;
   static const char hex[] = "0123456789abcdef";
   uint8_t raw[16];
   for (size_t i = 0; i < sizeof raw; ++i) raw[i] = (uint8_t)esp_random();
@@ -664,10 +619,19 @@ void publishHello() {
   }
 }
 
-void publishAck(const char* nonce, uint32_t generation, const char* state) {
+bool publishAck(uint32_t generation, const char* state) {
   char payload[192];
-  if (!enroll::formatAck(payload, sizeof payload, nonce, generation, state)) return;
-  if (!sMqtt.publish(kTopicAck, payload)) emitPair("ackFailed", generation, state);
+  if (!enroll::formatAck(payload, sizeof payload, sNonce, generation, state)) return false;
+  if (sMqtt.publish(kTopicAck, payload)) return true;
+  emitPair("ackFailed", generation, state);
+  return false;
+}
+
+void serviceActiveAck() {
+  const uint32_t generation = sPendingActiveAck;
+  if (!sRadioSession.ready(generation)) return;
+  sPendingActiveAck = 0;  // An unreceived QoS 0 ACK is retried by the gateway's next config.
+  if (publishAck(generation, "active")) emitPair("active", generation, nullptr);
 }
 
 bool promoteStaged(const enroll::Installed& snap) {
@@ -711,18 +675,17 @@ void handleConfig(const char* payload, size_t len) {
       }
       commitStaged(cfg.record);
       emitPair("staged", cfg.generation, nullptr);
-      publishAck(cfg.nonce, cfg.generation, "staged");
+      publishAck(cfg.generation, "staged");
       return;
     case enroll::Plan::AckStaged:
-      publishAck(cfg.nonce, cfg.generation, "staged");
+      publishAck(cfg.generation, "staged");
       return;
     case enroll::Plan::Activate:
       if (!promoteStaged(snap)) {
         emitPair("reject", cfg.generation, "storage");
         return;
       }
-      emitPair("active", cfg.generation, nullptr);
-      publishAck(cfg.nonce, cfg.generation, "active");
+      sPendingActiveAck = cfg.generation;
       return;
     case enroll::Plan::AckActive:
       if (!sStore.markInstalled()) {
@@ -730,7 +693,7 @@ void handleConfig(const char* payload, size_t len) {
         emitPair("reject", cfg.generation, "storage");
         return;
       }
-      publishAck(cfg.nonce, cfg.generation, "active");
+      sPendingActiveAck = cfg.generation;
       return;
     case enroll::Plan::None:
     case enroll::Plan::Count:
@@ -791,6 +754,7 @@ void pairTask(void*) {
       sLastConnectAt = millis();
     } else {
       sMqtt.loop();
+      if (sStore.writable && sMqtt.connected()) serviceActiveAck();
       if (sStore.writable && millis() - sHelloAt >= kHelloIntervalMs) {
         publishHello();
         sHelloAt = millis();
@@ -854,8 +818,8 @@ void setup() {
 void loop() {
   const uint32_t now = millis();
   serviceLink(now);
-  drainRing();
   ensureRadio(now);
+  drainRing();
   if (now - sStatsAt >= kStatsPeriodMs) {
     sStatsAt = now;
     emitStats(millis());

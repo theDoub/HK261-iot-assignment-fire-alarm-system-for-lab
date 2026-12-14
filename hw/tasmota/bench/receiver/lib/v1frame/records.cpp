@@ -24,8 +24,10 @@ bool appendf(char* out, size_t cap, size_t* used, const char* fmt, ...) {
 bool formatRxRecord(const Frame& f, uint32_t atMs, uint32_t gapMs, bool ahtNew, char* out,
                     size_t cap) {
   size_t used = 0;
-  if (!appendf(out, cap, &used, "{\"ev\":\"rx\",\"at\":%lu,\"boot\":\"%s\",\"seq\":%lu,\"gapMs\":%lu",
-               (unsigned long)atMs, f.boot, (unsigned long)f.seq, (unsigned long)gapMs))
+  if (!appendf(out, cap, &used,
+               "{\"ev\":\"rx\",\"at\":%lu,\"boot\":\"%s\",\"seq\":%lu,\"ms\":%lu,\"gapMs\":%lu",
+               (unsigned long)atMs, f.boot, (unsigned long)f.seq, (unsigned long)f.ms,
+               (unsigned long)gapMs))
     return false;
   if (f.hasSmoke) {
     if (!appendf(out, cap, &used, ",\"smoke\":%ld", (long)f.smokeMv)) return false;

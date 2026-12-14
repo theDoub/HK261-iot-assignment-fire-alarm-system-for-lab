@@ -9,11 +9,11 @@
 namespace rx {
 
 // One line per accepted frame, for matching (boot, seq) against MQTT tele/lab_node1/SENSOR:
-//   {"ev":"rx","at":1234,"boot":"7ab032cf","seq":42,"gapMs":1000,"smoke":420,"ahtMs":40000,
-//    "ahtNew":true,"temperature":31.5,"humidity":55.0}
-//   {"ev":"rx","at":2234,"boot":"7ab032cf","seq":43,"gapMs":1000,"smokeFault":"invalid"}
-// at and gapMs are the receiver's own clock; smokeFault marks a sensor the sender could not use on
-// a working link, which a missing peer never reports.
+//   {"ev":"rx","at":1234,"boot":"7ab032cf","seq":42,"ms":42000,"gapMs":1000,"smoke":420,
+//    "ahtMs":40000,"ahtNew":true,"temperature":31.5,"humidity":55.0}
+//   {"ev":"rx","at":2234,"boot":"7ab032cf","seq":43,"ms":43000,"gapMs":1000,"smokeFault":"invalid"}
+// at and gapMs use the receiver's clock; ms and ahtMs use the sender's clock. smokeFault marks a
+// sensor the sender could not use on a working link, which a missing peer never reports.
 bool formatRxRecord(const Frame& f, uint32_t atMs, uint32_t gapMs, bool ahtNew, char* out,
                     size_t cap);
 

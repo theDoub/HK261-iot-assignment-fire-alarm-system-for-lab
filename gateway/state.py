@@ -11,20 +11,32 @@ from desired_state import DesiredAlarm
 from parsers import Node2State, TasmotaReading, is_valid_revision
 
 
+SMOKE_STALE_SEC = 15  # Three missed five-second publications, independent of actuator status.
+
+
+def _newer(value: int, previous: int) -> bool:
+    return 0 < (value - previous) % 2**32 < 2**31
+
+
 class GatewayState:
     def __init__(self, config: GatewayConfig, clock: Callable[[], float] = time.monotonic) -> None:
         self._lock = threading.Lock()
         self._clock = clock
         self._config = config
         self._started_at = clock()
+        self._boot: str | None = None
+        self._retired_boots: set[str] = set()
+        self._seq = 0
+        self._last_node1_at: float | None = None
         self._reading: TasmotaReading | None = None
+        self._aht: TasmotaReading | None = None
+        self._aht_ms: int | None = None
         self._last_temp_at: float | None = None
         self._new_temp = False
         self._temp_fault = False
         self._node1_online = False
         self._node2_state: Node2State | None = None
         self._last_node2_at: float | None = None
-        self._sample_id: str | None = None
         self._new_smoke = False
         self._node2_online: bool | None = None
         self._coreiot_connected = False
@@ -53,13 +65,50 @@ class GatewayState:
     def set_node1_online(self, online: bool) -> None:
         with self._lock:
             self._node1_online = online
+            if not online:
+                # Keep the identifiers so reconnect cannot replay pre-outage samples.
+                self._reading = self._aht = None
+                self._new_temp = self._new_smoke = False
 
     def update_node1_reading(self, reading: TasmotaReading) -> None:
         with self._lock:
-            self._reading = reading
-            self._last_temp_at = self._clock()
-            self._new_temp = True
+            if reading.boot == self._boot:
+                if not _newer(reading.seq, self._seq):
+                    return
+            else:
+                if reading.boot in self._retired_boots:
+                    return
+                if self._boot is not None:
+                    self._retired_boots.add(self._boot)
+                self._boot = reading.boot
+                self._aht_ms = None
+
+            now = self._clock()
+            self._seq = reading.seq
             self._node1_online = True
+            self._last_node1_at = now
+            self._reading = reading
+            self._new_smoke = reading.smoke is not None
+            stamp = reading.aht_ms
+            if stamp is None:
+                self._aht = None
+                self._new_temp = False
+            elif self._aht_ms is None or _newer(stamp, self._aht_ms):
+                self._aht_ms = stamp
+                self._aht = reading
+                # Only compare sender times with each other, including across millis() wrap.
+                self._last_temp_at = now - ((reading.ms - stamp) % 2**32) / 1000
+                self._new_temp = True
+
+    def _fresh_aht(self, now: float) -> TasmotaReading | None:
+        if self._last_temp_at is None or now - self._last_temp_at >= min(30, self._config.temp_fault_timeout_sec):
+            return None
+        return self._aht
+
+    def _fresh_snapshot(self, now: float) -> TasmotaReading | None:
+        if self._last_node1_at is None or now - self._last_node1_at > SMOKE_STALE_SEC:
+            return None
+        return self._reading
 
     def evaluate_temp_fault(self, now: float) -> tuple[bool, bool]:
         with self._lock:
@@ -73,17 +122,10 @@ class GatewayState:
         with self._lock:
             was_online = self._node2_online
             self._node2_online = online
-            if not online:
-                self._new_smoke = False
             return online and not was_online
 
     def update_node2_state(self, state: Node2State) -> None:
-        """Store a board report; actuator-only republishes keep the last sample's identity."""
         with self._lock:
-            # A repeated sampleId is an actuator-only republish: same ADC sample, no new smoke.
-            if state.sample_id is None or state.sample_id != self._sample_id:
-                self._sample_id = state.sample_id
-                self._new_smoke = True
             self._node2_state = state
             self._last_node2_at = self._clock()
             if self._node2_online is None:
@@ -187,21 +229,17 @@ class GatewayState:
         """
         with self._lock:
             values: dict[str, Any] = {}
-            smoke_fresh = self._new_smoke and bool(self._node2_online) and self._node2_is_fresh(now)
-            temp_fresh = (self._new_temp and self._reading is not None and self._last_temp_at is not None
-                          and now - self._last_temp_at < self._config.temp_fault_timeout_sec)
-            if temp_fresh:
-                values["temperature"] = self._reading.temperature
-                if self._reading.humidity is not None:
-                    values["humidity"] = self._reading.humidity
-            if smoke_fresh:
-                smoke = self._node2_state.smoke if self._node2_state is not None else None
-                if smoke is not None:
-                    values["smoke"] = smoke
+            aht = self._fresh_aht(now)
+            reading = self._fresh_snapshot(now)
+            if self._new_temp and aht is not None:
+                values["temperature"] = aht.temperature
+                values["humidity"] = aht.humidity
+            if self._new_smoke and reading is not None:
+                values["smoke"] = reading.smoke
             self._new_temp = self._new_smoke = False
             if values:
                 values["sampleTs"] = sample_ts
-            return values, {"tempValid": temp_fresh, "smokeValid": smoke_fresh}
+            return values, {"tempValid": "temperature" in values, "smokeValid": "smoke" in values}
 
     def _alarm_active(self) -> bool:
         return self._desired.active or (self._node2_state is not None and self._node2_state.fire_status != "NORMAL")
@@ -230,22 +268,24 @@ class GatewayState:
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             now = self._clock()
-            reading, n2 = self._reading, self._node2_state
+            reading = self._fresh_snapshot(now)
+            aht = self._fresh_aht(now)
+            n2 = self._node2_state
             return {
                 "coreiotConnected": self._coreiot_connected,
                 "alarmActive": self._alarm_active(),
                 **self._ack_snapshot(now),
                 "node1": {
                     "online": self._node1_online,
-                    "temperature": reading.temperature if reading and not self._temp_fault else None,
-                    "humidity": reading.humidity if reading and not self._temp_fault else None,
+                    "temperature": aht.temperature if aht else None,
+                    "humidity": aht.humidity if aht else None,
+                    "smoke": reading.smoke if reading else None,
+                    "smokeFault": reading.smoke_fault if reading else None,
                     "sensorFault": self._temp_fault,
-                    "lastSeenAgoSec": _age(now, self._last_temp_at),
+                    "lastSeenAgoSec": _age(now, self._last_node1_at),
                 },
                 "node2": {
                     "online": bool(self._node2_online),
-                    "smoke": n2.smoke if n2 else None,
-                    "rawSmoke": n2.raw_smoke if n2 else None,
                     "buzzerStatus": n2.buzzer_status if n2 else False,
                     "ledStatus": n2.led_status if n2 else False,
                     "fireStatus": n2.fire_status if n2 else "UNKNOWN",

@@ -1,8 +1,16 @@
-# Temperature node: custom Tasmota build and MQTT contract
+# Sensor node: custom Tasmota build, ESP-NOW and MQTT contract
 
-Board #1 publishes room temperature and humidity to the laptop broker every 5 s.
-This guide covers the build, the flash, the on-device configuration, and the MQTT
-contract that the gateway depends on.
+Board #1 runs the custom Tasmota image. It publishes one snapshot of the AM2301B
+temperature and humidity and the SEN0570 smoke channel to the laptop broker every
+5 s, and sends the same snapshot over encrypted ESP-NOW once per second. This
+guide covers the build, the flash, the on-device configuration, and the wire and
+MQTT contracts that the receiver and the gateway depend on.
+
+The bench layout is not the production layout. Production keeps the SEN0570 on
+Board #2's ADC and Board #2 keeps its alarm role. Only an isolated, supervised
+bench run moves the sensor to Board #1 to exercise the Tasmota driver; power down
+before rewiring and restore the previous wiring before the board returns to
+service. Nothing here authorizes retiring Board #2's ADC.
 
 The command lines themselves live in [`../hw/tasmota/setup-commands.txt`](../hw/tasmota/setup-commands.txt). Paste
 them one at a time and replace every `<PLACEHOLDER>` first. The build script is
@@ -48,7 +56,13 @@ Install PlatformIO and Python with `cryptography>=42`. The script defaults to
 the Python beside `pio`. To use a separate environment, set `CA_PYTHON` to its
 Python executable. Run from the repository root.
 
+Set `FIRE_ADC_GPIO` to the verified free ADC1 GPIO before building. The script
+refuses to run without it and accepts only GPIO1–GPIO10; do not guess the value
+or reuse a pin another component owns. The pin is compiled in, so it is not a
+console command and a flash with the wrong pin cannot be corrected on the device.
+
 ```sh
+export FIRE_ADC_GPIO=<VERIFIED_ADC1_GPIO>
 ./hw/tasmota/build.sh
 ```
 
@@ -124,6 +138,7 @@ patches that went into it (one example shown):
 ```text
 firmware: .../hw/tasmota/dist/tasmota32s3.factory.bin
 sha256:   <HASH>
+pair header sha256: <HEADER_HASH>
 patch:    .../hw/tasmota/patches/aht2x-fresh-sample.patch
 sha256:   <PATCH_HASH>
 ```
@@ -136,7 +151,7 @@ another run:
 |---|---|
 | TO RECORD AFTER BUILD | TO RECORD AFTER BUILD |
 
-If the build fails, follow section 11 before changing anything.
+If the build fails, follow section 12 before changing anything.
 
 ## 3. Flash over native USB
 
@@ -167,12 +182,15 @@ Join it, open `http://192.168.4.1`, select the hotspot, and enter its password.
 The board reboots and joins the network.
 
 Do this where nobody else is watching: the access point is unencrypted, and
-anyone can connect while it is up. Section 10 gives the better route.
+anyone can connect while it is up. Section 11 gives the private serial route.
 
-## 5. I2C pin assignment
+## 5. Pin assignment: I2C and the smoke ADC
 
-The design candidate is SDA on `GPIO11` and SCL on `GPIO12`. The header labels
-on the YoloUNO silkscreen are not raw GPIO numbers, so confirm them first:
+The design candidates are I2C SDA on `GPIO11` and I2C SCL on `GPIO12`; the
+SEN0570 analogue output goes to a free ADC1 pin, provisionally the `A0` header
+on `GPIO1`. The header labels on the YoloUNO silkscreen are not raw GPIO numbers,
+and `A0` is not automatically `GPIO1`. Confirm every connection against the
+board first:
 [`../hw/hardware_docs/pin_mapping/README.txt`](../hw/hardware_docs/pin_mapping/README.txt) lists the candidates and the
 "TO VERIFY" lines that must be filled in from the board.
 
@@ -182,8 +200,16 @@ Web UI route: **Configuration → Configure Module**, set the SDA GPIO to
 Console route: run `GPIOs` to see the component names and their numeric IDs,
 then send command 2 in [`../hw/tasmota/setup-commands.txt`](../hw/tasmota/setup-commands.txt) with those numbers.
 
+The smoke pin is different: it is fixed at build time with `FIRE_ADC_GPIO` and
+must stay unassigned in Tasmota. Do not assign it to `ADC Input` or to any other
+component — the driver refuses to sample a pin that Tasmota already owns, and a
+second `ADC Input` reader would sample the same channel. The pin must be ADC1
+because ADC2 (GPIO11–GPIO20) cannot be read while Wi-Fi is on; the I2C pins are
+inside that range but carry digital I2C, which is fine.
+
 Do not assign GPIO0, GPIO3, GPIO19, GPIO20, GPIO45, GPIO46, GPIO26–GPIO32 or
-GPIO35–GPIO37; the pin map explains why.
+GPIO35–GPIO37; the pin map explains why. Power down before changing any wiring,
+and keep SEN0570 on 3.3 V with a common ground to the board, never 5 V.
 
 ## 6. `I2CScan` and `I2CDriver43`
 
@@ -237,7 +263,20 @@ Enabling the rule does not start its timer: only the `System#Boot` trigger does,
 and that fires at boot. Until the reboot, the node publishes at the 10 s
 `TelePeriod` fallback. `TelePeriod 10` stays as the fallback cadence if the rule
 is lost. After the reboot, confirm on the console that `SENSOR` messages appear
-about every 5 s.
+about every 5 s. A `SENSOR` message now appears on every rule tick even when the
+AHT is missing, because the smoke `Fire` object is appended independently.
+
+### Warm-up
+
+The smoke channel is held invalid for five minutes after every boot. The driver
+also restarts that window when an entire sampling batch is empty (all ten reads
+failed or returned zero), which is treated as possible sensor power loss. Expect
+`"smokeFault":"warming"` and no `smoke` value for the first five minutes; do not
+compare readings, thresholds or alarms against a baseline before the window ends.
+An empty sampling batch restarts the window automatically, but a floating input
+does not: after a known sensor power interruption, power-cycle the board once
+the sensor is restored and let the full window run again. Rewire with the power
+off.
 
 ### Trust, time and reconnects
 
@@ -269,17 +308,19 @@ timeout and a 1 s MQTT socket timeout. These synchronous waits can introduce
 jitter; none is an end-to-end outage bound. On hardware, measure time to first
 valid frame, frame count and longest gap with time unavailable, broker unreachable,
 wrong CA and name mismatch, then measure recovery with a valid broker. Use the
-[Phase 1 radio gate](../plans/261214-0351-t01-tasmota-espnow-mqtt/phase-01-start.md#exit-gate)
+[receiver timing and evidence list](../hw/tasmota/bench/receiver/README.md#open-physical-evidence)
 before tuning timeouts. No failed check should lead to plaintext or fingerprint enrollment.
 
 ### Enroll and verify the encrypted peer
 
-Keep smoke on Board #2 throughout the bench gate. Use an isolated supervised
-bench with a fixed 2.4 GHz channel. Start the local broker and gateway, provision
-the receiver with its own `bench_node2` login, and verify both station MACs
-against the physical boards. The hotspot can be offline if local time and the
-broker are available. An empty sender logs `FIR: unpaired` and sends no radio frames.
-Sensor reporting remains independent of pairing.
+Production smoke stays on Board #2. Only the isolated bench run temporarily
+moves SEN0570 to Board #1; restore the previous wiring before either board
+returns to service. Use an isolated supervised bench with a fixed 2.4 GHz
+channel. Start the local broker and gateway, provision the receiver with its
+own `bench_node2` login, and verify both station MACs against the physical
+boards. The hotspot can be offline if local time and the broker are available.
+An empty sender logs `FIR: unpaired` and sends no radio frames. Sensor reporting
+remains independent of pairing.
 
 From `gateway/`, run `python pairing.py status`. Check both recent stations,
 then run `python pairing.py approve --channel N` with the actual AP channel
@@ -296,6 +337,19 @@ then every 20 seconds, including while active. The advertised generation is
 the active one, initially zero. The gateway sends compact JSON. The driver
 consumes pairing traffic before logging, command dispatch and rules. Never
 inspect config with a monitor, enable packet dumps or forward pairing data.
+
+### Channel policy
+
+- While associated, both boards use the AP's current channel. The sender
+  registers the peer with channel 0 so the peer follows the station; never force
+  a different channel while associated.
+- Between bounded reconnect scans a disconnected sender returns to the approved
+  fallback channel stored with the pair. The receiver gives it 3 s of dwell on
+  that channel. A changed AP channel is a separate test; it is not corrected by
+  forcing the sender.
+- The channel comes from gateway approval (`approve --channel N` / `rotate
+  --channel N`), not from a console command. A missing AP and a stopped broker
+  are different tests: the first changes the channel path, the second does not.
 
 ### Interruption, rotation and revocation
 
@@ -330,13 +384,50 @@ inspect config with a monitor, enable packet dumps or forward pairing data.
 Run the [host checks](../hw/tasmota/tests/fire-pair-test.cpp) from the repo root
 with `c++ -std=c++17 hw/tasmota/tests/fire-pair-test.cpp -o /tmp/fire-pair-test && /tmp/fire-pair-test`.
 These exercise the [parser and journal](../hw/tasmota/fire-pair.h) with an
-anonymous file. Test actual NVS power cuts, wrong credentials, recovery,
-offline boots and receiver delivery separately on hardware.
+anonymous file. The snapshot encoder and warm-up rules have their own host
+check in `hw/tasmota/tests/fire-snapshot-test.cpp`; it includes the patched
+`fire-snapshot.h`, so compile it with asserts enabled and
+`-I "$TASMOTA_SRC/tasmota/tasmota_xx2c_global"` after applying the sender
+patch. Test actual NVS power cuts, wrong credentials, recovery, offline boots
+and receiver delivery separately on hardware.
 
-## 8. MQTT contract for the gateway
+## 8. Wire and MQTT contracts
+
+The radio frame and the MQTT `SENSOR` object carry the same snapshot. Values
+below illustrate the schema; they are not measurements.
+
+### One snapshot, two transports
+
+- The node captures a snapshot once per second: smoke average, latest valid AHT
+  values, validity, measurement times and identifiers, taken together. Radio
+  sends the latest snapshot every second even when a sensor is unavailable.
+- `seq` advances once per snapshot capture, not per send attempt. A missed frame
+  is replaced by the next snapshot, so the receiver sees gaps and MQTT can skip
+  `seq` values. Never assume every `seq` reaches either transport.
+- `ms` and `ahtMs` are the sender's monotonic milliseconds, not Unix time.
+  `ahtMs` changes only when a conversion succeeds; a repeated `ahtMs` is not a
+  new temperature. The AHT driver starts a conversion every 5 s and reads it on
+  the next tick, so fresh values arrive at that cadence without a second reader.
+  A short read or a busy result is a failed sample and does not refresh `ahtMs`;
+  values hard-expire 30 s after the last success.
+- `boot` is eight random lowercase hexadecimal digits generated at boot. A new
+  boot resets history; late frames from the previous boot are rejected.
+
+Radio frame (at most 250 bytes UTF-8, no terminating NUL):
+
+```json
+{"v":1,"boot":"7ab032cf","seq":42,"ms":42000,"smoke":420,"ahtMs":40000,"temperature":31.50,"humidity":55.00}
+```
+
+An unavailable smoke channel replaces `smoke` with `smokeFault` on both
+transports. The radio frame may omit `ahtMs`, `temperature` and `humidity`.
+
+### MQTT contract for the gateway
 
 This is the contract the gateway must implement; it does not need to know how
-the node is configured.
+the node is configured. See section 10 for the bench acceptance that exercises
+it and [`../hw/hardware_docs/calibration/README.txt`](../hw/hardware_docs/calibration/README.txt)
+for the threshold record.
 
 - **Subscribe to `tele/lab_node1/SENSOR` exactly.** Do not subscribe to
   `tele/+/SENSOR`: the gateway expects measurements from this node only.
@@ -349,20 +440,35 @@ the node is configured.
 TO CAPTURE ON HARDWARE
 
 Record one complete SENSOR line from the authenticated subscription in section 9.
-
-Expected shape: a Time field, exactly one sensor object whose key names the
-driver and address, that object holding Temperature and Humidity, and a
-TempUnit field. The sensor object key for this driver is NOT verified, so do
-not rely on its name.
+Expected shape: a Time field, a nested Fire object (below), and, while the AHT
+sample is fresh, one sensor object whose key names the driver and address, that
+object holding Temperature and Humidity, plus a TempUnit field. The sensor
+object key for this driver is NOT verified, so do not rely on its name.
 ```
 
-- **Fresh readings only.** The firmware publishes `Temperature` and
-  `Humidity` only for a complete sample taken within the last 30 s. After 30 s
-  without a valid sample, for example when the sensor is unplugged or its
-  I²C bus fails, the node stops publishing `tele/lab_node1/SENSOR` entirely:
-  Tasmota sends a `SENSOR` message only when a driver added sensor data, and
-  this sensor is the only one. `STATE` messages and the `Online` LWT continue,
-  so the node still looks online.
+MQTT `Fire` object, appended to every `SENSOR` message:
+
+```json
+"Fire":{"v":1,"boot":"7ab032cf","seq":42,"ms":42000,"smoke":420,"ahtMs":40000}
+```
+
+- Smoke is sourced only from `Fire.smoke`, independently of AHT. The MQTT
+  `Fire` object does not repeat temperature or humidity; the driver object
+  carries them and must be aligned with the same `ahtMs` snapshot.
+- `ahtMs` is omitted when no AHT sample is fresh. `smoke` is omitted and one of
+  `"smokeFault":"warming"`, `"invalid"` or `"saturated"` is present instead.
+  An over-range signal is a fault that needs attention, not an all-clear, and a
+  detected fault is not the same condition as loss of radio contact.
+- **SENSOR keeps publishing without AHT.** The `Fire` object is appended
+  during normal sensor serialization, so a message arrives roughly every 5 s
+  even when the AHT is unplugged or stale. Tasmota does not stop `SENSOR`
+  because the temperature driver has nothing fresh to add. `STATE` and LWT
+  traffic is unaffected. A message with no driver object does not mean the node
+  is offline; it means no fresh temperature sample exists.
+- **Fresh readings only.** `Temperature` and `Humidity` appear only for a
+  complete sample taken within the last 30 s. After 30 s without a valid
+  sample, the driver object disappears and the node keeps sending `Fire`
+  alone. A repeated `ahtMs` is not a new measurement. `LWT` stays `Online`.
 - **Parsing rule (gateway side).** Parse the JSON, then read `Temperature`
   and `Humidity` from the **first object other than `Global` that contains a
   `Temperature` member**. `Global` is a reserved object that Tasmota fills
@@ -371,16 +477,17 @@ not rely on its name.
   because its values can be up to five minutes old. Provisioning sets
   `SetOption2 0`, and 0 is the firmware default, but the gateway must not
   depend on it. Do not hard-code the sensor object key (`AHT2X`,
-  `AHT2X-0x38` or another variant are all possible). A `SENSOR` message with
-  no such object carries no reading; apply the timeout rule below to it.
+  `AHT2X-0x38` or another variant are all possible).
 - **No `Temperature` for more than 30 s is a sensor fault.** When no
   `SENSOR` message carrying `Temperature` has arrived for more than 30 s,
-  raise a sensor fault for the node. This covers both a missing `SENSOR`
-  message and a `SENSOR` message without a `Temperature`. Do not repeat,
-  interpolate or zero-fill the last value, and do not report it as a normal
-  reading. A reading that returns ends the fault; nothing needs to be reset.
-- `TempUnit` is `C`; treat a message with any other unit as malformed rather
-  than converting it silently.
+  raise a temperature fault for the node. This covers both a missing driver
+  object and a message that carries `Fire` alone. Do not repeat, interpolate
+  or zero-fill the last value, and do not report it as a normal reading. A
+  reading that returns ends the fault; nothing needs to be reset. Keep this
+  separate from a smoke fault and from radio loss.
+- `TempUnit` is `C` when present; treat a message with any other unit as
+  malformed rather than converting it silently. A smoke-only message has no
+  `TempUnit` and must still be accepted for its `Fire` object.
 
 ## 9. Verification from the laptop
 
@@ -403,9 +510,12 @@ Expected:
 
 - one retained `tele/lab_node1/LWT Online` right after subscribing, then no
   `Offline` while the board stays powered;
-- a `tele/lab_node1/SENSOR` message roughly every 5 s, never more than 10 s
-  apart;
-- plausible room values, about 20–35 °C.
+- a `tele/lab_node1/SENSOR` message every 5 s; in steady state the interval
+  stays inside the current T12 window of 4–7 s, and a gap of 5 s or more is
+  recorded as a missed tick;
+- plausible room values, about 20–35 °C once the five-minute warm-up is over;
+- a `Fire` object with an integer `smoke` value in mV, or a `smokeFault`,
+  never a zero or last-known substitute.
 
 Access control is part of the acceptance run, not an optional hardening:
 `mosquitto_sub` without credentials must be refused, and the `monitor` login
@@ -420,8 +530,115 @@ the repository. Note also that `*.log` is gitignored while plain `.txt` is not;
 keep captured evidence out of both unless it is sanitized.
 
 Keep a timestamped capture of that output as evidence for the acceptance run.
+Capture the receiver's own stdout at the same time. Compare the two by
+`(boot, seq)` with
+`python3 hw/tasmota/bench/receiver/tools/compare_rx_mqtt.py`, and read the
+result with these rules:
 
-## 10. Wi-Fi provisioning: prefer the serial console
+- The radio sends every second and MQTT every five. The peer therefore has
+  extra frames by design. Match only snapshots that were actually published to
+  MQTT, and count unmatched radio frames separately from missed publications.
+- On the MQTT side, exclude `Global` and read smoke only from `Fire`; the
+  receiver's `ahtNew` marks a distinct conversion, and a repeated `ahtMs` does
+  not.
+- Smoke has no tolerance and is compared exactly. AHT is compared within half a
+  display step. Acceptance needs three distinct AHT conversions across three
+  healthy five-second publications on both sides, before and after a broker
+  outage. During the outage, prove sampling only from the receiver; missing
+  MQTT traffic is not evidence of a stopped sensor.
+
+`python3 hw/tasmota/bench/receiver/tools/compare_rx_mqtt.py --self-test` checks
+the comparison itself and needs no hardware.
+
+## 10. Bench acceptance
+
+Run this only on the isolated bench, after the receiver is paired and the laptop
+broker is up. The production layout does not change: the smoke input stays on
+Board #2 and Board #2 keeps its alarm role. Move the SEN0570 to Board #1 only
+for this run, power down before rewiring, and restore the previous wiring
+before the board returns to service.
+
+Record the identity of the build that is actually flashed before starting:
+
+| Item | Value |
+|---|---|
+| Board #1 revision and verified header labels | NOT RECORDED |
+| `tasmota32s3.factory.bin` SHA-256 | NOT RECORDED |
+| `aht2x-fresh-sample.patch` SHA-256 | NOT RECORDED |
+| `firealarm-node.patch` SHA-256 | NOT RECORDED |
+| `mqtt-tls.patch` SHA-256 | NOT RECORDED |
+| `FIRE_ADC_GPIO` used | NOT RECORDED |
+| Calibration and threshold record | [`../hw/hardware_docs/calibration/README.txt`](../hw/hardware_docs/calibration/README.txt), no measurements yet |
+
+Mark the node **bench verified** only when every row below passes. Record
+timestamps and outcomes here; never credentials, keys or private MAC material.
+Repeat the radio rows with both sensors active. Check sampling during outages
+from the receiver, not from missing MQTT traffic.
+
+| Test | Required evidence | Result |
+|---|---|---|
+| Healthy after warm-up, five minutes | `I2CScan` finds `0x38`; no resets; at least 57 accepted peer frames per 60 s and no gap of 5 s or longer in each minute; MQTT intervals inside 4–7 s; at least 10 snapshots matched across both transports | NOT RUN |
+| AHT fails or is unplugged | No new `ahtMs`; stale temperature and humidity disappear by the first publication at or after 30 s; smoke stays live with no `TempUnit`; record whether reconnection needs a reboot | NOT RUN |
+| ADC invalid, warming or saturated | No false zero or stale mV; AHT continues; a valid fresh sample returns after recovery and five-minute warm-up; `smokeFault` names the condition | NOT RUN |
+| Broker stopped, laptop powered off, hotspot up | Peer delivery continues for 60 s; restore the broker, observe fresh MQTT and no replay burst | NOT RUN |
+| AP off, cold start without AP, AP returns on another channel | Steady-state targets met; maximum gaps, fault indications and reacquisition times logged; both paths recover within 30 s of AP and broker availability without reboot | NOT RUN |
+| Sender reset, peer off, incorrect key | New boot identity after reset, no stale readings during warm-up; a dead peer does not block MQTT; wrong-key frames never reach the application | NOT RUN |
+| Gateway offline or invalid broker certificate | Paired boards reboot and keep encrypted radio from flash; no plaintext fallback or lost pairing; verified TLS restored and telemetry resumes | NOT RUN |
+
+### Threshold evidence
+
+Record the smoke threshold in the calibration file, not here. It must be a
+measured mV value agreed with the Arduino firmware and the T12 rule chain;
+`400 mV` in `hw/firmware/include/config.h` and
+`CoreIOT/fire_alarm_detection.json` is provisional and must not be described as
+measured. The driver reports the average of up to ten valid readings, excludes
+failed and zero reads, and flags saturation at raw `4095` or about `3100 mV` at
+12 dB attenuation (`ADC_ATTEN_DB_12` in the Tasmota driver, `ADC_11db` in the
+Arduino core, which is the same setting). Do not convert to ppm and do not
+treat clipping as clean air. A bench voltage injection proves the electronics
+only; sensor sensitivity needs an approved stimulus.
+
+### Evidence gaps
+
+These are open at this revision; none is a pass:
+
+- Header labels and GPIO numbers are still "TO VERIFY" in the pin map.
+- No verified `FIRE_ADC_GPIO`; the accepted build was exercised with a
+  disposable compile-only pin, not a board measurement.
+- The AHT sensor object key in `SENSOR` is still unverified.
+- No calibration baseline, controlled readings, peak, recovery or clipping
+  measurement exists.
+- No flashed-image hash or capture pair has been recorded.
+- All rows above, and the receiver's pairing, cold-boot, rotation and
+  replacement checks, remain unrun on hardware.
+- A disconnected analogue input can float into a plausible range. Until a
+  hardware diagnostic distinguishes that from a real signal, do not claim
+  cable-fault detection.
+- T12 still applies the provisional threshold and the current chain's
+  partial-record behaviour is pending; no cloud threshold is verified.
+
+### Outage and recovery checks
+
+Stop the broker and power the laptop off while the hotspot stays up: the
+receiver must keep showing accepted frames for 60 s, and new AHT conversions
+must appear on the peer alone. Restore the broker: fresh MQTT data arrives with
+no backlog burst, because the node has no replay queue. With the AP off, cold
+boot both boards: the encrypted pair loads from flash, and both paths must
+recover within 30 s of the AP and broker returning, without a reboot and
+without a plaintext fallback. A missing AP and a stopped broker are different
+tests and must be recorded separately.
+
+### Rollback
+
+If any row fails, stop the demonstration. Power down, restore the original
+wiring, both previous firmware and configuration pairs, the gateway contract
+and the cloud threshold. Verify fresh smoke on `lab/node2/state`, the T01
+temperature and the original local fallback before resuming. Never run a mixed
+deployment, and never report an untested fallback as operational. The root
+guide, system design, Arduino guide and gateway guide keep describing the
+production layout until a supervised cutover is approved.
+
+## 11. Wi-Fi provisioning: prefer the serial console
 
 The serial console keeps the password off the air, but not out of sight:
 Tasmota logs every command typed into the serial console at INFO level before
@@ -461,14 +678,15 @@ baud (reconnect the port if it disappeared), and send `Password3`. After
 `Password3` the board restarts and joins the network.
 
 The open access point in section 4 is the alternative when the serial console is
-not available. It is equally functional and less private.
+not available. It is equally functional and less private. Section 11 has the
+private serial route for a board that is already on the network.
 
 Either way the credentials stay in the device's flash. Never put them in a
 tracked file, and never commit a Tasmota config backup (`.dmp`), which contains
 credentials. A hotspot that is 2.4 GHz only is fine; the
 ESP32-S3 has no 5 GHz radio.
 
-## 11. Troubleshooting and fallback routes
+## 12. Troubleshooting and fallback routes
 
 | Symptom | Response |
 |---|---|
@@ -480,7 +698,7 @@ ESP32-S3 has no 5 GHz radio.
 | No `SENSOR` at all, console shows `MQT: ... failed` | Check that the broker is running with [`../gateway/mosquitto.conf`](../gateway/mosquitto.conf), time and both SANs are correct, `MqttPort` is `8883`, and the board has the `node1` login. Do not re-enter the password with the unmasked command. |
 | Messages at 10 s, not 5 s | The rule is disabled, was lost, or was enabled without a reboot. Send `Rule1 1`, reboot the board so `System#Boot` arms the timer, then check that `Rule1` prints the rule back. |
 
-## 12. Security notes
+## 13. Security notes
 
 - MQTT TLS does not protect the HTTP web console. Restrict management access
   on the hotspot and use private USB for provisioning. Keep the broker bound

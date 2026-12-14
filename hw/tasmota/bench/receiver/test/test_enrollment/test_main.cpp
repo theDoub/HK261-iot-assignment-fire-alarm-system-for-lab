@@ -7,6 +7,7 @@
 #include <unity.h>
 
 #include <enrollment.h>
+#include <radio_session.h>
 
 namespace {
 
@@ -345,6 +346,86 @@ struct TestDisk {
   }
 };
 
+void test_rotation_fences_queued_and_inflight_frames_even_with_the_same_mac() {
+  const uint8_t mac[] = {2, 1, 2, 3, 4, 5};
+  const uint8_t oldFrame[] = {'o'};
+  const uint8_t freshFrame[] = {'n'};
+  rx::RadioSession radio;
+  TEST_ASSERT_TRUE(radio.replace(1, mac, [] { return true; }));
+  const auto oldTicket = radio.ticket();
+  rx::Frame sample;
+  std::strcpy(sample.boot, "00000001");
+  sample.seq = 8;
+  sample.hasAht = true;
+  sample.ahtMs = 6000;
+  TEST_ASSERT_TRUE(radio.peer().accept(sample, 7000) == rx::Reject::None);
+  TEST_ASSERT_TRUE(radio.push(oldTicket, mac, oldFrame, sizeof oldFrame, 8000) == rx::Reject::None);
+
+  TEST_ASSERT_FALSE(radio.replace(2, mac, [&] {
+    TEST_ASSERT_FALSE(radio.ready(1));
+    TEST_ASSERT_FALSE(radio.ready(2));
+    return false;
+  }));
+  TEST_ASSERT_FALSE(radio.ready(1));
+  TEST_ASSERT_FALSE(radio.ready(2));
+  TEST_ASSERT_FALSE(radio.peer().peerLive(8001));
+  TEST_ASSERT_EQUAL_UINT32(0, radio.peer().peerAgeMs(8001));
+
+  TEST_ASSERT_TRUE(radio.replace(2, mac, [&] {
+    TEST_ASSERT_FALSE(radio.ready(2));
+    return true;
+  }));
+  TEST_ASSERT_TRUE(radio.ready(2));
+  radio.push(oldTicket, mac, oldFrame, sizeof oldFrame, 8000);
+  TEST_ASSERT_TRUE(radio.push(radio.ticket(), mac, freshFrame, sizeof freshFrame, 9000) ==
+                   rx::Reject::None);
+  unsigned seen = 0;
+  radio.drain([&](const char* data, size_t, uint32_t arrivalMs) {
+    TEST_ASSERT_EQUAL_CHAR('n', data[0]);
+    TEST_ASSERT_EQUAL_UINT32(0, radio.peer().peerAgeMs(arrivalMs));
+    bool ahtNew = false;
+    --sample.seq;  // Lower sequence and repeated ahtMs belong to the replacement session now.
+    TEST_ASSERT_TRUE(radio.peer().accept(sample, arrivalMs, &ahtNew) == rx::Reject::None);
+    TEST_ASSERT_TRUE(ahtNew);
+    ++seen;
+  });
+  TEST_ASSERT_EQUAL_UINT(1, seen);
+
+  // A same-generation radio restart does not make a duplicate measurement fresh again.
+  TEST_ASSERT_TRUE(radio.replace(2, mac, [] { return true; }));
+  TEST_ASSERT_TRUE(radio.peer().accept(sample, 10000) == rx::Reject::Duplicate);
+}
+
+void test_rebooted_generation_reacks_only_after_radio_recovery() {
+  TestDisk disk;
+  const auto old = makeRecord(1, 6, 10);
+  const auto next = makeRecord(2, 6, 11);
+  disk.active.write(old);
+  disk.staged.write(next);
+  TEST_ASSERT_TRUE(enroll::persistActivation(disk, &old, next) == enroll::ActivationWrite::Complete);
+  const auto boot = disk.reboot();
+  TEST_ASSERT_TRUE(boot.hasActive);
+  TEST_ASSERT_FALSE(boot.hasStaged);
+  rx::RadioSession radio;
+
+  char text[512];
+  activateJson(text, sizeof text, next.generation, kOtherNonce);
+  const auto cfg = parseOk(text);
+  TEST_ASSERT_TRUE(enroll::decide(cfg, localMac, kNonce, &boot.active, nullptr).reject ==
+                   enroll::Reject::Nonce);
+  const auto decision = enroll::decide(cfg, localMac, kOtherNonce, &boot.active, nullptr);
+  TEST_ASSERT_TRUE(decision.plan == enroll::Plan::AckActive);
+  TEST_ASSERT_FALSE(radio.ready(cfg.generation));
+  TEST_ASSERT_FALSE(radio.replace(boot.active.generation, boot.active.peer, [] { return false; }));
+  TEST_ASSERT_FALSE(radio.ready(cfg.generation));
+  TEST_ASSERT_TRUE(radio.replace(boot.active.generation, boot.active.peer, [] { return true; }));
+  TEST_ASSERT_TRUE(radio.ready(cfg.generation));
+  TEST_ASSERT_FALSE(radio.ready(old.generation));
+  const uint8_t packet[] = {'x'};
+  TEST_ASSERT_TRUE(radio.push(radio.ticket(), old.peer, packet, sizeof packet, 1000) ==
+                   rx::Reject::Peer);
+}
+
 void test_interrupted_stage_preserves_active() {
   TestDisk disk;
   const enroll::Record active = makeRecord(1, 6, 10);
@@ -480,6 +561,8 @@ int main(int, char**) {
   RUN_TEST(test_unpaired_stage_then_activate);
   RUN_TEST(test_same_generation_conflicts);
   RUN_TEST(test_replay_and_older_generation_rejected);
+  RUN_TEST(test_rotation_fences_queued_and_inflight_frames_even_with_the_same_mac);
+  RUN_TEST(test_rebooted_generation_reacks_only_after_radio_recovery);
   RUN_TEST(test_interrupted_stage_preserves_active);
   RUN_TEST(test_replacement_retires_previous_and_blocks_replay_after_reboot);
   RUN_TEST(test_corrupt_active_fails_closed_even_with_same_peer_backup);

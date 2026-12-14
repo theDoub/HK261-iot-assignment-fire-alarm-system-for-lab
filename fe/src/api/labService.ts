@@ -13,13 +13,13 @@ export interface LabLiveState {
     online: boolean;
     temperature: number | null;
     humidity: number | null;
+    smoke: number | null;
+    smokeFault: 'warming' | 'invalid' | 'saturated' | null;
     sensorFault: boolean;
     lastSeenAgoSec: number | null;
   };
   node2: {
     online: boolean;
-    smoke: number | null;
-    rawSmoke: number | null;
     buzzerStatus: boolean;
     ledStatus: boolean;
     fireStatus: string;
@@ -36,13 +36,13 @@ const MOCK_LIVE_STATE: LabLiveState = {
     online: true,
     temperature: 29.5,
     humidity: 60.0,
+    smoke: 120,
+    smokeFault: null,
     sensorFault: false,
     lastSeenAgoSec: 2.1,
   },
   node2: {
     online: true,
-    smoke: 120,
-    rawSmoke: 120,
     buzzerStatus: false,
     ledStatus: false,
     fireStatus: 'NORMAL',

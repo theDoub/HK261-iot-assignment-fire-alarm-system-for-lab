@@ -1,5 +1,7 @@
 # 🔥 Smart Fire Alarm System — Quick Start Guide
 
+> **Phase 3 software, not a deployment guide.** The wiring below describes the legacy setup. This revision expects smoke on Node 1, not Node 2. Do not flash it onto the legacy layout. See the [bench procedure](docs/t01-tasmota-sensor-node.md) before changing hardware. Production enrollment is not enabled in the shipped ACL.
+
 HK261 IoT course project: two YoloUNO (ESP32-S3) boards report room temperature and smoke to a laptop Mosquitto broker, a local Python gateway forwards them to CoreIOT, and a CoreIOT dashboard raises the alarm and can mute the buzzer remotely. The Spring Boot backend and the Expo mobile app are the optional N05 bonus path.
 
 Nothing in this guide is evidence that the hardware path works: the boards, broker, cloud tenant and thresholds still need the acceptance checks listed at the end, on the real hardware.
