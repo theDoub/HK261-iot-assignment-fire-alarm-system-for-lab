@@ -20,6 +20,7 @@ from pathlib import Path
 
 CHAIN_FILE = Path(__file__).with_name('fire_alarm_detection.json')
 NOTIFICATION_NODE = 'Notify Fire Alarm'
+DISCORD_NODE = 'Send Discord Notification'
 
 
 def uuid_arg(value):
@@ -38,28 +39,42 @@ def load_chain():
     return chain, node
 
 
-def patch_chain(chain, notification_node, template_id, target_id):
-    configuration = notification_node.get('configuration')
-    if not isinstance(configuration, dict):
-        raise ValueError(f'{NOTIFICATION_NODE} has no configuration object')
-    configuration['templateId'] = {'entityType': 'NOTIFICATION_TEMPLATE', 'id': template_id}
-    configuration['targets'] = [target_id]
-    info = notification_node.get('additionalInfo')
-    if isinstance(info, dict):
-        info['description'] = (
-            'Sends one notification per Created alarm using the rule-node template '
-            'and tenant notification target provisioned in CoreIOT.'
-        )
+def patch_chain(chain, notification_node, template_id=None, target_id=None, discord_webhook=None):
+    if template_id and target_id:
+        configuration = notification_node.get('configuration')
+        if not isinstance(configuration, dict):
+            raise ValueError(f'{NOTIFICATION_NODE} has no configuration object')
+        configuration['templateId'] = {'entityType': 'NOTIFICATION_TEMPLATE', 'id': template_id}
+        configuration['targets'] = [target_id]
+        info = notification_node.get('additionalInfo')
+        if isinstance(info, dict):
+            info['description'] = (
+                'Sends one notification per Created alarm using the rule-node template '
+                'and tenant notification target provisioned in CoreIOT.'
+            )
+
+    if discord_webhook:
+        nodes = chain.get('metadata', {}).get('nodes', [])
+        discord_node = next((item for item in nodes if item.get('name') == DISCORD_NODE), None)
+        if discord_node is None:
+            raise ValueError(f'{CHAIN_FILE.name} has no {DISCORD_NODE} rule node')
+        d_cfg = discord_node.get('configuration')
+        if not isinstance(d_cfg, dict):
+            raise ValueError(f'{DISCORD_NODE} has no configuration object')
+        d_cfg['restEndpointUrlPattern'] = discord_webhook.strip()
+
     return chain
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--template-id', type=uuid_arg, required=True,
+    parser.add_argument('--template-id', type=uuid_arg, default=None,
                         help='rule-node notification template UUID from CoreIOT')
-    parser.add_argument('--target-id', type=uuid_arg, required=True,
+    parser.add_argument('--target-id', type=uuid_arg, default=None,
                         help='notification target UUID from CoreIOT')
+    parser.add_argument('--discord-webhook', default=None,
+                        help='optional Discord Webhook URL for Send Discord Notification (T13)')
     parser.add_argument('--print-only', action='store_true',
                         help='accepted for compatibility; the script is always offline')
     parser.add_argument('--output', type=Path,
@@ -67,6 +82,11 @@ def main():
     parser.add_argument('--force', action='store_true',
                         help='overwrite an existing --output file')
     args = parser.parse_args()
+
+    if bool(args.template_id) != bool(args.target_id):
+        parser.error('--template-id and --target-id must be provided together')
+    if not args.template_id and not args.discord_webhook:
+        parser.error('provide (--template-id and --target-id) and/or --discord-webhook')
 
     output = args.output or CHAIN_FILE.with_name('fire_alarm_detection.provisioned.json')
     if output.resolve() == CHAIN_FILE.resolve():
@@ -80,7 +100,7 @@ def main():
 
     try:
         chain, notification_node = load_chain()
-        patch_chain(chain, notification_node, args.template_id, args.target_id)
+        patch_chain(chain, notification_node, args.template_id, args.target_id, args.discord_webhook)
         output.write_text(json.dumps(chain, indent=2, ensure_ascii=False) + '\n',
                           encoding='utf-8')
     except (OSError, ValueError) as exc:

@@ -49,3 +49,5 @@ venv/
 .coverage
 htmlcov/
 
+
+CoreIOT/*.provisioned.json

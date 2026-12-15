@@ -55,6 +55,7 @@ class RuleEngine {
     this.clearCount = 0;
     this.updatedCount = 0;
     this.notifications = [];
+    this.restCalls = [];
     this.rpcs = [];
     this.routed = 0;
   }
@@ -75,7 +76,12 @@ class RuleEngine {
     this.routed += 1;
     for (const relation of this._run(node, message, depth)) {
       for (const connection of outbound(index, relation)) {
-        this._route(connection.toIndex, message, depth + 1);
+        const cloned = {
+          msg: JSON.parse(JSON.stringify(message.msg)),
+          metadata: { ...message.metadata },
+          msgType: message.msgType,
+        };
+        this._route(connection.toIndex, cloned, depth + 1);
       }
     }
   }
@@ -143,6 +149,10 @@ class RuleEngine {
       case 'org.thingsboard.rule.engine.notification.TbNotificationNode': {
         this.notifications.push({ device: message.metadata.deviceName, ...configuration, msg: message.msg });
         return [];
+      }
+      case 'org.thingsboard.rule.engine.rest.TbRestApiCallNode': {
+        this.restCalls.push({ url: configuration.restEndpointUrlPattern, method: configuration.requestMethod, msg: message.msg });
+        return ['Success'];
       }
       default:
         throw new Error(`unsupported rule node type in test emulator: ${node.type}`);
@@ -557,6 +567,8 @@ for (const name of ['abnormalCount', 'normalCount', 'fireStatus', 'lastSampleTs'
   oneEpisode({ temperature: 47, smoke: 500 });
   oneEpisode({ temperature: 47, smoke: 500 }, 2);
   assert.equal(engine.notifications.length, 1, 'an episode notifies exactly once');
+  assert.equal(engine.restCalls.length, 1, 'Discord webhook fires exactly once per episode');
+  assert.ok(engine.restCalls[0].msg.content.includes('FIRE_ALARM'), 'Discord alert carries English FIRE_ALARM notice');
   assert.equal(engine.alarmCount, 1);
   assert.ok(engine.updatedCount >= 1, 'later active samples route Updated, never Created');
 
@@ -564,6 +576,7 @@ for (const name of ['abnormalCount', 'normalCount', 'fireStatus', 'lastSampleTs'
   assert.equal(engine.clearCount, 1);
   oneEpisode({ temperature: 47, smoke: 500 });
   assert.equal(engine.notifications.length, 2, 'a new episode notifies once more');
+  assert.equal(engine.restCalls.length, 2, 'Discord webhook fires once more for a new episode');
   assert.equal(engine.alarmCount, 2);
   assert.equal(engine.notifications[1].templateId.id, notificationNode.configuration.templateId.id);
 }
