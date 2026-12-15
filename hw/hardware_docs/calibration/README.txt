@@ -77,8 +77,9 @@ FAULT RULES (MUST MATCH THE FIRMWARE)
 
 - The driver averages up to ten valid readings once per second, excludes
   failed and zero reads, and reports integer mV.
-- An empty batch reports "invalid", or "warming" while the window is active, and
-  restarts the five-minute warm-up because the whole signal may have lost power.
+- An empty batch always reports "invalid", even during warm-up, because the
+  whole signal may have lost power. When the signal returns, the five-minute
+  warm-up restarts from that moment.
 - raw 4095 or about 3100 mV is "saturated", not clean air. An over-range signal
   requires attention.
 - Do not convert to ppm and do not treat clipping or a floating input as a
