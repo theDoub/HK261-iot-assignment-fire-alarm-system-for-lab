@@ -1,6 +1,21 @@
-Tasmota console commands for the temperature node.
-Paste one line at a time into the console (USB serial or the web UI console).
+Tasmota console commands for the sensor node.
+Paste one line at a time. Use private USB serial for all credentials.
 Replace every <PLACEHOLDER> before sending. Nothing here is committed as a real value.
+
+The smoke ADC pin is not set here. It is compiled in with FIRE_ADC_GPIO on the
+build host after the header is verified, and the build refuses to run without
+it. The pin must be a free ADC1 GPIO (1-10) and must stay unassigned in
+Tasmota: never give it "ADC Input" or any other component, or the firealarm
+driver will not sample it. Set it and build from the repository root:
+
+  export FIRE_ADC_GPIO=<VERIFIED_ADC1_GPIO>
+  ./hw/tasmota/build.sh
+
+Smoke stays invalid for five minutes after power-up. Expect
+"smokeFault":"warming" meanwhile; do not record a baseline or tune a threshold
+in that window. After a known sensor power interruption, restore the sensor and
+power-cycle the board so the window runs again; a floating input does not
+restart it by itself.
 
 # 1. Wi-Fi. Provision over the USB serial console, on the laptop itself.
 #    Tasmota logs every command typed into the serial console at INFO level
@@ -42,6 +57,8 @@ WebLog 2
 
 # 2. I2C pins, console route. Confirm the component numbers first: the GPIOs
 #    command lists every assignable component with its number on this board.
+#    Do not assign the smoke ADC pin to any component; it is owned by the
+#    compiled firealarm driver (FIRE_ADC_GPIO), not by "ADC Input".
 Backlog GPIO<SDA_GPIO> <I2C SDA id>; GPIO<SCL_GPIO> <I2C SCL id>
 
 # 3. Scan the I2C bus. The AM2301B answers at 0x38.
@@ -51,9 +68,10 @@ I2CScan
 #    found (another driver may claim the address first).
 I2CDriver43 1
 
-# 5. MQTT credentials first, over private USB serial, before starting or
-#    switching the laptop broker to the authenticated config. Turn off log
-#    forwarding as in step 1a, then send each credential on its own line.
+# 5. MQTT uses TLS on port 8883. Follow gateway/README.md to set up the
+#    broker and node1 login. Use the numeric laptop IPv4 bound by the broker.
+#    The board skips broker certificate verification. Turn off log forwarding
+#    as in step 1a, then send each credential on its own line.
 #    MqttUser and MqttPassword2 each restart the board; wait for it to boot.
 #    MqttPassword2 sets the same password as MqttPassword but masks the reply
 #    in the console and on MQTT. MqttPassword with a value echoes it in both.
@@ -72,7 +90,10 @@ WebLog 2
 #    With SetOption2 1 Tasmota adds its cached temperature, humidity and
 #    pressure to every SENSOR message for up to five minutes, so a stale
 #    reading could look current to the gateway. 0 is the default.
-Backlog MqttHost <LAPTOP_IP>; MqttPort 1883; Topic lab_node1; MqttClient lab_node1; TelePeriod 10; SetOption2 0
+Backlog MqttHost <LAPTOP_IP>; MqttPort 8883; Topic lab_node1; MqttClient lab_node1; TelePeriod 10; SetOption2 0
+
+#    TLS on port 8883 is forced regardless of SetOption103/132.
+#    No fingerprint setup is needed. Enable MQTT if disabled (SetOption3 1).
 
 # 6. 5 s publish loop: a bare TelePeriod forces a STATE and SENSOR publish, so the
 #    rule re-arms its own timer every 5 s.
@@ -80,3 +101,17 @@ Rule1 ON System#Boot DO RuleTimer1 5 ENDON ON Rules#Timer=1 DO Backlog TelePerio
 
 # 7. Enable rule 1. Disable with Rule1 0.
 Rule1 1
+Restart 1
+#
+# 8. After the restart, check the console and the broker:
+#    - I2CScan still finds 0x38 and the main page shows temperature.
+#    - Rule1 prints the rule back; SENSOR messages appear about every 5 s.
+#    - Each SENSOR carries a nested "Fire" object with integer "smoke" in mV
+#      or a "smokeFault" of warming, invalid or saturated. Temperature and
+#      humidity appear only while the AHT sample is younger than 30 s; SENSOR
+#      itself keeps arriving without them.
+#    Pairing still needs gateway approval: run "python pairing.py approve
+#    --channel N" with the AP's actual channel. The channel is not a console
+#    setting and must not be forced while the board is associated.
+#    Record the image and patch SHA-256 values printed by the build; they are
+#    the identity of the flashed image.

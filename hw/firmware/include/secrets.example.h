@@ -9,13 +9,14 @@
 // Wi-Fi passphrase for WIFI_SSID.
 #define WIFI_PASSWORD "YourPassword"
 
-// MQTT broker address. Fixed at build time: the board owns one broker and never sends its login
-// anywhere else, so a new broker host needs a reflash with this value changed.
+// Use any reachable numeric IPv4 address of the laptop on the hotspot. The certificate SAN does
+// not matter because it is not verified. A new address still needs a reflash.
 #define MQTT_HOST_DEFAULT "192.168.1.10"
 
-// MQTT broker port.
-#define MQTT_PORT 1883
+// MQTT broker port. The lab broker is TLS-only and the firmware never falls back to plaintext, so
+// this must stay 8883; the build rejects any other value.
+#define MQTT_PORT 8883
 
-// Node 2's broker login. An empty username selects anonymous MQTT.
+// Production actuator login; never use the retired bench login or anonymous MQTT.
 #define MQTT_USERNAME "node2"
 #define MQTT_PASSWORD "YourNode2MqttPassword"

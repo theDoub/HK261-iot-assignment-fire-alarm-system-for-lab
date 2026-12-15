@@ -151,13 +151,17 @@ void AlarmLogic::refreshGateway(uint32_t nowMs) {
   if (before != key()) revision_++;
 }
 
+void AlarmLogic::interruptSmoke() {
+  highCount_ = 0;
+  normalCount_ = 0;
+}
+
 void AlarmLogic::onSmokeCycle(int smokeMv, uint32_t nowMs) {
   const uint8_t before = key();
   online_ = heartbeatFresh(nowMs);
-  // A negative reading is no valid reading: it changes neither count and never raises or
-  // clears the local alarm, so a fallback due at this staleness waits for the next
-  // refreshGateway call or valid cycle.
-  if (smokeMv >= 0) {
+  if (smokeMv < 0) {
+    interruptSmoke();
+  } else {
     if (smokeMv >= cfg_.localThresholdMv) {
       if (highCount_ < cfg_.requiredCycles) highCount_++;
       normalCount_ = 0;
@@ -168,9 +172,8 @@ void AlarmLogic::onSmokeCycle(int smokeMv, uint32_t nowMs) {
     // Counted first, so a normal reading at the stale transition cancels the fallback.
     startFallback();
     if (localAlarm_ && normalCount_ == cfg_.requiredCycles) {
-      // The latch belongs to the cloud layer and a local alarm ignores it, so clearing the local
-      // alarm keeps it: a cloud alarm that is still active stays muted.
       localAlarm_ = false;
+      if (!cloudBuzzer_ && !cloudLed_) muted_ = false;
     }
   }
   if (before != key()) revision_++;
@@ -197,10 +200,10 @@ void AlarmLogic::setAlarm(bool buzzer, bool led, Muted mute) {
   const uint8_t before = key();
   cloudBuzzer_ = buzzer;
   cloudLed_ = led;
-  // Trimming is not a mute: without a latch from the command, any alarm change clears it.
+  // A cloud clear cannot end a local episode or undo its mute during reconciliation.
   switch (mute) {
     case Muted::Keep:
-      if (!buzzer && !led) muted_ = false;
+      if (!buzzer && !led && !localAlarm_) muted_ = false;
       break;
     case Muted::On:
       muted_ = true;

@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 
 from config import MAX_CMD_PAYLOAD_BYTES
+
+# FireBatch::add in hw/tasmota/patches/firealarm-node.patch flags ADC clipping here.
+SMOKE_CLIP_MV = 3100
 
 
 def _is_number(value: Any) -> bool:
@@ -30,21 +34,23 @@ def is_valid_cmd_id(cmd_id: Any) -> bool:
 
 @dataclass(frozen=True)
 class TasmotaReading:
-    temperature: float
+    boot: str
+    seq: int
+    ms: int
+    smoke: int | None
+    smoke_fault: str | None = None
+    aht_ms: int | None = None
+    temperature: float | None = None
     humidity: float | None = None
 
 
 @dataclass(frozen=True)
 class Node2State:
-    smoke: float | None  # None when smoke == -1 (invalid ADC reading)
-    raw_smoke: float
     buzzer_status: bool
     led_status: bool
     fire_status: str
     muted: bool
     gateway_online: bool
-    # Unique per boot and ADC cycle; constant across actuator-only publishes.
-    sample_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -56,40 +62,45 @@ class Node2Ack:
     error: str | None = None
 
 
-def parse_tasmota_sensor(raw_payload: bytes | str) -> TasmotaReading | None:
-    """Parse Tasmota tele/lab_node1/SENSOR JSON.
+def _uint32(value: Any) -> bool:
+    return type(value) is int and 0 <= value < 2**32
 
-    Contract:
-    - TempUnit must be "C" (reject other units rather than converting silently).
-    - Read Temperature (and optional Humidity) from the first dict other than
-      "Global" that contains a numeric "Temperature" field.
-    """
+
+def parse_tasmota_sensor(raw_payload: bytes | str) -> TasmotaReading | None:
+    """Parse the frozen Fire snapshot and its optional Celsius driver object."""
     try:
         text = raw_payload.decode("utf-8") if isinstance(raw_payload, bytes) else raw_payload
         data = json.loads(text)
-    except (UnicodeDecodeError, json.JSONDecodeError):
+    except (ValueError, RecursionError):
         return None
 
-    if not isinstance(data, dict):
+    fire = data.get("Fire") if isinstance(data, dict) else None
+    if not isinstance(fire, dict) or type(fire.get("v")) is not int or fire["v"] != 1:
         return None
-    if data.get("TempUnit") != "C":
+    boot, seq, ms = fire.get("boot"), fire.get("seq"), fire.get("ms")
+    if not isinstance(boot, str) or not re.fullmatch("[0-9a-f]{8}", boot) or not (_uint32(seq) and _uint32(ms)):
         return None
 
-    for key, section in data.items():
-        if key == "Global" or not isinstance(section, dict):
-            continue
-        temp = section.get("Temperature")
-        if _is_number(temp):
-            hum = section.get("Humidity")
-            return TasmotaReading(
-                temperature=float(temp),
-                humidity=float(hum) if _is_number(hum) else None,
-            )
-    return None
+    smoke, fault = fire.get("smoke"), fire.get("smokeFault")
+    if "smoke" in fire:
+        if type(smoke) is not int or not 0 < smoke < SMOKE_CLIP_MV or "smokeFault" in fire:
+            return None
+    elif fault not in ("warming", "invalid", "saturated"):
+        return None
+
+    aht_ms = fire.get("ahtMs")
+    if data.get("TempUnit") == "C" and _uint32(aht_ms) and (ms - aht_ms) % 2**32 < 30_000:
+        for key, section in data.items():
+            if key in ("Global", "Fire") or not isinstance(section, dict):
+                continue
+            temp, hum = section.get("Temperature"), section.get("Humidity")
+            if _is_number(temp) and _is_number(hum) and 0 <= hum <= 100:
+                return TasmotaReading(boot, seq, ms, smoke, fault, aht_ms, float(temp), float(hum))
+    return TasmotaReading(boot, seq, ms, smoke, fault)
 
 
 def parse_node2_state(raw_payload: bytes | str) -> Node2State | None:
-    """Parse Node 2 lab/node2/state JSON; treat smoke == -1 as invalid reading."""
+    """Read actuator outputs only, even if legacy ADC fields are present."""
     try:
         text = raw_payload.decode("utf-8") if isinstance(raw_payload, bytes) else raw_payload
         data = json.loads(text)
@@ -99,32 +110,22 @@ def parse_node2_state(raw_payload: bytes | str) -> Node2State | None:
     if not isinstance(data, dict):
         return None
 
-    raw_smoke = data.get("smoke")
     buzzer = data.get("buzzerStatus")
     led = data.get("ledStatus")
     fire_status = data.get("fireStatus")
     muted = data.get("muted")
     gateway_online = data.get("gatewayOnline")
-    sample_id = data.get("sampleId")
 
-    if not (_is_number(raw_smoke) and isinstance(buzzer, bool) and isinstance(led, bool)):
+    if not (isinstance(buzzer, bool) and isinstance(led, bool)):
         return None
     if not (isinstance(fire_status, str) and isinstance(muted, bool) and isinstance(gateway_online, bool)):
         return None
-    if not (sample_id is None or (isinstance(sample_id, str) and 1 <= len(sample_id) <= 64)):
-        return None
-
-    raw_smoke_val = float(raw_smoke)
-    valid_smoke = None if raw_smoke_val < 0 else raw_smoke_val
     return Node2State(
-        smoke=valid_smoke,
-        raw_smoke=raw_smoke_val,
         buzzer_status=buzzer,
         led_status=led,
         fire_status=fire_status,
         muted=muted,
         gateway_online=gateway_online,
-        sample_id=sample_id,
     )
 
 

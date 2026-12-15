@@ -42,9 +42,9 @@ class CoreIotGatewayClient:
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
             client_id="lab-iot-gateway-coreiot",
         )
-        self._client.username_pw_set(self._config.coreiot_gateway_token)
-        if self._config.coreiot_use_tls:
+        if config.coreiot_gateway_token:
             self._client.tls_set()
+            self._client.username_pw_set(config.coreiot_gateway_token)
 
         self._client.on_connect = self._on_connect
         self._client.on_disconnect = self._on_disconnect

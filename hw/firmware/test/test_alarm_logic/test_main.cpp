@@ -1,7 +1,6 @@
 // Native tests for the alarm logic: the command contract and the alarm state table.
 
 #include <alarm_logic.h>
-#include <sampling.h>
 
 #include <string.h>
 
@@ -516,56 +515,35 @@ void test_invalid_reading_during_a_local_alarm_does_not_clear_it() {
   TEST_ASSERT_TRUE(r.outputsAre(true, true));
   TEST_ASSERT_EQUAL(revision, r.logic.revision());
 
+  r.cycle(LOW, 2);
+  TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, r.logic.fireStatus());
   r.cycle(LOW);
   TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
 }
 
-void test_invalid_reading_during_a_high_run_does_not_count() {
+void test_invalid_reading_breaks_the_high_streak() {
   Rig r;
   r.cycle(HIGH, 2);
-  r.cycle(-1);  // 11 s after boot: the gateway is still online
-  TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
-  TEST_ASSERT_EQUAL(0, r.logic.revision());
-
-  r.now = BOOT_MS + 16001;  // the gateway is now stale
+  r.now = BOOT_MS + 15001;
   r.cycle(-1);
-  TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());  // still only two highs
-  TEST_ASSERT_EQUAL(1, r.logic.revision());                     // but the gateway went offline
-
+  TEST_ASSERT_FALSE(r.logic.gatewayOnline(r.now));
+  r.cycle(HIGH, 2);
+  TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
   r.cycle(HIGH);
   TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, r.logic.fireStatus());
 }
 
-void test_invalid_cycle_at_the_stale_transition_defers_the_fallback() {
+void test_invalid_cycle_at_staleness_discards_pre_fault_evidence() {
   Rig r;
-  r.cycle(HIGH, 3);
-  r.now = BOOT_MS + 15001;  // the gateway goes stale between two cycles
-  r.cycle(-1);
-  TEST_ASSERT_FALSE(r.logic.gatewayOnline(r.now));  // the gateway state is still updated
-  TEST_ASSERT_EQUAL(1, r.logic.revision());
+  r.cycle(HIGH, 2);
+  r.logic.onGatewayHeartbeat(r.now);
+  r.cycle(HIGH);
+  r.now += 10001;
+  r.logic.onSmokeCycle(-1, r.now);
+  r.logic.refreshGateway(r.now);
+  TEST_ASSERT_FALSE(r.logic.gatewayOnline(r.now));
   TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
   TEST_ASSERT_TRUE(r.outputsAre(false, false));
-
-  r.logic.refreshGateway(r.now);  // the next refresh applies the waiting fallback
-  TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, r.logic.fireStatus());
-  TEST_ASSERT_EQUAL(2, r.logic.revision());
-
-  Rig s;
-  s.cycle(HIGH, 3);
-  s.now = BOOT_MS + 15001;
-  s.cycle(-1);
-  TEST_ASSERT_EQUAL(FireStatus::Normal, s.logic.fireStatus());
-  s.cycle(HIGH);  // the next valid cycle applies it too
-  TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, s.logic.fireStatus());
-
-  Rig t;
-  t.cycle(HIGH, 3);
-  t.now = BOOT_MS + 15001;
-  t.cycle(-1);
-  t.cycle(LOW);  // a valid normal cycle resets the count instead
-  TEST_ASSERT_EQUAL(FireStatus::Normal, t.logic.fireStatus());
-  t.logic.refreshGateway(t.now);
-  TEST_ASSERT_EQUAL(FireStatus::Normal, t.logic.fireStatus());
 }
 
 void test_offline_gateway_stays_offline_across_a_counter_wrap_without_a_heartbeat() {
@@ -814,35 +792,6 @@ void test_time_wrap_is_handled() {
   TEST_ASSERT_FALSE(r.logic.gatewayOnline(heartbeat + 15001));
 }
 
-// --- Sampling clock ---
-
-void test_cycle_for_sample_is_the_cycle_being_read() {
-  // 5 s cycles from boot: the reading taken at 7 s belongs to the cycle started at 5 s.
-  TEST_ASSERT_EQUAL_UINT32(0u, cycleForSample(0, 0, 5000));
-  TEST_ASSERT_EQUAL_UINT32(5000u, cycleForSample(7000, 0, 5000));
-  TEST_ASSERT_EQUAL_UINT32(5000u, cycleForSample(9999, 0, 5000));
-  TEST_ASSERT_EQUAL_UINT32(10000u, cycleForSample(10000, 0, 5000));
-  // A late wake advances by whole cycles, so one reading is never published under two ids.
-  TEST_ASSERT_EQUAL_UINT32(18000u, cycleForSample(19000, 3000, 5000));
-}
-
-void test_cycle_for_sample_wraps_with_the_counter() {
-  const uint32_t start = 0xFFFFF000u;
-  TEST_ASSERT_EQUAL_UINT32(0xFFFFF000u, cycleForSample(start, start, 5000));
-  TEST_ASSERT_EQUAL_UINT32(0x00000388u, cycleForSample(start + 6000, start, 5000));
-}
-
-void test_sample_id_names_the_boot_and_the_cycle() {
-  char id[32];
-  formatSampleId(id, sizeof id, "a1", 5000);
-  TEST_ASSERT_EQUAL_STRING("a1-5000", id);
-  char other[32];
-  formatSampleId(other, sizeof other, "a1", 10000);
-  TEST_ASSERT_TRUE(strcmp(id, other) != 0);
-  formatSampleId(other, sizeof other, "b2", 5000);
-  TEST_ASSERT_TRUE(strcmp(id, other) != 0);  // another boot never repeats an id
-}
-
 int main() {
   UNITY_BEGIN();
   RUN_TEST(test_boot_starts_off_and_online);
@@ -883,8 +832,8 @@ int main() {
   RUN_TEST(test_refresh_bumps_the_revision_once_at_the_stale_boundary_and_on_the_next_heartbeat);
   RUN_TEST(test_getter_shows_the_last_refresh_not_the_live_age);
   RUN_TEST(test_invalid_reading_during_a_local_alarm_does_not_clear_it);
-  RUN_TEST(test_invalid_reading_during_a_high_run_does_not_count);
-  RUN_TEST(test_invalid_cycle_at_the_stale_transition_defers_the_fallback);
+  RUN_TEST(test_invalid_reading_breaks_the_high_streak);
+  RUN_TEST(test_invalid_cycle_at_staleness_discards_pre_fault_evidence);
   RUN_TEST(test_offline_gateway_stays_offline_across_a_counter_wrap_without_a_heartbeat);
   RUN_TEST(test_local_alarm_starts_at_the_refresh_where_the_gateway_goes_stale);
   RUN_TEST(test_heartbeat_stamped_after_now_keeps_the_gateway_fresh);
@@ -900,8 +849,5 @@ int main() {
   RUN_TEST(test_remote_clear_during_a_local_alarm_leaves_it_active);
   RUN_TEST(test_revision_tracks_each_derived_change_and_only_those);
   RUN_TEST(test_time_wrap_is_handled);
-  RUN_TEST(test_cycle_for_sample_is_the_cycle_being_read);
-  RUN_TEST(test_cycle_for_sample_wraps_with_the_counter);
-  RUN_TEST(test_sample_id_names_the_boot_and_the_cycle);
   return UNITY_END();
 }

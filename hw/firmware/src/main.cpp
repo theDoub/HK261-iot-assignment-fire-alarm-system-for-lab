@@ -1,7 +1,5 @@
-// Sensor node firmware. A safety task samples the smoke sensor, runs the alarm cycle and drives the
-// buzzer. The web page and MQTT each have their own task: a stalled MQTT connection or loop, or a
-// stalled web request, can delay messages, never the alarm or the buzzer. Every decision lives in
-// alarm_logic; this file only wires it to the hardware and the network.
+// Actuator firmware. The safety task evaluates peer smoke snapshots and drives the buzzer. Radio
+// service, the web page, and MQTT run outside that task so a stalled network call cannot delay it.
 
 #if !__has_include("secrets.h")
 #error "secrets.h is missing: copy include/secrets.example.h to include/secrets.h and fill in the values"
@@ -12,6 +10,7 @@
 #include <PubSubClient.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -22,16 +21,25 @@
 #include <string.h>
 
 #include "alarm_logic.h"
-#include "config.h"
-#include "fast_connect.h"
-#include "hardware_io.h"
-#include "sampling.h"
 #include "secrets.h"
+#include "config.h"
+#include "hardware_io.h"
+#include "peer_smoke.h"
+#include "peer_transport.h"
 #include "web_page.h"
 
 #if !defined(MQTT_USERNAME) || !defined(MQTT_PASSWORD)
 #error "secrets.h must define MQTT_USERNAME and MQTT_PASSWORD: see include/secrets.example.h"
 #endif
+#if MQTT_PORT != 8883
+#error "MQTT_PORT must be 8883: TLS is required and the broker certificate is not verified"
+#endif
+
+constexpr bool sameString(const char* left, const char* right) {
+  return *left == *right && (*left == '\0' || sameString(left + 1, right + 1));
+}
+static_assert(sameString(MQTT_USERNAME, "node2") && sizeof(MQTT_PASSWORD) > 1,
+              "Configure the production node2 broker login in secrets.h");
 
 // Web server port and the serial monitor baud rate.
 constexpr uint16_t WEB_PORT = 80;
@@ -42,13 +50,9 @@ constexpr unsigned long SELF_TEST_MS = 2000;
 
 constexpr char JSON_CONTENT_TYPE[] = "application/json";
 // Room for the status document, the largest JSON the server sends.
-constexpr size_t STATUS_JSON_SIZE = 384;
+constexpr size_t STATUS_JSON_SIZE = 512;
 // Room for an ack whose id of MAX_ID_LENGTH bytes consists entirely of characters JSON escapes.
 constexpr size_t ACK_SIZE = 160;
-// Length of the boot id, in characters, and the longest sample id made from it.
-constexpr size_t BOOT_ID_LENGTH = 8;
-constexpr size_t SAMPLE_ID_LENGTH = BOOT_ID_LENGTH + 16;
-
 // The two cores: the safety task and the web task share the loop task's core, so a notification from
 // the loop hands over at once; the MQTT task owns the other core, so a stalled socket never delays
 // either of them.
@@ -65,22 +69,16 @@ AlarmConfig makeAlarmConfig() {
 
 // The broker host is fixed at build time, and the MQTT task is the only code that touches the client,
 // its socket and the web server's socket belongs to the web task alone.
-MqttNetworkClient networkClient;
+WiFiClientSecure networkClient;
 PubSubClient mqtt(networkClient);
 WebServer server(WEB_PORT);
 
-// State shared by the safety task, the network tasks and the web task. Every access takes stateMutex
-// and holds it only for work that cannot block: never across a socket call, a Serial print or an ADC
-// read. A reader copies the state under the lock and works on the copy.
+// Shared state uses a short lock, never held across socket calls, Serial prints, or flash I/O.
 SemaphoreHandle_t stateMutex = nullptr;
 
 // The heartbeat timer starts at boot, when nothing else is running yet.
 AlarmLogic alarmLogic(makeAlarmConfig(), 0);
-// Latest smoke reading in millivolts, or -1 before the first sample and when it is not valid, and the
-// sample id of the cycle it belongs to. An actuator-only change keeps both.
-int smokeMv = -1;
-char bootId[BOOT_ID_LENGTH + 1] = "0";
-char sampleId[SAMPLE_ID_LENGTH];
+PeerSmoke peerSmoke(alarmLogic, CYCLE_INTERVAL_MS, 0);
 
 bool selfTestActive = false;
 uint32_t selfTestStartedMs = 0;
@@ -108,6 +106,7 @@ bool mqttLinkUp = false;
 // The MQTT task's own copy of the publish bookkeeping: the revision and mute last accepted, when, and
 // the earliest retry after a refused publish.
 uint32_t publishedRevision = 0;
+PeerHealth publishedPeer;
 uint32_t publishedMuteCount = 0;
 uint32_t lastStatePublishMs = 0;
 uint32_t nextPublishMs = 0;
@@ -133,23 +132,18 @@ struct Snapshot {
   FireStatus fireStatus;
   bool muted;
   bool gatewayOnline;
-  int smokeMv;
+  PeerHealth peer;
   bool selfTestActive;
   uint32_t revision;
-  char sampleId[SAMPLE_ID_LENGTH];
   uint32_t muteCount;
   bool mqttConnected;
 };
 
 // The caller holds the state lock.
 Snapshot snapshotLocked() {
-  Snapshot state{alarmLogic.outputs(),  alarmLogic.fireStatus(),
-                 alarmLogic.muted(),    alarmLogic.gatewayOnline(millis()),
-                 smokeMv,               selfTestActive,
-                 alarmLogic.revision(), {},
-                 muteCount,             mqttLinkUp};
-  strlcpy(state.sampleId, sampleId, sizeof state.sampleId);
-  return state;
+  return {alarmLogic.outputs(), alarmLogic.fireStatus(), alarmLogic.muted(),
+          alarmLogic.gatewayOnline(millis()), peerSmoke.health(), selfTestActive,
+          alarmLogic.revision(), muteCount, mqttLinkUp};
 }
 
 Snapshot takeSnapshot() {
@@ -191,11 +185,10 @@ const char* resetReasonName(esp_reset_reason_t reason) {
   }
 }
 
-// Adds the keys of the published state document. The sample id names the smoke reading, not the
-// document, so an actuator-only publish repeats the last one and the gateway records it once.
 void addStateKeys(JsonDocument& doc, const Snapshot& state) {
-  doc["sampleId"] = state.sampleId;
-  doc["smoke"] = state.smokeMv;
+  doc["linkFault"] = state.peer.linkFault;
+  if (state.peer.sensorFault == rx::SmokeFault::None) doc["sensorFault"] = nullptr;
+  else doc["sensorFault"] = rx::smokeFaultName(state.peer.sensorFault);
   doc["buzzerStatus"] = state.outputs.buzzer;
   doc["ledStatus"] = state.outputs.led;
   doc["fireStatus"] = fireStatusName(state.fireStatus);
@@ -239,6 +232,7 @@ bool publishState(const Snapshot& state) {
     return false;
   }
   publishedRevision = state.revision;
+  publishedPeer = state.peer;
   publishedMuteCount = state.muteCount;
   lastStatePublishMs = millis();
   return true;
@@ -256,6 +250,7 @@ void publishStateIfDue() {
   }
   const Snapshot state = takeSnapshot();
   if (state.revision != publishedRevision || state.muteCount != publishedMuteCount ||
+      state.peer != publishedPeer ||
       (uint32_t)(millis() - lastStatePublishMs) >= CYCLE_INTERVAL_MS) {
     publishState(state);
   }
@@ -269,9 +264,8 @@ void logFailure(const char* action, const char* topic, bool ok) {
 
 // Connects to the broker.
 void connectMqtt() {
-  const char* username = MQTT_USERNAME[0] ? MQTT_USERNAME : nullptr;
-  if (!mqtt.connect(clientId, username, username ? MQTT_PASSWORD : nullptr, TOPIC_STATUS, 0, true,
-                    "offline")) {
+  if (!mqtt.connect(clientId, MQTT_USERNAME, MQTT_PASSWORD, TOPIC_STATUS, 0, true, "offline",
+                    true)) {
     // -2 is a failed TCP connect and -4 a CONNACK that did not arrive in time.
     Serial.printf("mqtt: connect to %s failed (state %d)\n", MQTT_HOST_DEFAULT, mqtt.state());
     return;
@@ -280,17 +274,31 @@ void connectMqtt() {
   logFailure("subscribe", TOPIC_COMMAND, mqtt.subscribe(TOPIC_COMMAND, 1));
   logFailure("subscribe", TOPIC_GATEWAY_HEARTBEAT, mqtt.subscribe(TOPIC_GATEWAY_HEARTBEAT));
   logFailure("publish", TOPIC_STATUS, mqtt.publish(TOPIC_STATUS, "online", true));
+  pairConnected(mqtt);
   // A reconnect republishes the current state at once.
   nextPublishMs = 0;
   publishState(takeSnapshot());
 }
 
-// Hands the outputs to the safety task. It has the higher priority on this core, so it preempts the
-// caller at once and sets the buzzer while the caller is still in this call; the ring is drawn by the
-// ring task a moment later. The one exception is a safety task that is inside a short ADC driver
-// lock: a notification only wakes a task that waits for one, so the reply can then precede the
-// buzzer write by the length of that lock.
+// The safety task owns the outputs; ring writes are handed off separately.
 void wakeSafetyTask() { xTaskNotifyGive(safetyTaskHandle); }
+
+void onPairInstalled(uint32_t generation) {
+  {
+    StateLock lock;
+    peerSmoke.install(generation);
+  }
+  wakeSafetyTask();
+}
+
+void onPeerFrame(const rx::Frame& frame, uint32_t generation, uint32_t arrivalMs) {
+  bool accepted;
+  {
+    StateLock lock;
+    accepted = peerSmoke.accept(frame, generation, arrivalMs, millis());
+  }
+  if (accepted) wakeSafetyTask();
+}
 
 // Applies one MQTT command under the lock and writes its ack, empty when it did not fit. Reports
 // whether the command was applied. A rejected command ends nothing, so a running self-test keeps
@@ -322,6 +330,10 @@ bool setAckOutputs(char* ack, size_t ackCap, const Snapshot& state) {
 }
 
 void onMqttMessage(char* topic, byte* payload, unsigned int length) {
+  if (strcmp(topic, TOPIC_PAIR_CONFIG) == 0) {
+    pairConfig(payload, length);
+    return;
+  }
   if (strcmp(topic, TOPIC_GATEWAY_HEARTBEAT) == 0) {
     {
       StateLock lock;
@@ -485,10 +497,10 @@ void render(const Snapshot& state) {
     setBuzzer(buzzer);
     buzzerDrawn = buzzer;
   }
-  const RingColor color =
-      (state.selfTestActive || state.outputs.led)
-          ? RingColor::Red
-          : state.gatewayOnline ? RingColor::Green : RingColor::Yellow;
+  const bool healthy = state.gatewayOnline && !state.peer.linkFault &&
+                       state.peer.sensorFault == rx::SmokeFault::None;
+  const RingColor color = (state.selfTestActive || state.outputs.led) ? RingColor::Red
+                          : healthy ? RingColor::Green : RingColor::Yellow;
   if (color != ringColorDrawn) {
     xQueueOverwrite(ringColorQueue, &color);
     ringColorDrawn = color;
@@ -499,8 +511,7 @@ void render(const Snapshot& state) {
 // its data transfer with no timeout, so a stalled ring can freeze only this task. It runs at the
 // priority of the network loop and below the safety task, on the same core. It never writes to Serial.
 void ringTask(void*) {
-  // Prepares the ring. A stalled clear holds only this task; the buzzer and the smoke input are
-  // already prepared by setup().
+  // A stalled ring clear holds only this task; setup already prepared the buzzer.
   ringBegin();
   for (;;) {
     RingColor color;
@@ -510,40 +521,15 @@ void ringTask(void*) {
   }
 }
 
-// Samples the smoke sensor, runs the alarm cycle and drives the buzzer. It is the only code that
-// reads the ADC and writes the buzzer, so a stalled web or MQTT task, or a stalled ring, cannot delay
-// an alarm. It never writes to Serial: a USB serial write can take about two seconds.
+// Runs decisions and drives the buzzer without radio, network, ring or serial I/O.
 void safetyTask(void*) {
-  uint32_t lastSampleMs = 0;
-  uint32_t lastCycleMs = 0;
   for (;;) {
-    // The sample schedule may use a time taken outside the lock.
-    const uint32_t sampledAt = millis();
-    const bool sampleDue = (uint32_t)(sampledAt - lastSampleMs) >= SAMPLE_INTERVAL_MS;
-    // The read is the slowest step of a pass and writes nothing shared, so it runs outside the lock.
-    const int reading = sampleDue ? readSmokeMv() : 0;
     uint32_t waitMs;
     Snapshot state;
     {
       StateLock lock;
-      // Every decision time is read under the lock, right before use: a time taken earlier can be
-      // older than a heartbeat the MQTT task recorded meanwhile, and the age would wrap.
       const uint32_t now = millis();
-      const bool cycleDue = (uint32_t)(now - lastCycleMs) >= CYCLE_INTERVAL_MS;
-      if (sampleDue) {
-        lastSampleMs = sampledAt;
-        // The reading and the id of its window are stamped in the same critical section, so a state
-        // change cannot publish one reading under two ids or the next one under the old id. The
-        // window is measured from boot, so a late wake neither skips nor repeats one.
-        formatSampleId(sampleId, sizeof sampleId, bootId,
-                       cycleForSample(sampledAt, 0, CYCLE_INTERVAL_MS));
-        smokeMv = reading;
-      }
-      if (cycleDue) {
-        lastCycleMs = now;
-        alarmLogic.onSmokeCycle(smokeMv, now);
-      }
-      alarmLogic.refreshGateway(now);
+      peerSmoke.tick(now);
       // The self-test ends after SELF_TEST_MS, and at once when an alarm starts.
       if (selfTestActive &&
           ((uint32_t)(now - selfTestStartedMs) >= SELF_TEST_MS ||
@@ -551,16 +537,14 @@ void safetyTask(void*) {
         selfTestActive = false;
       }
       state = snapshotLocked();
-      // Sleeps until the next sample, the next cycle or the end of the self-test, whichever is first.
-      waitMs = std::min(remainingMs(now, lastSampleMs, SAMPLE_INTERVAL_MS),
-                        remainingMs(now, lastCycleMs, CYCLE_INTERVAL_MS));
+      waitMs = std::min<uint32_t>(SAFETY_POLL_MS, peerSmoke.nextDeadlineIn(now));
       if (selfTestActive) {
         waitMs = std::min(waitMs, remainingMs(now, selfTestStartedMs, SELF_TEST_MS));
       }
     }
     render(state);
     // A notification from a network task ends the wait early; otherwise the next deadline does.
-    ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(waitMs));
+    ulTaskNotifyTake(pdTRUE, std::max<TickType_t>(1, pdMS_TO_TICKS(waitMs)));
   }
 }
 
@@ -587,8 +571,12 @@ void webTask(void*) {
 // at once.
 void mqttTask(void*) {
   const TickType_t idle = pdMS_TO_TICKS(NETWORK_POLL_INTERVAL_MS);
+  bool hadWifi = false;
   for (;;) {
-    if (!mqttEnabled || WiFi.status() != WL_CONNECTED) {
+    const bool wifiUp = WiFi.status() == WL_CONNECTED;
+    if (!mqttEnabled || !wifiUp) {
+      if (hadWifi && !wifiUp) networkClient.stop();
+      hadWifi = false;
       {
         StateLock lock;
         mqttLinkUp = false;
@@ -596,17 +584,21 @@ void mqttTask(void*) {
       ulTaskNotifyTake(pdTRUE, idle);
       continue;
     }
+    hadWifi = true;
     if (mqtt.connected()) {
-      mqtt.loop();
-      publishStateIfDue();
+      if (mqtt.loop()) {
+        pairPoll(mqtt);
+        publishStateIfDue();
+      }
     } else if ((uint32_t)(millis() - lastAttemptMs) >= RECONNECT_INTERVAL_MS) {
       lastAttemptMs = millis();
       connectMqtt();
     }
-    // The link state is shared under the lock, so the web task never reads the MQTT socket.
+    // The socket can block, including in connected(); never ask while holding the safety lock.
+    const bool connected = mqtt.connected();
     {
       StateLock lock;
-      mqttLinkUp = mqtt.connected();
+      mqttLinkUp = connected;
     }
     // A notification from a mute ends the wait early; otherwise the poll interval does.
     ulTaskNotifyTake(pdTRUE, idle);
@@ -615,21 +607,6 @@ void mqttTask(void*) {
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
-
-  // The identity is read from efuse before any task starts, so the safety task always formats a
-  // sample id from a boot id that is already set. Neither call joins the network.
-  WiFi.mode(WIFI_STA);
-  WiFi.setSleep(false);
-  uint8_t mac[6];
-  WiFi.macAddress(mac);
-  snprintf(clientId, sizeof clientId, "node2-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2],
-           mac[3], mac[4], mac[5]);
-  // The boot id changes on every boot, so a sample id is unique across reboots even when the cycle
-  // counter starts over. The station MAC keeps two boards apart.
-  snprintf(bootId, sizeof bootId, "%02x%06lx", mac[5],
-           static_cast<unsigned long>(esp_random() & 0xFFFFFF));
-  // Before the first sample there is no reading to name, and this id never repeats a cycle's.
-  snprintf(sampleId, sizeof sampleId, "%s-boot", bootId);
 
   // The alarm work starts first, before anything that can stall: the Wi-Fi association and the boot
   // log. Without it the board would have no local alarm, so a failure restarts the board. The buzzer
@@ -650,8 +627,13 @@ void setup() {
     ESP.restart();
   }
 
-  WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-
+  uint8_t mac[6];
+  peerBegin(mac);  // Load the installed pair and start listening before any AP or TLS attempt.
+  snprintf(clientId, sizeof clientId, "node2-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2],
+           mac[3], mac[4], mac[5]);
+  networkClient.setInsecure();
+  networkClient.setHandshakeTimeout(MQTT_TLS_HANDSHAKE_TIMEOUT_S);
+  networkClient.setTimeout(MQTT_CONNECT_TIMEOUT_MS);
   mqtt.setServer(MQTT_HOST_DEFAULT, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
   // Without the buffer the client would write through a null pointer, so MQTT stays off while the
@@ -674,14 +656,14 @@ void setup() {
     ESP.restart();
   }
 
-  Serial.printf("boot: reset_reason=%s smoke_pin=%d buzzer_pin=%d led_ring_pin=%d "
-                "wifi_sleep=%s broker_host=%s built=%s %s\n",
-                resetReasonName(esp_reset_reason()), SMOKE_PIN, BUZZER_PIN, LED_RING_PIN,
-                WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on", MQTT_HOST_DEFAULT, __DATE__,
-                __TIME__);
+  Serial.printf("boot: reset_reason=%s smoke_source=peer buzzer_pin=%d led_ring_pin=%d "
+                "wifi_sleep=%s broker_host=%s broker_port=%d tls=certificate_unverified built=%s %s\n",
+                resetReasonName(esp_reset_reason()), BUZZER_PIN, LED_RING_PIN,
+                WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on", MQTT_HOST_DEFAULT, MQTT_PORT,
+                __DATE__, __TIME__);
 }
 
 void loop() {
-  // Web, MQTT and alarm work all run in their own tasks; this one only keeps the Arduino loop alive.
+  peerPoll();
   vTaskDelay(pdMS_TO_TICKS(NETWORK_POLL_INTERVAL_MS));
 }

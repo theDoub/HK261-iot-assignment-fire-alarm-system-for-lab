@@ -15,6 +15,7 @@ import {
 
 export {
   formatAge,
+  formatSmoke,
   formatTime,
   incidentAlarmActive,
   physicalAlarm,

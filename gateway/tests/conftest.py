@@ -33,6 +33,12 @@ class FakeMqtt:
         self.published = []
         self.credentials = None
 
+    def tls_set(self, **kwargs):
+        self.events.append(("tls", kwargs))
+
+    def tls_insecure_set(self, value):
+        self.events.append(("tls_insecure", value))
+
     def username_pw_set(self, user, password=None):
         self.credentials = user, password
 
@@ -79,7 +85,7 @@ class FakeMqtt:
 
     def receive(self, topic, data):
         payload = data if isinstance(data, bytes) else json.dumps(data).encode()
-        self.on_message(self, None, SimpleNamespace(topic=topic, payload=payload))
+        self.on_message(self, None, SimpleNamespace(topic=topic, payload=payload, retain=False))
 
     def bodies(self, topic):
         return [json.loads(payload) for name, payload, _, _ in self.published if name == topic]
@@ -88,6 +94,7 @@ class FakeMqtt:
 class Harness:
     def __init__(self, config):
         self.now = 0.0
+        self.seq = 0
         self.service = GatewayService(config, clock=lambda: self.now)
         self.local = self.service.local._client
         self.cloud = self.service.coreiot._client
@@ -99,20 +106,23 @@ class Harness:
         self.now = now
         self.service._tick()
 
-    def temperature(self, value=42.5, humidity=55.0):
-        reading = {"Temperature": value}
-        if humidity is not None:
-            reading["Humidity"] = humidity
-        self.local.receive(TOPIC_NODE1_SENSOR, {"TempUnit": "C", "AHT2X": reading})
+    def sensor(self, smoke=100, *, boot="7ab032cf", seq=None, ms=None, aht_ms=None, temp=42.5):
+        self.seq += 1
+        if ms is None:
+            ms = int(self.now * 1000)
+        fire = {"v": 1, "boot": boot, "seq": self.seq if seq is None else seq, "ms": ms}
+        fire["smokeFault" if isinstance(smoke, str) else "smoke"] = smoke
+        payload = {"Fire": fire}
+        if temp is not None:
+            fire["ahtMs"] = ms if aht_ms is None else aht_ms
+            payload.update(TempUnit="C", AHT2X={"Temperature": temp, "Humidity": 55.0})
+        self.local.receive(TOPIC_NODE1_SENSOR, payload)
 
-    def node2(self, smoke=100, buzzer=False, led=False, muted=False, status=None, sample_id=None):
-        payload = {
-            "smoke": smoke, "buzzerStatus": buzzer, "ledStatus": led, "muted": muted,
+    def node2(self, buzzer=False, led=False, muted=False, status=None):
+        self.local.receive(TOPIC_NODE2_STATE, {
+            "buzzerStatus": buzzer, "ledStatus": led, "muted": muted,
             "fireStatus": status or ("FIRE_ALARM" if buzzer or led else "NORMAL"), "gatewayOnline": True,
-        }
-        if sample_id is not None:
-            payload["sampleId"] = sample_id
-        self.local.receive(TOPIC_NODE2_STATE, payload)
+        })
 
     def presence(self, online):
         self.local.receive(TOPIC_NODE2_STATUS, b"online" if online else b"offline")

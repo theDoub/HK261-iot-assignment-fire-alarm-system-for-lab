@@ -17,51 +17,76 @@ from parsers import (
 )
 
 
+FIRE = {"v": 1, "boot": "7ab032cf", "seq": 42, "ms": 42000, "smoke": 420}
+AHT = {"Temperature": 31.4, "Humidity": 61.2}
+
+
 def test_parse_tasmota_ignores_global_and_accepts_any_sensor_key() -> None:
-    payload = json.dumps(
-        {
-            "Time": "2026-12-12T00:00:00",
-            "Global": {"Temperature": 99.9, "Humidity": 99.9},
-            "AHT2X-0x38": {"Temperature": 31.4, "Humidity": 61.2},
-            "TempUnit": "C",
-        }
+    payload = {
+        "Time": "2026-12-12T00:00:00",
+        "Global": {"Temperature": 99.9, "Humidity": 99.9},
+        "AHT2X-0x38": AHT, "TempUnit": "C", "Fire": dict(FIRE, ahtMs=40000),
+    }
+    assert parse_tasmota_sensor(json.dumps(payload)) == TasmotaReading(
+        "7ab032cf", 42, 42000, 420, aht_ms=40000, temperature=31.4, humidity=61.2,
     )
-    reading = parse_tasmota_sensor(payload)
-    assert reading == TasmotaReading(temperature=31.4, humidity=61.2)
 
 
-def test_parse_tasmota_rejects_non_celsius_and_missing_temp() -> None:
-    bad_unit = json.dumps({"AHT2X": {"Temperature": 80.0}, "TempUnit": "F"})
-    assert parse_tasmota_sensor(bad_unit) is None
+@pytest.mark.parametrize("extra", [
+    {}, {"TempUnit": "C", "Global": AHT}, {"TempUnit": "F", "AHT2X": AHT},
+    {"TempUnit": "C", "AHT2X": {"Temperature": True, "Humidity": 55}},
+    {"TempUnit": "C", "AHT2X": dict(AHT, Humidity=101)},
+    *({"TempUnit": "C", "AHT2X": dict(AHT, Temperature=n)} for n in (float("nan"), float("inf"), 10**400)),
+])
+def test_bad_or_missing_aht_does_not_hide_smoke(extra):
+    payload = {"Fire": dict(FIRE, ahtMs=40000), **extra}
+    assert parse_tasmota_sensor(json.dumps(payload)) == TasmotaReading("7ab032cf", 42, 42000, 420)
 
-    global_only = json.dumps({"Global": {"Temperature": 25.0}, "TempUnit": "C"})
-    assert parse_tasmota_sensor(global_only) is None
+
+@pytest.mark.parametrize("stamp", [None, True, 42001, 12000, -1, 2**32])
+def test_temperature_requires_fresh_uint32_timestamp(stamp):
+    fire = dict(FIRE)
+    if stamp is not None:
+        fire["ahtMs"] = stamp
+    payload = {"Fire": fire, "TempUnit": "C", "AHT2X": AHT}
+    assert parse_tasmota_sensor(json.dumps(payload)).temperature is None
 
 
-def test_parse_node2_state_treats_negative_smoke_as_invalid() -> None:
-    payload = json.dumps(
-        {
-            "smoke": -1,
-            "buzzerStatus": False,
-            "ledStatus": False,
-            "fireStatus": "NORMAL",
-            "muted": False,
-            "gatewayOnline": True,
-        }
-    )
-    parsed = parse_node2_state(payload)
+@pytest.mark.parametrize("change", [
+    {"v": True}, {"v": 1.0}, {"v": 2}, {"boot": "ABCDEFGH"}, {"boot": "abc"},
+    {"ms": -1}, {"seq": 2**32}, {"seq": False}, {"smokeFault": "invalid"},
+    *({"smoke": n} for n in (None, -1, 420.5, True, float("nan"), float("inf"), 10**400)),
+])
+def test_reject_malformed_fire(change):
+    assert parse_tasmota_sensor(json.dumps({"Fire": dict(FIRE, **change)})) is None
+
+
+@pytest.mark.parametrize("mv,valid", [(0, False), (1, True), (3099, True), (3100, False)])
+def test_smoke_only_matches_sender_adc_limits(mv, valid):
+    reading = parse_tasmota_sensor(json.dumps({"Fire": dict(FIRE, smoke=mv)}))
+    if valid:
+        assert reading == TasmotaReading("7ab032cf", 42, 42000, mv)
+    else:
+        assert reading is None
+
+
+def test_no_fallback_for_missing_fire_or_missing_smoke_status():
+    assert parse_tasmota_sensor(json.dumps({"TempUnit": "C", "AHT2X": AHT})) is None
+    fire = dict(FIRE)
+    del fire["smoke"]
+    assert parse_tasmota_sensor(json.dumps({"Fire": fire, "smoke": 420})) is None
+    assert parse_tasmota_sensor(json.dumps({"Fire": dict(fire, smokeFault="unknown")})) is None
+
+
+def test_node2_requires_outputs_and_ignores_legacy_adc_fields():
+    state = {
+        "buzzerStatus": False, "ledStatus": False, "fireStatus": "NORMAL",
+        "muted": False, "gatewayOnline": True,
+    }
+    parsed = parse_node2_state(json.dumps(state))
     assert parsed is not None
-    assert parsed.smoke is None
-    assert parsed.raw_smoke == -1.0
-
-
-@pytest.mark.parametrize("bad_number", [float("nan"), float("inf"), 10**400])
-def test_sensors_reject_values_that_cannot_be_forwarded_as_finite_numbers(bad_number) -> None:
-    assert parse_tasmota_sensor(json.dumps({"AHT2X": {"Temperature": bad_number}, "TempUnit": "C"})) is None
-    assert parse_node2_state(json.dumps({
-        "smoke": bad_number, "buzzerStatus": False, "ledStatus": False,
-        "fireStatus": "NORMAL", "muted": False, "gatewayOnline": True,
-    })) is None
+    assert parse_node2_state(json.dumps(dict(state, smoke=420, sampleId="old-7"))) == parsed
+    assert parse_node2_state(json.dumps(dict(state, buzzerStatus=1))) is None
 
 
 def test_build_actuator_command_enforces_contract_and_size() -> None:
@@ -89,16 +114,6 @@ def test_parse_node2_ack() -> None:
     assert ack.success is True
     assert ack.buzzer_status is False
     assert ack.led_status is True
-
-def test_parse_node2_state_carries_optional_sample_id() -> None:
-    base = {
-        "smoke": 420, "buzzerStatus": False, "ledStatus": False,
-        "fireStatus": "NORMAL", "muted": False, "gatewayOnline": True,
-    }
-    assert parse_node2_state(json.dumps(base)).sample_id is None
-    assert parse_node2_state(json.dumps({**base, "sampleId": "a1b2-7"})).sample_id == "a1b2-7"
-    assert parse_node2_state(json.dumps({**base, "sampleId": ""})) is None
-    assert parse_node2_state(json.dumps({**base, "sampleId": 7})) is None
 
 
 def test_validate_rpc_command_accepts_legacy_muted_and_revision() -> None:

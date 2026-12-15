@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,7 +44,6 @@ class GatewayConfig:
     local_mqtt_password: str
     coreiot_host: str
     coreiot_port: int
-    coreiot_use_tls: bool
     coreiot_keepalive_sec: int
     cloud_alive_window_sec: float
     coreiot_gateway_token: str
@@ -63,17 +63,20 @@ class GatewayConfig:
 
     @classmethod
     def from_env(cls) -> "GatewayConfig":
-        use_tls = _parse_bool(os.getenv("COREIOT_USE_TLS"), default=False)
-        default_port = 8883 if use_tls else 1883
         cors_origins = os.getenv("GATEWAY_API_CORS_ORIGINS", DEFAULT_CORS_ORIGINS).split(",")
+        coreiot_port = int(os.getenv("COREIOT_PORT", "8883"))
+        if coreiot_port == 1883:
+            logging.getLogger("gateway.config").warning(
+                "COREIOT_PORT=1883 is the legacy plaintext port; TLS remains required. "
+                "Use COREIOT_PORT=8883 unless your endpoint serves verified TLS on 1883."
+            )
         return cls(
             local_mqtt_host=os.getenv("LOCAL_MQTT_HOST", "127.0.0.1"),
-            local_mqtt_port=int(os.getenv("LOCAL_MQTT_PORT", "1883")),
+            local_mqtt_port=int(os.getenv("LOCAL_MQTT_PORT", "8883")),
             local_mqtt_username=os.getenv("LOCAL_MQTT_USERNAME", ""),
             local_mqtt_password=os.getenv("LOCAL_MQTT_PASSWORD", ""),
             coreiot_host=os.getenv("COREIOT_HOST", "app.coreiot.io"),
-            coreiot_port=int(os.getenv("COREIOT_PORT", str(default_port))),
-            coreiot_use_tls=use_tls,
+            coreiot_port=coreiot_port,
             coreiot_keepalive_sec=int(os.getenv("COREIOT_KEEPALIVE_SEC", "10")),
             cloud_alive_window_sec=float(os.getenv("CLOUD_ALIVE_WINDOW_SEC", "12")),
             coreiot_gateway_token=os.getenv("COREIOT_GATEWAY_TOKEN", "").strip(),

@@ -1,13 +1,13 @@
 # fire-smoke — T10 Local LAN UI
 
-React + Vite UI for the laptop Local IoT Gateway (`gateway/`). It shows the two YoloUNO boards, live readings, connectivity and freshness, and drives the real acknowledgement and buzzer-mute paths. There is no mock data, no fake login and no fake action: every value comes from `GET /api/state` and every button calls `POST /api/ack` or `POST /api/mute` on `gateway/api.py`.
+React + Vite UI for the laptop Local IoT Gateway (`gateway/`). It shows the two YoloUNO boards, live readings, connectivity and freshness, and drives the real acknowledgement and buzzer-mute paths. There is no mock data, no fake login and no fake action: every reading comes from `GET /api/state` (device names from `GET /api/devices`) and every button calls `POST /api/ack` or `POST /api/mute` on `gateway/api.py`.
 
 ## What it shows
 
-- **YoloUNO Sensor** (`node1`): Tasmota temperature (°C) and humidity (%), `sensorFault`, link age.
-- **YoloUNO Actuator** (`node2`): smoke in **mV** (the firmware's `analogReadMilliVolts` value), `fireStatus`, buzzer, LED, board-reported `muted`, gateway heartbeat, link age.
-- Connectivity (`online`) and freshness (`stale`) per board. Node 1 is stale after 30 s (the gateway's temp fault window), Node 2 after 15 s. Stale readings are greyed out.
-- Incident alerts derived from Node 2's physical state. An alarm stays visible while Node 2 is online even if its last report went stale, because the buzzer may still sound; it clears when Node 2 reports a clear state or goes offline.
+- **YoloUNO Sensor** (`node1`): Tasmota temperature (°C) and humidity (%), smoke in **mV** or `smokeFault` (`warming`, `invalid`, `saturated`), `sensorFault`, link age.
+- **YoloUNO Actuator** (`node2`): `fireStatus`, buzzer, LED, board-reported `muted`, gateway heartbeat, link age. Node 2 has no smoke reading; smoke comes only from Node 1.
+- Connectivity (`online`) and freshness (`stale`) per board. Both boards go stale after 15 s without a report (`STALE_AFTER_SEC` in `src/app/api.ts`). Stale readings are greyed out.
+- Incident alerts derived from Node 2's physical state (buzzer, LED, `fireStatus`, or a board-reported mute). An alarm stays visible while Node 2 is online even if its last report went stale, because the buzzer may still sound; it clears when Node 2 reports a clear state or goes offline.
 
 ## Actions
 
@@ -28,7 +28,7 @@ Both actions surface HTTP errors, a wrong/expired token (401), and an unreachabl
    python main.py
    ```
 
-   The API listens on `GATEWAY_API_HOST:GATEWAY_API_PORT` (default `127.0.0.1:8000`). If you set `GATEWAY_API_TOKEN`, clients must send it as `X-Gateway-Token`. If you open the UI from another port or host, add that origin to `GATEWAY_API_CORS_ORIGINS` (default `http://localhost:5173,http://127.0.0.1:5173`).
+   The API listens on `GATEWAY_API_HOST:GATEWAY_API_PORT` (default `127.0.0.1:8000`). If you set `GATEWAY_API_TOKEN`, clients must send it as `X-Gateway-Token` on POST requests; the GET routes stay open. If you open the UI from another port or host, add that origin to `GATEWAY_API_CORS_ORIGINS` (default `http://localhost:5173,http://127.0.0.1:5173`).
 
 2. Run the UI:
 
@@ -62,4 +62,4 @@ Covers the alarm/freshness derivation (`incidentAlarmActive`) and age formatting
 ## Notes
 
 - The UI loads TypeScript sources; `tests/hooks.mjs` only teaches `node --test` to load them without a bundler.
-- No authentication UI: the LAN UI is protected by the optional gateway token and the gateway's bind address, not by accounts.
+- No authentication UI: the optional gateway token is checked only on POST requests (`gateway/api.py`); the GET routes stay open, so reads are limited by the gateway's bind address, not by accounts.

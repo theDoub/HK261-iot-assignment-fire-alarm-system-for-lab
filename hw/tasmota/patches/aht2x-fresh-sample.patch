@@ -1,39 +1,35 @@
 diff --git a/tasmota/tasmota_xsns_sensor/xsns_63_aht1x.ino b/tasmota/tasmota_xsns_sensor/xsns_63_aht1x.ino
-index 77b430f..e838e0e 100644
+index 77b430f..70a24ec 100644
 --- a/tasmota/tasmota_xsns_sensor/xsns_63_aht1x.ino
 +++ b/tasmota/tasmota_xsns_sensor/xsns_63_aht1x.ino
-@@ -63,6 +63,11 @@
- #define AHT1X_RST_DELAY      10
- #define AHT1X_MEAS_DELAY     80 // over 75ms in datasheet
+@@ -84,5 +84,5 @@ struct {
+   uint8_t addresses[2] = { AHT1X_ADDR1, AHT1X_ADDR2 };
+   uint8_t count  = 0;
+-  uint8_t Pcount = 9;
++  uint8_t Pcount = 3;
+ } aht1x;
  
-+// Firealarm patch: a valid sample is published only while it is younger than
-+// this many seconds (about two to three 11 s polling periods), so a failing
-+// sensor stops sending its last reading as if it were current.
-+#define AHT1X_FRESH_WINDOW   30
-+
- #ifdef USE_AHT3x
-   #define AHTX_CMD     0xBE // Cmd for AHT3x
-   const char ahtTypes[] PROGMEM = "AHT3X|AHT3X";
-@@ -89,6 +94,7 @@ struct {
- struct {
+@@ -90,4 +90,5 @@ struct {
    float   humidity = NAN;
    float   temperature = NAN;
 +  uint32_t valid_ms = 0;  // Firealarm patch: millis() of the last valid sample
    uint8_t address;     // bus address
    char    types[6];   // Sensor type name and address -
- } aht1x_sensors[AHT1X_MAX_SENSORS];
-@@ -107,6 +113,9 @@ bool AHT1XRead(uint8_t aht1x_idx) {
-   uint8_t data[6];
+@@ -100,5 +101,4 @@ bool AHT1XWrite(uint8_t aht1x_idx) {
+   if (wire.endTransmission() != 0)
+     return false;
+-  delay(AHT1X_MEAS_DELAY);
+   return true;
+ }
+@@ -108,4 +108,7 @@ bool AHT1XRead(uint8_t aht1x_idx) {
    TwoWire &wire = I2cGetWire();
    wire.requestFrom(aht1x_sensors[aht1x_idx].address, (uint8_t) 6);
 +  // Firealarm patch: a short read leaves part of data[] unwritten, so count it as failed.
-+  if (wire.available() < 6)
++  if (wire.available() != 6)
 +    return false;
  
    for(uint8_t i = 0; wire.available() > 0; i++) {
-      data[i] = wire.read();
-@@ -114,10 +123,16 @@ bool AHT1XRead(uint8_t aht1x_idx) {
-   if (data[0] & 0x80)
+@@ -115,8 +118,14 @@ bool AHT1XRead(uint8_t aht1x_idx) {
      return false; //device is busy
  
 -  aht1x_sensors[aht1x_idx].humidity    = (((data[1] << 12)| (data[2] << 4) | data[3] >> 4) * AHT_HUMIDITY_CONST / KILOBYTE_CONST);
@@ -51,20 +47,44 @@ index 77b430f..e838e0e 100644
 +  return true;
  }
  
- /********************************************************************************************/
-@@ -185,6 +200,15 @@ void AHT1XDetect(void) {
+@@ -125,11 +134,11 @@ bool AHT1XRead(uint8_t aht1x_idx) {
+ // Polling the device without delays
+ // Incompatible with other devices on I2C bus
+-void AHT1XPoll(void) {  // We have 100ms for read. Sensor needs 80-95 ms
++void AHT1XPoll(void) {  // Start and read on separate one-second ticks.
+   aht1x.Pcount++;
+   switch (aht1x.Pcount) {
+-    case 10:
++    case 4:
+       aht1x.write_ok = AHT1XWrite(0);
+       break;
+-    case 11:
++    case 5:
+       if (aht1x.write_ok) AHT1XRead(0);
+       aht1x.Pcount = 0;
+@@ -184,6 +193,15 @@ void AHT1XDetect(void) {
+ }
  
++bool AHT1XFresh(uint32_t i, uint32_t now) {
++  auto &sample = aht1x_sensors[i];
++  if (now - sample.valid_ms >= 30000) {
++    sample.temperature = sample.humidity = NAN;  // Never revive expired values after wrap.
++  }
++  return std::isfinite(sample.temperature) && std::isfinite(sample.humidity);
++}
++
  void AHT1XShow(bool json) {
    for (uint32_t i = 0; i < aht1x.count; i++) {
-+    // Firealarm patch: a NAN temperature means no fresh sample. Once the last
-+    // sample is stale its values are dropped, so a millis() wrap cannot revive it.
-+    if (isnan(aht1x_sensors[i].temperature)) { continue; }
-+    if ((millis() - aht1x_sensors[i].valid_ms) >= AHT1X_FRESH_WINDOW * 1000) {
-+      aht1x_sensors[i].valid_ms = 0;
-+      aht1x_sensors[i].temperature = NAN;
-+      aht1x_sensors[i].humidity = NAN;
-+      continue;
-+    }
++    if (!AHT1XFresh(i, millis())) { continue; }
      float tem = ConvertTemp(aht1x_sensors[i].temperature);
      float hum = ConvertHumidity(aht1x_sensors[i].humidity);
-     char types[11]; // AHT1X-0x38
+@@ -214,7 +232,9 @@ bool Xsns63(uint32_t function)
+         AHT1XPoll();
+         break;
++  #ifndef USE_FIREALARM_NODE  // Fire serializes the frozen AHT values with their timestamp.
+       case FUNC_JSON_APPEND:
+         AHT1XShow(1);
+         break;
++  #endif
+   #ifdef USE_WEBSERVER
+       case FUNC_WEB_SENSOR:

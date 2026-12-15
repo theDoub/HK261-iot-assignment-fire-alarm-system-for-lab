@@ -1,13 +1,13 @@
-"""Local hardware simulator for Node 1 (Tasmota AM2301B) and Node 2 (YoloUNO)."""
+"""Local hardware simulator for Node 1 (Tasmota AM2301B + SEN0570) and Node 2 (YoloUNO)."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import logging
+import ssl
 import os
 import time
-from itertools import count
 from typing import Any
 from uuid import uuid4
 
@@ -22,7 +22,7 @@ from config import (
     TOPIC_NODE2_STATE,
     TOPIC_NODE2_STATUS,
 )
-from parsers import is_valid_cmd_id, validate_rpc_command
+from parsers import SMOKE_CLIP_MV, is_valid_cmd_id, validate_rpc_command
 
 logger = logging.getLogger("gateway.simulator")
 
@@ -54,38 +54,33 @@ def apply_command(state: dict[str, Any], payload: bytes) -> dict[str, Any]:
     return {"id": cmd_id, "success": True, "buzzerStatus": buzzer, "ledStatus": led}
 
 
-# Monotonic boot id shared by every sample of this run.
-BOOT_ID = uuid4().hex[:8]
-_cycle = count()
-
-
-def next_sample_id() -> str:
-    """New id for a fresh ADC cycle; state republished between cycles reuses `state["sampleId"]`."""
-    return f"{BOOT_ID}-{next(_cycle)}"
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=1883)
+    parser.add_argument("--host", default=os.getenv("LOCAL_MQTT_HOST", "127.0.0.1"))
+    parser.add_argument("--port", type=int, default=os.getenv("LOCAL_MQTT_PORT", "8883"))
     parser.add_argument("--username", default=os.getenv("LOCAL_MQTT_USERNAME", ""))
     parser.add_argument("--password", default=os.getenv("LOCAL_MQTT_PASSWORD", ""))
     parser.add_argument("--temp", type=float, default=28.0)
-    parser.add_argument("--smoke", type=float, default=120.0)
+    parser.add_argument("--smoke", type=int, default=120)
     args = parser.parse_args()
+    if not 0 < args.smoke < SMOKE_CLIP_MV:
+        parser.error(f"--smoke must be 1..{SMOKE_CLIP_MV - 1} mV")
+
+    boot = uuid4().hex[:8]
+    started = time.monotonic()
 
     state = {
-        "smoke": args.smoke,
         "buzzerStatus": False,
         "ledStatus": False,
         "fireStatus": "NORMAL",
         "muted": False,
         "gatewayOnline": True,
-        "sampleId": next_sample_id(),
     }
     last_heartbeat = time.monotonic()
 
     client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id="sim-lab-nodes")
+    client.tls_set(cert_reqs=ssl.CERT_NONE)
+    client.tls_insecure_set(True)
     if args.username:
         client.username_pw_set(args.username, args.password or None)
     client.will_set(TOPIC_NODE2_STATUS, "offline", qos=0, retain=True)
@@ -123,15 +118,18 @@ def main() -> None:
 
     try:
         while True:
+            elapsed = int((time.monotonic() - started) * 1000)
+            ms = elapsed % 2**32
             tasmota_msg = {
+                "Fire": {"v": 1, "boot": boot, "seq": (elapsed // 1000 + 1) % 2**32, "ms": ms,
+                         "smoke": args.smoke, "ahtMs": ms},
                 "Time": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "AHT2X": {"Temperature": args.temp, "Humidity": 62.0},
                 "TempUnit": "C",
             }
             client.publish(TOPIC_NODE1_SENSOR, json.dumps(tasmota_msg), qos=0, retain=False)
-            state["sampleId"] = next_sample_id()
             publish_node2_state()
-            print(f"[SIM] Published temp={args.temp}C smoke={state['smoke']}mV buzzer={state['buzzerStatus']}")
+            print(f"[SIM] Published temp={args.temp}C smoke={args.smoke}mV buzzer={state['buzzerStatus']}")
             time.sleep(5)
     except KeyboardInterrupt:
         print("\n[SIM] Stopping...")

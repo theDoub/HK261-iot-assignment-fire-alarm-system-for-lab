@@ -1,0 +1,359 @@
+diff --git a/lib/default/TasmotaPubSub/src/PubSubClient_311.h b/lib/default/TasmotaPubSub/src/PubSubClient_311.h
+index 144301b..17845f1 100644
+--- a/lib/default/TasmotaPubSub/src/PubSubClient_311.h
++++ b/lib/default/TasmotaPubSub/src/PubSubClient_311.h
+@@ -213,6 +213,7 @@ public:
+    boolean unsubscribe(const char* topic);
+    boolean loop();
+    boolean connected();
++   bool liveQosZero() const { return buffer && buffer[0] == 0x30; }
+    int state() const;
+ };
+ 
+diff --git a/lib/lib_ssl/tls_mini/src/WiFiClientSecureLightBearSSL.h b/lib/lib_ssl/tls_mini/src/WiFiClientSecureLightBearSSL.h
+index f5d5fb9..39497b1 100755
+--- a/lib/lib_ssl/tls_mini/src/WiFiClientSecureLightBearSSL.h
++++ b/lib/lib_ssl/tls_mini/src/WiFiClientSecureLightBearSSL.h
+@@ -138,6 +138,13 @@ class WiFiClientSecure_light : public WiFiClient {
+       _rsa_only = !ecdsa;
+     };
+ 
++    bool configureLabBroker(const char *host) {
++      _loopTimeout = 600;
++      setConnectionTimeout(300);
++      setDomainName(host);
++      return _domain.length() && _domain == host;
++    }
++
+     void setDomainName(const char * domain) {
+       _domain = domain;
+     }
+diff --git a/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino b/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino
+index 0393279..21dc660 100644
+--- a/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino
++++ b/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino
+@@ -23,10 +23,11 @@
+ 
+ // #define DEBUG_DUMP_TLS    // allow dumping of TLS Flash keys
+ 
+-#ifdef USE_MQTT_TLS
+-  #include "WiFiClientSecureLightBearSSL.h"
+-  BearSSL::WiFiClientSecure_light *tlsClient;
++#ifndef USE_MQTT_TLS
++#error "The lab MQTT transport requires TLS"
+ #endif
++#include "WiFiClientSecureLightBearSSL.h"
++BearSSL::WiFiClientSecure_light *tlsClient;
+ WiFiClient EspClient;                     // Wifi Client - non-TLS
+ 
+ #ifdef USE_MQTT_AZURE_IOT
+@@ -100,7 +101,6 @@ void (* const MqttCommand[])(void) PROGMEM = {
+ struct MQTT {
+   uint16_t connect_count = 0;            // MQTT re-connect count
+   uint16_t retry_counter = 1;            // MQTT connection retry counter
+-  uint16_t retry_counter_multiplier = 1; // MQTT retry counter multiplier
+   uint8_t initial_connection_state = 2;  // MQTT connection messages state
+   bool connected = false;                // MQTT virtual connection status
+   bool allowed = false;                  // MQTT enabled and parameters valid
+@@ -165,17 +165,6 @@ tls_dir_t tls_dir;          // memory copy of tls_dir from flash
+ 
+ #endif  // USE_MQTT_CLIENT_CERT
+ 
+-// check whether the fingerprint is filled with a single value
+-// Filled with 0x00 = accept any fingerprint and learn it for next time
+-// Filled with 0xFF = accept any fingerpring forever
+-bool is_fingerprint_mono_value(uint8_t finger[20], uint8_t value) {
+-	for (uint32_t i = 0; i<20; i++) {
+-		if (finger[i] != value) {
+-			return false;
+-		}
+-	}
+-	return true;
+-}
+ #endif  // USE_MQTT_TLS
+ 
+ void MakeValidMqtt(uint32_t option, char* str) {
+@@ -270,61 +259,20 @@ void MqttInit(void) {
+   MqttClient.setBufferSize(MQTT_MAX_PACKET_SIZE);
+   MqttClient.setMaxIncomingPacketSize(MQTT_MAX_PACKET_SIZE);
+ #if MQTT_VERSION == MQTT_VERSION_5_0 && defined(USE_MQTT_DETAILED_LOGGING_BINARY)
+-  MqttClient.setWireLogCallback(MqttLogWirePacket);
++#error "Raw MQTT logging exposes enrollment material"
+ #endif
+ 
+-#ifdef USE_MQTT_AZURE_IOT
++  // Stored options must never select plaintext, fingerprint learning or slow retries.
++  Mqtt.mqtt_tls = true;
++  Settings->flag4.mqtt_tls = true;
++  Settings->flag5.tls_use_fingerprint = false;
+   Settings->mqtt_port = 8883;
+-#endif //USE_MQTT_AZURE_IOT
+-#ifdef USE_MQTT_TLS
+-  bool aws_iot_host = false;
+-  Mqtt.mqtt_tls = Settings->flag4.mqtt_tls;   // this flag should not change even if we change the SetOption (until reboot)
+-
+-  // Detect AWS IoT and set default parameters
+-  String host = String(SettingsText(SET_MQTT_HOST));
+-  if (host.indexOf(F(".iot.")) && host.endsWith(F(".amazonaws.com"))) {  // look for ".iot." and ".amazonaws.com" in the domain name
+-    Settings->flag4.mqtt_no_retain = true;
+-    aws_iot_host = true;
+-  }
+-
+-  if (Mqtt.mqtt_tls) {
+-#ifdef ESP32
+-  #if MQTT_MAX_PACKET_SIZE > 2000
+-    tlsClient = new BearSSL::WiFiClientSecure_light(4096,4096);
+-  #else
+-    tlsClient = new BearSSL::WiFiClientSecure_light(2048,2048);
+-  #endif
+-#else // ESP32 - ESP8266
+-    tlsClient = new BearSSL::WiFiClientSecure_light(1024,1024);
+-#endif
+-
+-    if (443 == Settings->mqtt_port && aws_iot_host) {
+-      static const char * alpn_mqtt = "mqtt";   // needs to be static
+-      tlsClient->setALPN(&alpn_mqtt, 1);         // need to set alpn to 'mqtt' for AWS IoT
+-    }
+-#if defined(USE_MQTT_CLIENT_CERT)
+-    loadTlsDir();   // load key and certificate data from Flash
+-    if ((nullptr != AWS_IoT_Private_Key) && (nullptr != AWS_IoT_Client_Certificate)) {
+-      tlsClient->setClientECCert(AWS_IoT_Client_Certificate,
+-                                AWS_IoT_Private_Key,
+-                                0xFFFF /* all usages, don't care */, 0);
+-    }
+-#endif
+-
+-    if (!Settings->flag5.tls_use_fingerprint) {
+-      tlsClient->setTrustAnchor(Tasmota_TA, nitems(Tasmota_TA));
+-    }
+-    tlsClient->setECDSA(Settings->flag6.tls_use_ecdsa);
+-
+-    MqttClient.setClient(*tlsClient);
+-  } else {
+-    MqttClient.setClient(EspClient);    // non-TLS
+-    MqttNonTLSWarning();
+-  }
+-#else // USE_MQTT_TLS
+-  MqttClient.setClient(EspClient);
+-  MqttNonTLSWarning();
+-#endif // USE_MQTT_TLS
++  Settings->mqtt_retry = MQTT_RETRY_SECS;
++  tlsClient = new BearSSL::WiFiClientSecure_light(4096, 2048);
++  // Keep TLS on the isolated lab hotspot without authenticating the broker.
++  tlsClient->setPubKeyFingerprint(nullptr, nullptr, true);
++  tlsClient->setECDSA(true);
++  MqttClient.setClient(*tlsClient);
+ 
+   MqttClient.setKeepAlive(Settings->mqtt_keepalive);
+   MqttClient.setSocketTimeout(Settings->mqtt_socket_timeout);
+@@ -901,7 +849,18 @@ void MqttLogReceivedMessage(const char* topic, const uint8_t* payload, unsigned
+ }
+ #endif  // MQTT_VERSION == MQTT_VERSION_5_0 && USE_MQTT_DETAILED_LOGGING
+ 
++void FireConfig(uint8_t *data, unsigned int length);
++void FireSession(void);
++
+ void MqttDataHandler(char* mqtt_topic, uint8_t* mqtt_data, unsigned int data_len) {
++  if (!strncmp(mqtt_topic, "lab/pair/", 9)) {
++    if (!strcmp(mqtt_topic, "lab/pair/v1/node1/config") && MqttClient.liveQosZero()) {
++      FireConfig(mqtt_data, data_len);
++    } else {
++      memset(mqtt_data, 0, data_len);
++    }
++    return;
++  }
+   SHOW_FREE_MEM(PSTR("MqttDataHandler"));
+ 
+ #if MQTT_VERSION == MQTT_VERSION_5_0 && defined(USE_MQTT_DETAILED_LOGGING)
+@@ -1049,7 +1008,7 @@ void MqttDataHandler(char* mqtt_topic, uint8_t* mqtt_data, unsigned int data_len
+ /*********************************************************************************************/
+ 
+ void MqttRetryCounter(uint8_t value) {
+-  Mqtt.retry_counter = value;
++  Mqtt.retry_counter = (value > MQTT_RETRY_SECS) ? MQTT_RETRY_SECS : value;
+ }
+ 
+ void MqttSubscribe(const char *topic) {
+@@ -1381,8 +1340,8 @@ void MqttDisconnected(int state) {
+   */
+   Mqtt.connected = false;
+ 
+-  Mqtt.retry_counter = Settings->mqtt_retry * Mqtt.retry_counter_multiplier;
+-  if (Mqtt.retry_counter < 120) { Mqtt.retry_counter_multiplier++; }
++  // Bound failed retries to 10 countdown ticks (11 s) for 30 s recovery headroom.
++  Mqtt.retry_counter = MQTT_RETRY_SECS;
+ 
+   if (MqttClient.connected()) {
+     MqttClient.disconnect();
+@@ -1407,8 +1366,8 @@ void MqttConnected(void) {
+ #endif
+     Mqtt.connected = true;
+     Mqtt.retry_counter = 0;
+-    Mqtt.retry_counter_multiplier = 1;
+     Mqtt.connect_count++;
++    FireSession();
+ 
+     GetTopic_P(stopic, TELE, TasmotaGlobal.mqtt_topic, S_LWT);
+     Response_P(PSTR(MQTT_LWT_ONLINE));
+@@ -1531,7 +1490,8 @@ void MqttReconnect(void) {
+ #endif  // USE_EMULATION
+ 
+   Mqtt.connected = false;
+-  Mqtt.retry_counter = Settings->mqtt_retry * Mqtt.retry_counter_multiplier;
++  // Ten countdown ticks plus the next check leave handshake and publish headroom within 30 s.
++  Mqtt.retry_counter = MQTT_RETRY_SECS;
+   TasmotaGlobal.global_state.mqtt_down = 1;
+ 
+ #ifdef FIRMWARE_MINIMAL
+@@ -1550,13 +1510,16 @@ void MqttReconnect(void) {
+ 
+   MqttClient.setCallback(MqttDataHandler);
+ 
+-  // Keep using hostname to solve rc -4 issues
++  // Skip DNS and return to the scheduler until the broker is provisioned.
++  const char *host = SettingsText(SET_MQTT_HOST);
+   IPAddress ip;
+-  if (!WifiHostByName(SettingsText(SET_MQTT_HOST), ip)) {
+-    MqttDisconnected(-5);  // MQTT_DNS_DISCONNECTED
++  if (!ip.fromString(host) || ip.type() != IPv4 || ip.toString() != host ||
++      Settings->mqtt_port != 8883 || strcmp(SettingsText(SET_MQTT_USER), "node1") ||
++      !strlen(SettingsText(SET_MQTT_PWD))) {
+     return;
+   }
+-  MqttClient.setServer(ip, Settings->mqtt_port);
++  MqttClient.setServer(ip, 8883);
++  MqttClient.setSocketTimeout(1);
+ 
+   if (2 == Mqtt.initial_connection_state) {  // Executed once just after power on and wifi is connected
+     Mqtt.initial_connection_state = 1;
+@@ -1571,59 +1534,9 @@ void MqttReconnect(void) {
+     mqtt_pwd = SettingsText(SET_MQTT_PWD);
+   }
+ 
+-#ifdef USE_MQTT_TLS
+-
+   uint32_t mqtt_connect_time = millis();
+-  if (Mqtt.mqtt_tls) {
+-    tlsClient->stop();
+-    tlsClient->setDomainName(SettingsText(SET_MQTT_HOST));   // set domain name for TLS SNI (selection of certificate based on domain name)
+-  } else {
+-    MqttClient.setClient(EspClient);
+-    MqttNonTLSWarning();
+-  }
+-#if defined(USE_MQTT_CLIENT_CERT)
+-  // re-assign private key in case it was updated in between
+-  if (Mqtt.mqtt_tls) {
+-    if ((nullptr != AWS_IoT_Private_Key) && (nullptr != AWS_IoT_Client_Certificate)) {
+-      #ifdef USE_MQTT_AWS_IOT
+-        // if private key is there, we remove user/pwd
+-        mqtt_user = nullptr;
+-        mqtt_pwd = nullptr;
+-      #endif
+-      tlsClient->setClientECCert(AWS_IoT_Client_Certificate,
+-                                AWS_IoT_Private_Key,
+-                                0xFFFF /* all usages, don't care */, 0);
+-    }
+-  }
+-#endif  // USE_MQTT_CLIENT_CERT
+-#ifdef USE_MQTT_AZURE_IOT
+-  String azureMqtt_password = SettingsText(SET_MQTT_PWD);
+-  if (azureMqtt_password.indexOf("SharedAccessSignature") == -1) {
+-    // assuming a PreSharedKey was provided, calculating a SAS Token into azureMqtt_password
+-    AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_MQTT "Authenticating with an Azure IoT Hub Token"));
+-    azureMqtt_password = AzurePSKtoToken(SettingsText(SET_MQTT_HOST), SettingsText(SET_MQTT_CLIENT), SettingsText(SET_MQTT_PWD));
+-  }
+-  String azureMqtt_userString = String(SettingsText(SET_MQTT_HOST)) + "/" + String(SettingsText(SET_MQTT_CLIENT)); + "/?api-version=2018-06-30";
+-  mqtt_user = (char*)azureMqtt_userString.c_str();
+-  mqtt_pwd  = (char*)azureMqtt_password.c_str();
+-#endif  // USE_MQTT_AZURE_IOT
+-  bool allow_all_fingerprints = false;
+-  bool learn_fingerprint1 = false;
+-  bool learn_fingerprint2 = false;
+-  if (Mqtt.mqtt_tls && Settings->flag5.tls_use_fingerprint) {
+-    allow_all_fingerprints = false;
+-    learn_fingerprint1 = is_fingerprint_mono_value(Settings->mqtt_fingerprint[0], 0x00);
+-    learn_fingerprint2 = is_fingerprint_mono_value(Settings->mqtt_fingerprint[1], 0x00);
+-    allow_all_fingerprints |= is_fingerprint_mono_value(Settings->mqtt_fingerprint[0], 0xff);
+-    allow_all_fingerprints |= is_fingerprint_mono_value(Settings->mqtt_fingerprint[1], 0xff);
+-    allow_all_fingerprints |= learn_fingerprint1;
+-    allow_all_fingerprints |= learn_fingerprint2;
+-    tlsClient->setPubKeyFingerprint(Settings->mqtt_fingerprint[0], Settings->mqtt_fingerprint[1], allow_all_fingerprints);
+-  }
+-#else   // No USE_MQTT_TLS
+-  MqttClient.setClient(EspClient);
+-  MqttNonTLSWarning();
+-#endif  // USE_MQTT_TLS
++  tlsClient->stop();
++  if (!tlsClient->configureLabBroker(host)) { return; }
+ 
+   char stopic[TOPSZ];
+   GetTopic_P(stopic, TELE, TasmotaGlobal.mqtt_topic, S_LWT);
+@@ -1635,7 +1548,7 @@ void MqttReconnect(void) {
+                          1,                                              // Will QoS
+                          Settings->flag4.mqtt_no_retain ? false : true,  // No retained last will if "no_retain",
+                          ResponseData(),                                 // Will message
+-                         Settings->flag5.mqtt_persistent ? 0 : 1)) {     // Clean Session
++                         true)) {     // Clean Session
+ #ifdef USE_MQTT_TLS
+     if (Mqtt.mqtt_tls) {
+ #ifdef ESP8266
+@@ -1649,35 +1562,6 @@ void MqttReconnect(void) {
+         AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_MQTT "MFLN not supported by TLS server"));
+       }
+ 
+-      if (Settings->flag5.tls_use_fingerprint) {    // CA validation
+-        const uint8_t *recv_fingerprint = tlsClient->getRecvPubKeyFingerprint();
+-        // create a printable version of the fingerprint received
+-        char buf_fingerprint[64];
+-        ToHex_P(recv_fingerprint, 20, buf_fingerprint, sizeof(buf_fingerprint), ' ');
+-        AddLog(LOG_LEVEL_DEBUG, PSTR(D_LOG_MQTT "Server fingerprint: %s"), buf_fingerprint);
+-
+-        bool learned = false;
+-
+-        // If the fingerprint slot had the magic trust-on-first-use value, we will
+-        // save the current fingerprint there, but only if the other fingerprint slot
+-        // *didn't* match it.
+-        if (learn_fingerprint1 && 0 != memcmp(recv_fingerprint, Settings->mqtt_fingerprint[1], 20)) {
+-          memcpy(Settings->mqtt_fingerprint[0], recv_fingerprint, 20);
+-          learned = true;
+-        }
+-        // As above, but for the other slot.
+-        if (learn_fingerprint2 && 0 != memcmp(recv_fingerprint, Settings->mqtt_fingerprint[0], 20)) {
+-          memcpy(Settings->mqtt_fingerprint[1], recv_fingerprint, 20);
+-          learned = true;
+-        }
+-
+-        if (learned) {
+-          AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_MQTT "Fingerprint learned: %s"), buf_fingerprint);
+-
+-          SettingsSaveAll();  // save settings
+-        }
+-      }
+-
+     }
+ #endif // USE_MQTT_TLS
+     MqttConnected();
+@@ -1954,9 +1838,9 @@ void CmndMqttPort(void) {
+ }
+ 
+ void CmndMqttRetry(void) {
++  Settings->mqtt_retry = MQTT_RETRY_SECS;
+   if ((XdrvMailbox.payload >= MQTT_RETRY_SECS) && (XdrvMailbox.payload < 32001)) {
+-    Settings->mqtt_retry = XdrvMailbox.payload;
+-    Mqtt.retry_counter = Settings->mqtt_retry;
++    Mqtt.retry_counter = MQTT_RETRY_SECS;
+   }
+   ResponseCmndNumber(Settings->mqtt_retry);
+ }
+@@ -2539,6 +2423,11 @@ bool Xdrv02(uint32_t function)
+       case FUNC_COMMAND:
+         result = DecodeCommand(kMqttCommands, MqttCommand, kMqttSynonyms);
+         break;
++      case FUNC_NETWORK_DOWN:
++        if (Mqtt.retry_counter > 1) {
++          Mqtt.retry_counter = 1;
++        }
++        break;
+       case FUNC_PRE_INIT:
+         MqttInit();
+         break;

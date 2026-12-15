@@ -1,0 +1,435 @@
+diff --git a/tasmota/tasmota_support/support_wifi.ino b/tasmota/tasmota_support/support_wifi.ino
+index b4e1253..48bc7ae 100644
+--- a/tasmota/tasmota_support/support_wifi.ino
++++ b/tasmota/tasmota_support/support_wifi.ino
+@@ -396,7 +396,11 @@ void WifiBegin(uint8_t flag, uint8_t channel) {
+ #ifdef ESP32
+   WiFiHelper::setPhyMode(WiFiPhyMode_t((Wifi.phy_mode > 0) ? Wifi.phy_mode : 4));  // 1-B/2-BG/3-BGN/4-BGNAX
+ #endif  // ESP32
++#ifdef USE_FIREALARM_NODE
++  WiFi.setAutoReconnect(false);  // Leave airtime between station scans for ESP-NOW.
++#else
+   WiFi.setAutoReconnect(true);
++#endif
+   switch (flag) {
+   case 0:  // AP1
+   case 1:  // AP2
+@@ -1185,6 +1189,12 @@ bool HasIP(void) {
+  * - Implements exponential backoff for retries
+  * - Triggers device restart after excessive failures (100 max retries)
+  */
++#ifdef USE_FIREALARM_NODE
++#include <esp_wifi.h>
++uint32_t fireScanStarted;
++bool fireScanning;
++#endif
++
+ void WifiCheckIp(void) {
+   AddLog(LOG_LEVEL_DEBUG_MORE, PSTR(D_LOG_WIFI D_CHECKING_CONNECTION));
+   Wifi.counter = WIFI_CHECK_SEC;
+@@ -1211,6 +1221,25 @@ void WifiCheckIp(void) {
+     Wifi.status = WL_CONNECTED;
+   } else {
+     WifiSetState(0);
++#ifdef USE_FIREALARM_NODE
++    // Keep initial provisioning available, but never enter the manager or
++    // reboot because a configured AP is absent. Reuse the running station.
++    if (strlen(SettingsText(SET_STASSID1)) || strlen(SettingsText(SET_STASSID2))) {
++      wifi_ap_record_t ap;
++      if (esp_wifi_sta_get_ap_info(&ap) == ESP_ERR_WIFI_NOT_CONNECT ||
++          !(WiFi.getMode() & WIFI_STA)) {
++        fireScanStarted = millis();
++        fireScanning = true;
++        if (!(WiFi.getMode() & WIFI_STA) || !Wifi.status) {
++          WifiBegin(3, 0);
++        } else {
++          esp_wifi_connect();
++        }
++      }
++      Wifi.status = WL_DISCONNECTED;
++      return;
++    }
++#endif
+     uint8_t wifi_config_tool = Settings->sta_config;
+     Wifi.status = (Wifi.retry &1) ? WiFi.status() : 0;  // Skip every second to reset result WiFi.status()
+     switch (Wifi.status) {
+diff --git a/tasmota/tasmota_xx2c_global/fire-snapshot.h b/tasmota/tasmota_xx2c_global/fire-snapshot.h
+new file mode 100644
+index 0000000..a65073e
+--- /dev/null
++++ b/tasmota/tasmota_xx2c_global/fire-snapshot.h
+@@ -0,0 +1,65 @@
++#pragma once
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++
++struct FireBatch {
++  unsigned total = 0, count = 0;
++  bool clipped = false;
++
++  void add(int raw, int mv) {
++    // S3 12-bit full scale or the upper usable range at maximum attenuation.
++    if (raw >= 4095 || mv >= 3100) { clipped = true; }
++    else if (raw > 0 && mv > 0) { total += mv; ++count; }
++  }
++};
++
++struct FireWarmup {
++  uint32_t powered = 0;
++  bool lost = false, warming = true;
++
++  bool update(uint32_t now, const FireBatch &batch) {
++    if (!batch.count && !batch.clipped) {
++      lost = true;
++      return false;  // Report an empty batch as invalid, even during warm-up.
++    }
++    if (lost) {
++      powered = now;  // Treat loss of the entire signal as possible power loss.
++      lost = false;
++      warming = true;
++    }
++    if (now - powered >= 300000) warming = false;
++    return warming;
++  }
++};
++
++struct FireSnapshot {
++  uint32_t boot, seq, ms;
++  unsigned smoke;
++  const char *fault;
++  uint32_t ahtMs = 0;
++  float temperature = NAN, humidity = NAN;
++
++  FireSnapshot(uint32_t id, uint32_t number, uint32_t now, const FireBatch &batch, bool warming)
++    : boot(id), seq(number), ms(now), smoke(batch.count ? batch.total / batch.count : 0),
++      fault(batch.clipped ? "saturated" : warming ? "warming" : !smoke ? "invalid" : nullptr) {}
++
++  bool fresh(uint32_t now) const {
++    return std::isfinite(temperature) && std::isfinite(humidity) && now - ahtMs < 30000;
++  }
++
++  int encode(char (&frame)[251], bool radio, bool hasAht) const {
++    char channel[40], aht[100] = {};
++    if (fault) { snprintf(channel, sizeof channel, "\"smokeFault\":\"%s\"", fault); }
++    else { snprintf(channel, sizeof channel, "\"smoke\":%u", smoke); }
++    if (hasAht) {
++      int n = snprintf(aht, sizeof aht, radio ?
++          ",\"ahtMs\":%u,\"temperature\":%.2f,\"humidity\":%.2f" : ",\"ahtMs\":%u",
++          ahtMs, temperature, humidity);
++      if (n < 0 || n >= (int)sizeof aht) { return 0; }
++    }
++    int n = snprintf(frame, sizeof frame,
++        "{\"v\":1,\"boot\":\"%08x\",\"seq\":%u,\"ms\":%u,%s%s}", boot, seq, ms, channel, aht);
++    return n > 0 && n < (int)sizeof frame ? n : 0;
++  }
++};
+diff --git a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
+new file mode 100644
+index 0000000..dbf87cc
+--- /dev/null
++++ b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
+@@ -0,0 +1,303 @@
++// After xsns_63 for read-only access to its sample, before xdrv_interface.
++#ifdef USE_FIREALARM_NODE
++#define XDRV_98 98
++#ifdef USE_TASMESH
++#error "Firealarm requires exclusive ESP-NOW ownership"
++#endif
++#include <esp_now.h>
++#include <atomic>
++#include FIRE_PAIR_HEADER
++#include <esp_mac.h>
++#include <nvs.h>
++#include <esp_adc/adc_oneshot.h>
++#include <esp_adc/adc_cali_scheme.h>
++#include "tasmota_xx2c_global/fire-snapshot.h"
++
++struct FireStorage {
++  nvs_handle_t handle;
++  bool writable = false;
++
++  esp_err_t read(firepair::Journal &data) {
++    size_t size = sizeof data;
++    const esp_err_t err = nvs_get_blob(handle, "journal", &data, &size);
++    return err == ESP_OK && size != sizeof data ? ESP_ERR_NVS_INVALID_LENGTH : err;
++  }
++
++  bool write(const firepair::Journal &data) {
++    if (!writable) return false;
++    // An uncertain commit must not be overwritten from a stale RAM image.
++    writable = false;
++    if (nvs_set_blob(handle, "journal", &data, sizeof data) == ESP_OK &&
++        nvs_commit(handle) == ESP_OK) return true;
++    AddLog(LOG_LEVEL_ERROR, PSTR("FIR: pairing storage fault (write)"));
++    return false;
++  }
++
++  bool verify(const firepair::Journal &data) {
++    firepair::Journal check{};
++    firepair::ClearOnExit<firepair::Journal> clearCheck{check};
++    if (read(check) == ESP_OK && !memcmp(&check, &data, sizeof data)) return true;
++    AddLog(LOG_LEVEL_ERROR, PSTR("FIR: pairing storage fault (readback)"));
++    return false;
++  }
++};
++
++struct FireEnrollment {
++  FireStorage store;
++  firepair::Journal journal{};
++  uint8_t local[6]{};
++  char mac[13]{}, nonce[33]{};
++  uint32_t last = 0, delayMs = 0;
++  bool subscribed = false;
++
++  void init() {
++    if (esp_read_mac(local, ESP_MAC_WIFI_STA) != ESP_OK) {
++      AddLog(LOG_LEVEL_ERROR, PSTR("FIR: station MAC unavailable"));
++      return;
++    }
++    if (nvs_open("firepair", NVS_READWRITE, &store.handle) != ESP_OK) {
++      AddLog(LOG_LEVEL_ERROR, PSTR("FIR: pairing storage fault (open)"));
++      return;
++    }
++    for (unsigned i = 0; i < 6; ++i) snprintf(mac + i*2, 3, "%02x", local[i]);
++    const esp_err_t err = store.read(journal);
++    if (err != ESP_ERR_NVS_NOT_FOUND && (err != ESP_OK || !journal.valid(local))) {
++      firepair::clear(&journal, sizeof journal);
++      AddLog(LOG_LEVEL_ERROR, PSTR("FIR: pairing storage fault (read)"));
++      return;
++    }
++    store.writable = true;
++  }
++
++  void hello() {
++    if (!store.writable || !Mqtt.connected || !MqttClient.connected()) return;
++    uint32_t now = millis();
++    if (now - last < delayMs) return;
++    last = now;
++    delayMs = delayMs ? (delayMs >= 10000 ? 20000 : delayMs * 2) : 2000;
++    nonce[0] = 0;
++    if (!subscribed) subscribed = MqttClient.subscribe("lab/pair/v1/node1/config", 0);
++    if (!subscribed) return;
++    for (unsigned i = 0; i < 32; i += 8) snprintf(nonce + i, 9, "%08x", esp_random());
++    char message[128];
++    snprintf(message, sizeof message,
++             "{\"v\":1,\"mac\":\"%s\",\"nonce\":\"%s\",\"generation\":%u}",
++             mac, nonce, journal.active.generation);
++    if (!MqttClient.publish("lab/pair/v1/node1/hello", message, false)) nonce[0] = 0;
++  }
++} fireEnrollment;
++
++struct FireAdc {
++  adc_oneshot_unit_handle_t unit = nullptr;
++  adc_cali_handle_t calibration = nullptr;
++  adc_channel_t channel;
++  FireWarmup warmup;
++
++  void init() {
++    warmup.powered = millis();
++    adc_unit_t id;
++    if (GetPin(FIRE_ADC_GPIO) != GPIO_NONE ||
++        adc_oneshot_io_to_channel(FIRE_ADC_GPIO, &id, &channel) != ESP_OK || id != ADC_UNIT_1) return;
++    adc_oneshot_unit_init_cfg_t config = {};
++    config.unit_id = id;
++    if (adc_oneshot_new_unit(&config, &unit) != ESP_OK) return;
++    adc_oneshot_chan_cfg_t input = {};
++    input.atten = ADC_ATTEN_DB_12;
++    input.bitwidth = ADC_BITWIDTH_12;
++    adc_cali_curve_fitting_config_t curve = {id, channel, input.atten, input.bitwidth};
++    if (adc_oneshot_config_channel(unit, channel, &input) != ESP_OK ||
++        adc_cali_create_scheme_curve_fitting(&curve, &calibration) != ESP_OK) {
++      adc_oneshot_del_unit(unit);
++      unit = nullptr;
++    }
++  }
++
++  FireBatch read() {
++    FireBatch batch;
++    if (!unit) return batch;
++    for (unsigned i = 0; i < 10; ++i) {
++      int raw, mv = 0;
++      if (adc_oneshot_read(unit, channel, &raw) != ESP_OK || raw <= 0) continue;
++      if (raw >= 4095 || adc_cali_raw_to_voltage(calibration, raw, &mv) == ESP_OK) batch.add(raw, mv);
++    }
++    return batch;
++  }
++};
++
++struct FireNode {
++  FireAdc adc;
++  FireSnapshot snapshot{0, 0, 0, {}, true};
++  bool sampled = false;
++
++  void capture(uint32_t now) {
++    const FireBatch batch = adc.read();
++    FireSnapshot next(boot, ++seq, millis(), batch, adc.warmup.update(now, batch));
++    const auto &sample = aht1x_sensors[0];
++    if (aht1x.count && sample.address == AHT1X_ADDR1 && AHT1XFresh(0, next.ms)) {
++      Settings->flag.temperature_conversion = 0;
++      next.ahtMs = sample.valid_ms;
++      next.temperature = ConvertTemp(sample.temperature);
++      next.humidity = ConvertHumidity(sample.humidity);
++    }
++    snapshot = next;
++    sampled = true;
++  }
++
++  void json() const {
++    if (!sampled) return;
++    char frame[251];
++    bool hasAht = snapshot.fresh(millis());
++    if (!snapshot.encode(frame, false, hasAht)) return;
++    if (hasAht) {
++      TempHumDewShow(true, !TasmotaGlobal.tele_period, aht1x_sensors[0].types,
++                     snapshot.temperature, snapshot.humidity);
++    }
++    ResponseAppend_P(PSTR(",\"Fire\":%s"), frame);
++  }
++
++  std::atomic<bool> reset{false};
++  std::atomic<int> completion{0};
++  bool ready = false;
++  bool pending = false;
++  uint32_t boot, tick, sent, seq = 0, failures = 0;
++
++  void stop() {
++    if (ready) { esp_now_deinit(); }
++    ready = pending = false;
++    completion.store(0);
++  }
++
++  bool start() {
++    esp_now_peer_info_t peer = {};
++    firepair::ClearOnExit<esp_now_peer_info_t> clearPeer{peer};
++    memcpy(peer.peer_addr, fireEnrollment.journal.active.peer, sizeof(peer.peer_addr));
++    memcpy(peer.lmk, fireEnrollment.journal.active.lmk, sizeof(peer.lmk));
++    peer.ifidx = WIFI_IF_STA;
++    peer.channel = 0;  // Follow the associated AP or the local fallback.
++    peer.encrypt = true;
++    if (esp_now_init() != ESP_OK) { return false; }
++    if (esp_now_set_pmk(fireEnrollment.journal.active.pmk) != ESP_OK ||
++        esp_now_add_peer(&peer) != ESP_OK ||
++        esp_now_register_send_cb(onSent) != ESP_OK) {
++      esp_now_deinit();
++      return false;
++    }
++    return true;
++  }
++
++  static void onSent(const esp_now_send_info_t *, esp_now_send_status_t status);
++
++  void failure() {
++    AddLog(LOG_LEVEL_DEBUG, PSTR("FIR: ESP-NOW failures %u"), ++failures);
++  }
++
++  void poll() {
++    uint32_t now = millis();
++    if (reset.exchange(false)) { stop(); }
++    int result = completion.exchange(0);
++    if (pending && result) {
++      pending = false;
++      if (result < 0) { failure(); }
++    }
++    if (pending && now - sent >= 2000) {
++      failure();
++      stop();
++    }
++    if (now - tick < 1000) { return; }
++    tick += ((now - tick) / 1000) * 1000;
++    capture(now);
++    if (pending || WiFi.getMode() != WIFI_STA) { return; }
++
++    wifi_ap_record_t ap;
++    esp_err_t state = esp_wifi_sta_get_ap_info(&ap);
++    if (state == ESP_OK) {
++      fireScanning = false;
++    } else if (state == ESP_ERR_WIFI_NOT_CONNECT) {
++      if (fireScanning && now - fireScanStarted >= 4000) {
++        esp_wifi_disconnect();
++        fireScanning = false;
++      }
++      if (fireEnrollment.journal.active.generation && !fireScanning && !Wifi.scan_state && WiFi.channel() != fireEnrollment.journal.active.channel &&
++          esp_wifi_set_channel(fireEnrollment.journal.active.channel, WIFI_SECOND_CHAN_NONE) != ESP_OK) {
++        failure();
++        return;
++      }
++    } else {
++      return;
++    }
++    if (!fireEnrollment.journal.active.generation) return;
++    if (!ready) { ready = start(); }
++    if (!ready) { failure(); return; }
++
++    char frame[251];
++    int n = snapshot.encode(frame, true, snapshot.fresh(snapshot.ms));
++    if (!n) { failure(); return; }
++    if (esp_now_send(fireEnrollment.journal.active.peer, (const uint8_t*)frame, n) != ESP_OK) {
++      failure();
++      stop();
++      return;
++    }
++    sent = now;
++    pending = true;
++  }
++} fireNode;
++
++void FireNode::onSent(const esp_now_send_info_t *, esp_now_send_status_t status) {
++  fireNode.completion.store(status == ESP_NOW_SEND_SUCCESS ? 1 : -1);
++}
++
++void FireSession(void) {
++  fireEnrollment.nonce[0] = 0;
++  fireEnrollment.subscribed = false;
++  fireEnrollment.delayMs = 0;
++  fireEnrollment.hello();
++}
++
++void FireConfig(uint8_t *data, unsigned int length) {
++  auto &enrollment = fireEnrollment;
++  firepair::Pair pair{};
++  firepair::ClearOnExit<firepair::Pair> clearPair{pair};
++  bool valid = enrollment.store.writable && enrollment.subscribed &&
++               firepair::parse({(const char*)data, length}, enrollment.nonce, enrollment.local, pair);
++  firepair::clear(data, length);
++  if (!valid) return;
++  uint32_t before = enrollment.journal.active.generation;
++  const char *state = enrollment.journal.apply(pair, enrollment.store);
++  if (!state) return;
++  enrollment.store.writable = true;
++  if (before != enrollment.journal.active.generation) fireNode.stop();
++  char ack[128];
++  snprintf(ack, sizeof ack, "{\"v\":1,\"nonce\":\"%s\",\"generation\":%u,\"state\":\"%s\"}",
++           enrollment.nonce, pair.generation, state);
++  MqttClient.publish("lab/pair/v1/node1/ack", ack, false);
++}
++
++bool Xdrv98(uint32_t function) {
++  switch (function) {
++    case FUNC_INIT:
++      fireEnrollment.init();
++      if (fireEnrollment.store.writable && !fireEnrollment.journal.active.generation) {
++        AddLog(LOG_LEVEL_INFO, PSTR("FIR: unpaired"));
++      }
++      fireNode.boot = esp_random();
++      fireNode.tick = millis();
++      fireNode.adc.init();
++      WiFi.onEvent([](arduino_event_id_t event) {
++        if (event == ARDUINO_EVENT_WIFI_STA_STOP || event == ARDUINO_EVENT_WIFI_STA_START) {
++          fireNode.reset.store(true);
++        }
++      });
++      break;
++    case FUNC_EVERY_100_MSECOND:
++      fireNode.poll();
++      fireEnrollment.hello();
++      break;
++    case FUNC_JSON_APPEND:
++      fireNode.json();
++      break;
++    case FUNC_ACTIVE:
++      return true;
++  }
++  return false;
++}
++#endif

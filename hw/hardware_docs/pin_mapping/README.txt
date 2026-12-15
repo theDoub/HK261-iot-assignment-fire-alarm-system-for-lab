@@ -12,13 +12,21 @@ Record anything that disagrees with this table. The design candidates come from
 the wiring section of the system design document.
 
 
-BOARD #1 - TEMPERATURE / HUMIDITY NODE (AM2301B on I2C)
--------------------------------------------------------
+BOARD #1 - SENSOR NODE (AM2301B on I2C, SEN0570 on ADC1)
+--------------------------------------------------------
+
+The SEN0570 row is for the isolated bench run only. Production keeps the smoke
+input on Board #2 until a supervised cutover, so restore the previous wiring
+when the bench run ends.
 
 Function        Header label    GPIO (candidate)   Notes
 --------------  --------------  -----------------  -----------------------------------
 I2C SDA         D? / SDA        GPIO11             AM2301B SDA. I2C address 0x38.
 I2C SCL         D? / SCL        GPIO12             AM2301B SCL.
+Smoke analogue  A0              GPIO1              SEN0570 output. ADC1 only, and
+                                                    the pin is compiled in with
+                                                    FIRE_ADC_GPIO; never assign
+                                                    it to "ADC Input".
 3V3             ?               3.3 V rail         Sensor VCC, 2.2-5.5 V part; use 3.3 V.
 GND             GND             GND                GND first, then VCC, then signals.
 
@@ -26,12 +34,19 @@ TO VERIFY: header label that carries GPIO11 (Tasmota assignment: I2C SDA)
   Source: ______________________________________________
 TO VERIFY: header label that carries GPIO12 (Tasmota assignment: I2C SCL)
   Source: ______________________________________________
+TO VERIFY: header label that carries GPIO1 / A0, that it really is GPIO1, that
+  it reaches ADC1 and that it is free of other components
+  Source: ______________________________________________
 TO VERIFY: the 3.3 V and GND pins used
   Source: ______________________________________________
 
 
 BOARD #2 - SMOKE + BUZZER + LED RING + WEB SERVER NODE
 -------------------------------------------------------
+
+This remains both the production sensor input and the alarm node. Moving the
+SEN0570 to Board #1 is a temporary, supervised bench action, not a layout
+change.
 
 Function          Header label    GPIO (candidate)   Notes
 ----------------  --------------  -----------------  ---------------------------------

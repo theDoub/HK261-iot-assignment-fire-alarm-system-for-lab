@@ -1,7 +1,7 @@
 import { Link } from 'react-router';
 import { Shield, AlertTriangle, Wifi, WifiOff, Bell, BellOff, Settings, ChevronRight, Check, Thermometer, Droplets, Wind, Loader2 } from 'lucide-react';
 import { NODE2_ID } from '../api';
-import { formatAge, formatTime, incidentAlarmActive, useSession } from '../session';
+import { formatAge, formatSmoke, formatTime, incidentAlarmActive, useSession } from '../session';
 
 function DeviceCard({ id }: { id: string }) {
   const { devices, snapshot } = useSession();
@@ -26,7 +26,7 @@ function DeviceCard({ id }: { id: string }) {
           {!online ? 'Offline' : stale ? 'Stale' : 'Online'}
         </span>
       </div>
-      <div className="flex items-center gap-4 text-sm">
+      <div className="flex flex-wrap items-center gap-3 text-sm">
         {sensor ? (
           <>
             <span className={`flex items-center gap-1 ${fresh ? 'text-gray-900' : 'text-gray-400'}`}>
@@ -37,12 +37,13 @@ function DeviceCard({ id }: { id: string }) {
               <Droplets className="w-4 h-4 text-blue-500" />
               {snapshot?.node1.humidity != null ? `${snapshot.node1.humidity.toFixed(0)}%` : '—'}
             </span>
+            <span className="flex items-center gap-1">
+              <Wind className="w-4 h-4 text-orange-500" />
+              {formatSmoke(snapshot?.node1)}
+            </span>
           </>
         ) : (
-          <span className={`flex items-center gap-1 ${fresh ? 'text-gray-900' : 'text-gray-400'}`}>
-            <Wind className="w-4 h-4 text-orange-500" />
-            {snapshot?.node2.smoke != null ? `${Math.round(snapshot.node2.smoke)} mV` : 'invalid sample'}
-          </span>
+          <span>{snapshot?.node2.fireStatus ?? '—'}</span>
         )}
         <span className="text-gray-500 ml-auto">seen {formatAge(node?.lastSeenAgoSec ?? null)}</span>
       </div>
@@ -56,6 +57,8 @@ export default function HomeScreen() {
   const alarmActive = incidentAlarmActive(snapshot);
   const activeAlerts = alerts.filter(a => a.status !== 'resolved');
   const latestAlert = alerts[0];
+  const unavailable = snapshot?.node1.smoke == null || snapshot.node1.temperature == null
+    || devices.some(d => d.readiness !== 'fresh');
   const canMute = alarmActive && !muteState.pending && !ackState.pending;
   const canAck = alarmActive && !ackState.pending && !muteState.pending;
 
@@ -77,11 +80,11 @@ export default function HomeScreen() {
 
         <div className="bg-white/10 backdrop-blur-sm rounded-2xl p-5 border border-white/20">
           <div className="flex items-center gap-3 mb-2">
-            <Shield className={`w-8 h-8 ${activeAlerts.length > 0 ? 'text-red-200' : 'text-green-300'}`} />
+            <Shield className={`w-8 h-8 ${activeAlerts.length > 0 ? 'text-red-200' : unavailable ? 'text-orange-100' : 'text-green-300'}`} />
             <div>
               <p className="text-sm text-white/80">Safety Status</p>
               <p className="text-xl font-bold">
-                {connectionError ? 'Gateway Unreachable' : !snapshot ? 'Connecting…' : activeAlerts.length > 0 ? 'Alert Active' : 'All Clear'}
+                {connectionError ? 'Gateway Unreachable' : !snapshot ? 'Connecting…' : activeAlerts.length > 0 ? 'Alert Active' : unavailable ? 'Monitoring incomplete' : 'All Clear'}
                 {!connectionError && activeAlerts.length > 0 && snapshot?.acknowledged && ' · Acknowledged'}
               </p>
             </div>
