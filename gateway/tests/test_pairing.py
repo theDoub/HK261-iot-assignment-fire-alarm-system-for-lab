@@ -1,6 +1,10 @@
 import json
 import os
 import secrets
+import select
+import shlex
+import socket
+import ssl
 import shutil
 import subprocess
 import sys
@@ -176,10 +180,30 @@ def test_tls_pairing_acls(tmp_path, receiver):
         stack.callback(broker.wait, timeout=5)
         stack.callback(broker.terminate)
         assert any(' running' in line for line in broker.stderr)
+        # A plaintext CONNECT is rejected at the TLS listener.
+        with socket.create_connection(('127.0.0.1', port), timeout=3) as plain:
+            plain.sendall(bytes.fromhex('100c00044d5154540402003c0000'))
+            try:
+                assert plain.recv(1) == b''
+            except ConnectionResetError:
+                pass
+
+        anonymous = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
+        anonymous.tls_set(cert_reqs=ssl.CERT_NONE)
+        anonymous.tls_insecure_set(True)
+        denied = Queue()
+        anonymous.on_connect = lambda c, u, flags, rc, props: denied.put(rc.value)
+        anonymous.connect('127.0.0.1', port)
+        anonymous.loop_start()
+        stack.callback(anonymous.loop_stop)
+        stack.callback(anonymous.disconnect)
+        assert denied.get(timeout=3) in (134, 135)
+
         clients, received = {}, {user: [] for user in users}
         for user, password in users.items():
             client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
-            client.tls_set(ca_certs=str(d / 'tls/ca.crt'))
+            client.tls_set(cert_reqs=ssl.CERT_NONE)
+            client.tls_insecure_set(True)
             client.username_pw_set(user, password)
             connected = Queue()
             client.on_connect = lambda c, u, flags, rc, props, q=connected: q.put(rc.value)
@@ -226,3 +250,18 @@ def test_tls_pairing_acls(tmp_path, receiver):
             client.subscribe(PREFIX + '#')
             done.get(timeout=3)
         assert received == expected
+
+        # Run the documented monitor command against the disposable broker.
+        command = src.joinpath('README.md').read_text().split("   ```sh\n", 1)[1].split("\n   ```", 1)[0].strip()
+        env = dict(os.environ, LOCAL_MQTT_PASSWORD=users['monitor'], LOCAL_MQTT_HOST='127.0.0.1',
+                   LOCAL_MQTT_PORT=str(port), PATH=str(Path(sys.executable).parent) + os.pathsep + os.environ['PATH'])
+        monitor = subprocess.Popen(shlex.split(command), env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        stack.callback(monitor.wait, timeout=5)
+        stack.callback(monitor.terminate)
+        for _ in range(20):
+            clients['simulator'].publish('tele/lab_node1/SENSOR', 'monitor-check', qos=1)
+            if select.select([monitor.stdout], [], [], 0.2)[0]:
+                break
+        else:
+            pytest.fail('Documented monitor command did not receive a message')
+        assert monitor.stdout.readline().strip() == 'tele/lab_node1/SENSOR monitor-check'

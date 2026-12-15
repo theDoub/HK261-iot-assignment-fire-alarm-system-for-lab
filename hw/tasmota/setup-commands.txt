@@ -68,21 +68,15 @@ I2CScan
 #    found (another driver may claim the address first).
 I2CDriver43 1
 
-# 5. MQTT over verified TLS only. Follow gateway/README.md for the lab CA,
-#    broker certificate and node1 login before building. Use the numeric
-#    static or DHCP-reserved laptop IPv4 listed in both DNS and IP SANs.
-#    For offline tests, set all three NTP slots to reachable numeric local
-#    servers on UDP 123 (repeat the IP for a single server). Check Time.
-#    For supervised recovery without NTP, use Time <UTC_UNIX_SECONDS>
-#    over private USB from a trusted clock, after the refusal check. Turn off log
-#    forwarding as in step 1a, then send each credential on its own line.
+# 5. MQTT uses TLS on port 8883. Follow gateway/README.md to set up the
+#    broker and node1 login. Use the numeric laptop IPv4 bound by the broker.
+#    The board skips broker certificate verification. Turn off log forwarding
+#    as in step 1a, then send each credential on its own line.
 #    MqttUser and MqttPassword2 each restart the board; wait for it to boot.
 #    MqttPassword2 sets the same password as MqttPassword but masks the reply
 #    in the console and on MQTT. MqttPassword with a value echoes it in both.
 #    The serial input log still contains the raw line. Never use Backlog for
 #    either credential (`;` splits commands), or keep a console transcript.
-# Offline hotspot only:
-# Backlog NtpServer1 <NTP_IP>; NtpServer2 <NTP_IP>; NtpServer3 <NTP_IP>
 Backlog WebLog 0; MqttLog 0; SysLog 0
 MqttUser node1
 MqttPassword2 <NODE1_MQTT_PASSWORD>
@@ -98,7 +92,7 @@ WebLog 2
 #    reading could look current to the gateway. 0 is the default.
 Backlog MqttHost <LAPTOP_IP>; MqttPort 8883; Topic lab_node1; MqttClient lab_node1; TelePeriod 10; SetOption2 0
 
-#    TLS and CA verification are forced regardless of SetOption103/132.
+#    TLS on port 8883 is forced regardless of SetOption103/132.
 #    No fingerprint setup is needed. Enable MQTT if disabled (SetOption3 1).
 
 # 6. 5 s publish loop: a bare TelePeriod forces a STATE and SENSOR publish, so the
@@ -108,10 +102,8 @@ Rule1 ON System#Boot DO RuleTimer1 5 ENDON ON Rules#Timer=1 DO Backlog TelePerio
 # 7. Enable rule 1. Disable with Rule1 0.
 Rule1 1
 Restart 1
-Time
 #
 # 8. After the restart, check the console and the broker:
-#    - Time shows a plausible UTC time; without it TLS does not connect.
 #    - I2CScan still finds 0x38 and the main page shows temperature.
 #    - Rule1 prints the rule back; SENSOR messages appear about every 5 s.
 #    - Each SENSOR carries a nested "Fire" object with integer "smoke" in mV

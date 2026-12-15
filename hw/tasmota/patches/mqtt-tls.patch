@@ -29,10 +29,10 @@ index f5d5fb9..39497b1 100755
        _domain = domain;
      }
 diff --git a/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino b/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino
-index 0393279..fcbc753 100644
+index 0393279..21dc660 100644
 --- a/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino
 +++ b/tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino
-@@ -23,10 +23,12 @@
+@@ -23,10 +23,11 @@
  
  // #define DEBUG_DUMP_TLS    // allow dumping of TLS Flash keys
  
@@ -43,12 +43,11 @@ index 0393279..fcbc753 100644
 +#error "The lab MQTT transport requires TLS"
  #endif
 +#include "WiFiClientSecureLightBearSSL.h"
-+#include FIRE_CA_HEADER
 +BearSSL::WiFiClientSecure_light *tlsClient;
  WiFiClient EspClient;                     // Wifi Client - non-TLS
  
  #ifdef USE_MQTT_AZURE_IOT
-@@ -100,7 +102,6 @@ void (* const MqttCommand[])(void) PROGMEM = {
+@@ -100,7 +101,6 @@ void (* const MqttCommand[])(void) PROGMEM = {
  struct MQTT {
    uint16_t connect_count = 0;            // MQTT re-connect count
    uint16_t retry_counter = 1;            // MQTT connection retry counter
@@ -56,7 +55,7 @@ index 0393279..fcbc753 100644
    uint8_t initial_connection_state = 2;  // MQTT connection messages state
    bool connected = false;                // MQTT virtual connection status
    bool allowed = false;                  // MQTT enabled and parameters valid
-@@ -165,17 +166,6 @@ tls_dir_t tls_dir;          // memory copy of tls_dir from flash
+@@ -165,17 +165,6 @@ tls_dir_t tls_dir;          // memory copy of tls_dir from flash
  
  #endif  // USE_MQTT_CLIENT_CERT
  
@@ -74,7 +73,7 @@ index 0393279..fcbc753 100644
  #endif  // USE_MQTT_TLS
  
  void MakeValidMqtt(uint32_t option, char* str) {
-@@ -270,61 +260,19 @@ void MqttInit(void) {
+@@ -270,61 +259,20 @@ void MqttInit(void) {
    MqttClient.setBufferSize(MQTT_MAX_PACKET_SIZE);
    MqttClient.setMaxIncomingPacketSize(MQTT_MAX_PACKET_SIZE);
  #if MQTT_VERSION == MQTT_VERSION_5_0 && defined(USE_MQTT_DETAILED_LOGGING_BINARY)
@@ -83,7 +82,7 @@ index 0393279..fcbc753 100644
  #endif
  
 -#ifdef USE_MQTT_AZURE_IOT
-+  // Stored options must never select plaintext, another CA, fingerprint learning or slow retries.
++  // Stored options must never select plaintext, fingerprint learning or slow retries.
 +  Mqtt.mqtt_tls = true;
 +  Settings->flag4.mqtt_tls = true;
 +  Settings->flag5.tls_use_fingerprint = false;
@@ -140,8 +139,9 @@ index 0393279..fcbc753 100644
 -#endif // USE_MQTT_TLS
 +  Settings->mqtt_retry = MQTT_RETRY_SECS;
 +  tlsClient = new BearSSL::WiFiClientSecure_light(4096, 2048);
-+  tlsClient->setTrustAnchor(&LabCA, 1);
-+  tlsClient->setECDSA(false);
++  // Keep TLS on the isolated lab hotspot without authenticating the broker.
++  tlsClient->setPubKeyFingerprint(nullptr, nullptr, true);
++  tlsClient->setECDSA(true);
 +  MqttClient.setClient(*tlsClient);
  
    MqttClient.setKeepAlive(Settings->mqtt_keepalive);
@@ -210,12 +210,12 @@ index 0393279..fcbc753 100644
    MqttClient.setCallback(MqttDataHandler);
  
 -  // Keep using hostname to solve rc -4 issues
-+  // Skip DNS and return to the scheduler while waiting for time or provisioning.
++  // Skip DNS and return to the scheduler until the broker is provisioned.
 +  const char *host = SettingsText(SET_MQTT_HOST);
    IPAddress ip;
 -  if (!WifiHostByName(SettingsText(SET_MQTT_HOST), ip)) {
 -    MqttDisconnected(-5);  // MQTT_DNS_DISCONNECTED
-+  if (!RtcTime.valid || !ip.fromString(host) || ip.type() != IPv4 || ip.toString() != host ||
++  if (!ip.fromString(host) || ip.type() != IPv4 || ip.toString() != host ||
 +      Settings->mqtt_port != 8883 || strcmp(SettingsText(SET_MQTT_USER), "node1") ||
 +      !strlen(SettingsText(SET_MQTT_PWD))) {
      return;

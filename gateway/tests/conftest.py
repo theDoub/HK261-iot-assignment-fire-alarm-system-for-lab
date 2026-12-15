@@ -33,8 +33,11 @@ class FakeMqtt:
         self.published = []
         self.credentials = None
 
-    def tls_set(self, ca_certs=None):
-        self.events.append(("tls", ca_certs))
+    def tls_set(self, **kwargs):
+        self.events.append(("tls", kwargs))
+
+    def tls_insecure_set(self, value):
+        self.events.append(("tls_insecure", value))
 
     def username_pw_set(self, user, password=None):
         self.credentials = user, password

@@ -3,7 +3,7 @@
 // Template for the receiver's local configuration. Copy this file to secrets.h in the same
 // directory and fill in every field from the operator's bench record. secrets.h is gitignored, so
 // real credentials never reach the repository. Without it the radio still runs from an installed
-// nonvolatile pair, but enrollment stays disabled because there is no broker login or CA.
+// nonvolatile pair, but enrollment stays disabled because there is no broker login.
 //
 // This image has no compile-time peer MAC or key. Those arrive once through the gateway and are
 // stored in NVS; see README, "Enrollment".
@@ -25,8 +25,3 @@
 // 2.4 GHz channel used only while unpaired or disconnected and no installed pair exists. An
 // installed pair's channel takes over as soon as one is loaded from NVS.
 #define RX_FALLBACK_CHANNEL 6
-
-// Optional SNTP servers; the defaults live in src/main.cpp (pool.ntp.org, time.google.com). TLS
-// waits for a trusted clock, so a hotspot without internet needs a reachable local NTP server.
-// #define RX_NTP_SERVER_1 "192.168.1.10"
-// #define RX_NTP_SERVER_2 "192.168.1.10"

@@ -1,6 +1,7 @@
 """Check simulator MQTT behavior without running a broker or sleeping."""
 
 import json
+import ssl
 import sys
 from unittest.mock import Mock
 
@@ -26,6 +27,8 @@ def test_simulator_credentials_and_invalid_command_acks(
     monkeypatch.setenv("LOCAL_MQTT_PASSWORD", "fixture-password")
     monkeypatch.setattr(simulator.time, "sleep", Mock(side_effect=KeyboardInterrupt))
     simulator.main()
+    assert ("tls", {"cert_reqs": ssl.CERT_NONE}) in transport.events
+    assert ("tls_insecure", True) in transport.events
     assert transport.credentials == expected_credentials
     payload, = transport.bodies(TOPIC_NODE1_SENSOR)
     reading = parse_tasmota_sensor(json.dumps(payload))

@@ -68,19 +68,6 @@ constexpr unsigned long MQTT_CONNECT_TIMEOUT_MS = 1000;
 // the bound only stops a half-open or hostile peer from parking the MQTT task. The safety task never
 // waits for it.
 constexpr unsigned long MQTT_TLS_HANDSHAKE_TIMEOUT_S = 10;
-// Earliest wall-clock time treated as trusted before the first TLS attempt: 2024-01-01T00:00:00Z.
-// Before SNTP, time() reads 1970 and no certificate could be current.
-constexpr long long MQTT_TRUSTED_TIME_MIN_EPOCH = 1704067200;
-// SNTP servers used to obtain that trusted time. They are queried in the background after Wi-Fi
-// associates. A hotspot without internet needs a local NTP server: define MQTT_NTP_SERVER_1/2 in
-// secrets.h (which must be included before this header) or change the defaults here.
-#ifndef MQTT_NTP_SERVER_1
-#define MQTT_NTP_SERVER_1 "pool.ntp.org"
-#endif
-#ifndef MQTT_NTP_SERVER_2
-#define MQTT_NTP_SERVER_2 "time.google.com"
-#endif
-
 // PubSubClient socket timeout, in seconds. It bounds the CONNACK wait and every packet write and
 // read, including the keep-alive ping's reply, so a packet keeps flowing from a sleeping laptop.
 constexpr unsigned int MQTT_SOCKET_TIMEOUT_S = 1;

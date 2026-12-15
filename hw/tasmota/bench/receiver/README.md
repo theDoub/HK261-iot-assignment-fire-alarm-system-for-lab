@@ -4,8 +4,9 @@ Standalone PlatformIO project that proves Tasmota-to-Arduino delivery for the fr
 [v1 wire contract](../../../../plans/261214-0351-t01-tasmota-espnow-mqtt/phase-02-sensor-sampling-and-dual-publishing.md#v1-wire-contract).
 It loads its installed pair from nonvolatile storage before Wi-Fi association, registers that one
 encrypted ESP-NOW peer, follows the AP's channel, decodes frames and prints sanitized records. A
-separate low-priority task enrolls as `node2` over verified MQTT TLS with its own bench login. It
-drives no output, has no actuator or command topic and never sends sensor data.
+separate low-priority task enrolls as `node2` with its own bench login over MQTT TLS, without
+verifying the broker certificate. It drives no output, has no actuator or command topic and never
+sends sensor data.
 
 > **Bench only.** Flashing this image on Board #2 suspends its alarm role for as long as it runs.
 > Use an isolated, supervised setup, keep the working production image and its configuration backup
@@ -25,17 +26,9 @@ in NVS; a rebuild does not change or erase them.
 
 Copy `include/secrets.example.h` to `include/secrets.h` (gitignored) and fill in the demo AP and the
 dedicated bench login. The build accepts only `bench_node2` as the MQTT username and only port 8883;
-there is no plaintext fallback. From `hw/tasmota/bench/receiver/`, generate the CA header from the
-public lab CA:
-
-```sh
-{ printf '#pragma once\nstatic const char MQTT_CA_CERT[] = R"PEM(\n'; \
-  cat ../../../../gateway/tls/ca.crt; printf ')PEM";\n'; } > include/mqtt_ca.h
-```
-
-`include/mqtt_ca.h` is gitignored. Without `secrets.h` or `mqtt_ca.h` the build still succeeds: the
-radio keeps running from its installed pair, but enrollment reports `"enroll":"disabled"` and no
-broker connection is attempted. Keep credentials, the CA header and the broker password private.
+there is no plaintext fallback. Without `secrets.h` the build still succeeds: the radio keeps
+running from its installed pair, but enrollment reports `"enroll":"disabled"` and no broker
+connection is attempted. Keep the credentials private.
 
 | Field | Meaning |
 | --- | --- |
@@ -43,19 +36,14 @@ broker connection is attempted. Keep credentials, the CA header and the broker p
 | `RX_MQTT_HOST` / `RX_MQTT_PORT` | local broker, TLS only, port fixed at 8883 |
 | `RX_MQTT_USERNAME` / `RX_MQTT_PASSWORD` | dedicated `bench_node2` login; revoke it at cutover |
 | `RX_FALLBACK_CHANNEL` | 1-13, used only while unpaired or disconnected with no installed pair |
-| `RX_NTP_SERVER_1/2` | optional SNTP sources; defaults are `pool.ntp.org` and `time.google.com` |
 
-## Trust and clock policy
+## TLS policy
 
-Identical to the approved production Arduino policy: the generated CA is the only trust anchor,
-`setCACert` plus a normal host check verifies the chain, no insecure or fingerprint mode exists, and
-the handshake, socket and keep-alive bounds match (`10 s`, `1 s`, `5 s`). Before any TLS byte the
-wall clock must be at least `2024-01-01T00:00:00Z`; a valid SNTP result is required, and a hotspot
-without internet needs reachable numeric local NTP in both receiver slots. Give the laptop a static
-or reserved hotspot IPv4 for the broker listener and certificate. After the handshake the verified
-leaf must also be inside its validity window (`lib/enroll/cert_time`, the same policy as
-`hw/firmware/lib/cert_time`). An untrusted clock means no MQTT and no enrollment, never a plaintext
-retry; the radio and the v1 decoder keep running meanwhile.
+TLS is mandatory on port 8883, but the broker certificate, hostname and validity dates are not
+verified. This lets the isolated lab change hotspot addresses without regenerating the certificate.
+A hotspot participant impersonating the broker could read MQTT passwords and ESP-NOW pairing keys;
+keep the hotspot isolated and use a strong WPA2 password. No time synchronization is needed for
+MQTT. Handshake, socket and keep-alive bounds are 10 s, 1 s and 5 s respectively.
 
 ## Enrollment
 
@@ -155,7 +143,7 @@ missing peer never appears as an rx line: `peer` turns `missing` when the last a
 5000 ms old and returns to `ok` on the next accepted frame, including one that carries `smokeFault`.
 
 ```
-{"ev":"boot","at":3,"fw":"bench-receiver","pair":"paired","gen":3,"enroll":"ready","fallbackCh":6}
+{"ev":"boot","at":3,"fw":"bench-receiver","pair":"paired","gen":3,"enroll":"ready","fallbackCh":6,"tls":"certificate_unverified"}
 {"ev":"pair","at":2100,"state":"hello","gen":3}
 {"ev":"pair","at":8400,"state":"staged","gen":4}
 {"ev":"pair","at":9100,"state":"active","gen":4}
@@ -235,11 +223,11 @@ during the outage only new conversions on the peer (`ahtNew`) count.
 
 Host tests and builds are not hardware results. Still required on the bench: pair from empty NVS
 with the gateway and verify hello/stage/active; reboot with AP and broker absent and confirm the
-encrypted radio and the 57-frames-per-60-seconds rate; reject a wrong login and a wrong CA; corrupt
+encrypted radio and the 57-frames-per-60-seconds rate; reject a wrong login; corrupt
 or replay a config and confirm the good record survives; interrupt staging and activation, reboot
 gateway and board, retry and verify recovery; rotate one board's keys without rebuilding the
 surviving board and reject the retired peer after reboot; then revoke `bench_node2` at cutover.
-Measure first valid frame and longest gap during broker loss, AP loss, cold boot, and verified TLS
+Measure first valid frame and longest gap during broker loss, AP loss, cold boot, and TLS
 recovery, including with no local time source, per the
 [Phase 1 timing gate](../../../../plans/261214-0351-t01-tasmota-espnow-mqtt/phase-01-start.md#exit-gate).
 Keep smoke on #2 if any step fails.

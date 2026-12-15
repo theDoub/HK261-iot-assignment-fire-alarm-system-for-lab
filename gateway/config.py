@@ -27,7 +27,6 @@ TOPIC_COREIOT_RPC = "v1/gateway/rpc"
 MAX_CMD_PAYLOAD_BYTES = 511
 
 DEFAULT_STATE_FILE = Path(__file__).with_name(".gateway_state.json")
-DEFAULT_LOCAL_CA = str(Path(__file__).with_name("tls") / "ca.crt")
 DEFAULT_CORS_ORIGINS = "http://localhost:5173,http://127.0.0.1:5173"
 
 
@@ -41,7 +40,6 @@ def _parse_bool(value: str | None, default: bool = False) -> bool:
 class GatewayConfig:
     local_mqtt_host: str
     local_mqtt_port: int
-    local_mqtt_ca_file: str
     local_mqtt_username: str
     local_mqtt_password: str
     coreiot_host: str
@@ -75,7 +73,6 @@ class GatewayConfig:
         return cls(
             local_mqtt_host=os.getenv("LOCAL_MQTT_HOST", "127.0.0.1"),
             local_mqtt_port=int(os.getenv("LOCAL_MQTT_PORT", "8883")),
-            local_mqtt_ca_file=os.getenv("LOCAL_MQTT_CA_FILE", DEFAULT_LOCAL_CA),
             local_mqtt_username=os.getenv("LOCAL_MQTT_USERNAME", ""),
             local_mqtt_password=os.getenv("LOCAL_MQTT_PASSWORD", ""),
             coreiot_host=os.getenv("COREIOT_HOST", "app.coreiot.io"),

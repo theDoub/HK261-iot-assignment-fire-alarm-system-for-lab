@@ -137,7 +137,7 @@ def check_patched_driver(tasmota_root: Path, tmp: Path) -> None:
     driver = (tasmota_root / "tasmota/tasmota_xdrv_driver/xdrv_02_9_mqtt.ino").read_text()
     tls_header = (tasmota_root / "lib/lib_ssl/tls_mini/src/WiFiClientSecureLightBearSSL.h").read_text()
 
-    # Verify no TLS weakening and no leftover multiplier or fingerprint-learning code.
+    # Verify mandatory TLS and no leftover multiplier or fingerprint-learning code.
     assert "retry_counter_multiplier" not in driver
     assert "is_fingerprint_mono_value" not in driver
     for required in (
@@ -146,9 +146,9 @@ def check_patched_driver(tasmota_root: Path, tmp: Path) -> None:
         "Settings->flag5.tls_use_fingerprint = false;",
         "Settings->mqtt_port = 8883;",
         "Settings->mqtt_retry = MQTT_RETRY_SECS;",
-        "tlsClient->setTrustAnchor(&LabCA, 1);",
-        "tlsClient->setECDSA(false);",
-        "if (!RtcTime.valid || !ip.fromString(host)",
+        "tlsClient->setPubKeyFingerprint(nullptr, nullptr, true);",
+        "tlsClient->setECDSA(true);",
+        "if (!ip.fromString(host)",
         "MqttClient.setSocketTimeout(1);",
         "if (!tlsClient->configureLabBroker(host)) { return; }",
         "true)) {     // Clean Session",
@@ -348,7 +348,7 @@ int main() {{
     }}
   }}
 
-  // 7. Early return (!RtcTime.valid / bad config / configureLabBroker fail) never busy-loops.
+  // 7. Early return (bad config / configureLabBroker fail) never busy-loops.
   reset_state(10);
   ready_to_connect = false;
   MqttCheckTick();  // 1 -> 0

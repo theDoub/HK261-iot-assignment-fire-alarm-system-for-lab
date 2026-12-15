@@ -1,12 +1,10 @@
 # Broker documentation regression: the shipped config stays authenticated and
 # listener-explicit, and the ACL keeps the monitor login read-only and off $SYS.
-from dataclasses import replace
+import ssl
 from pathlib import Path
 
-import pytest
 
 from config import GatewayConfig
-from main import GatewayService
 
 GATEWAY = Path(__file__).resolve().parents[1]
 
@@ -29,10 +27,11 @@ def test_conf_binds_loopback_and_requires_credentials():
     assert "acl_file gateway/mosquitto.acl" in conf
 
 
-def test_local_client_refuses_missing_lab_ca(config, tmp_path):
-    missing = tmp_path / "missing.crt"
-    with pytest.raises(FileNotFoundError):
-        GatewayService(replace(config, local_mqtt_ca_file=str(missing), coreiot_gateway_token=""))
+def test_local_tls_is_unverified_and_cloud_tls_is_verified(gateway):
+    assert ("tls", {"cert_reqs": ssl.CERT_NONE}) in gateway.local.events
+    assert ("tls_insecure", True) in gateway.local.events
+    assert ("tls", {}) in gateway.cloud.events
+    assert not any(event[0] == "tls_insecure" for event in gateway.cloud.events)
 
 
 def test_legacy_coreiot_port_warns_without_changing_port(monkeypatch, caplog):

@@ -14,10 +14,9 @@ Env settings, defaults and the bridge switches are all listed in `.env.example`;
 
 | Setting | Default | Purpose |
 |---|---|---|
-| `LOCAL_MQTT_HOST`, `LOCAL_MQTT_PORT` | `127.0.0.1`, `8883` | TLS only; the host must match a certificate SAN |
-| `LOCAL_MQTT_CA_FILE` | `tls/ca.crt` beside `config.py` | Lab CA certificate; use an absolute path for an override |
+| `LOCAL_MQTT_HOST`, `LOCAL_MQTT_PORT` | `127.0.0.1`, `8883` | TLS only; the broker certificate is not verified |
 | `LOCAL_MQTT_USERNAME`, `LOCAL_MQTT_PASSWORD` | empty | Local broker login; the authenticated broker requires `gateway` |
-| `COREIOT_HOST`, `COREIOT_PORT` | `app.coreiot.io`, `8883` | TLS only, verified against system trust roots, not the lab CA |
+| `COREIOT_HOST`, `COREIOT_PORT` | `app.coreiot.io`, `8883` | TLS only, verified against system trust roots |
 | `COREIOT_GATEWAY_TOKEN` | empty | Cloud gateway credential; empty disables cloud sync and heartbeat |
 | `COREIOT_KEEPALIVE_SEC`, `CLOUD_ALIVE_WINDOW_SEC` | `10`, `12` | MQTT keepalive and maximum age of the last CONNACK, PUBACK or inbound cloud message for heartbeat eligibility |
 | `COREIOT_SENSOR_DEVICE`, `COREIOT_ACTUATOR_DEVICE` | `Fire_Sensor_Test`, `Fire_Actuator_Test` | Child device names |
@@ -26,7 +25,7 @@ Env settings, defaults and the bridge switches are all listed in `.env.example`;
 | `TEMP_FAULT_TIMEOUT_SEC` | `30.0` | Time since startup or the last valid temperature before `tempSensorFault` |
 | `NODE2_STATE_STALE_SEC` | `15` | Maximum age of a Node 2 report used for actuator reconciliation |
 | `RECONCILE_INTERVAL_SEC` | `3` | Desired-state check interval; also runs when Node 2 comes online |
-| `RPC_REPLY_TIMEOUT_SEC` | `4.0` | Board ACK deadline, below the dashboard's 4,999 ms limit |
+| `RPC_REPLY_TIMEOUT_SEC` | `4.0` | Board ACK deadline, below the dashboard Mute button's 10,000 ms request timeout |
 | `GATEWAY_STATE_FILE` | `gateway/.gateway_state.json` | Desired alarm and mute latch; its directory must be writable |
 | `GATEWAY_API_HOST`, `GATEWAY_API_PORT` | `127.0.0.1`, `8000` | HTTP bind address |
 | `GATEWAY_API_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins; `*` and credentials are not accepted |
@@ -38,21 +37,27 @@ Env settings, defaults and the bridge switches are all listed in `.env.example`;
 
 ## Broker authentication and listener
 
-**Migrating from plaintext:** stop the old listener. Set both `LOCAL_MQTT_PORT` and `COREIOT_PORT` to `8883` in existing environments, remove `COREIOT_USE_TLS`, and rotate credentials previously sent without TLS. Rebuild both boards with the new broker trust before restarting the demo. `COREIOT_PORT=1883` logs a legacy-port warning but still requires verified TLS; a custom port never selects plaintext. Verify the CoreIOT service offers MQTT TLS and its certificate matches `COREIOT_HOST`; if unavailable, leave the token empty for local-only use (no cloud heartbeat). Never disable verification.
+**Migrating from plaintext:** stop the old listener. Set both `LOCAL_MQTT_PORT` and `COREIOT_PORT` to `8883` in existing environments, remove `COREIOT_USE_TLS`, and rotate credentials previously sent without TLS. Provision both boards with their own broker logins before restarting the demo. `COREIOT_PORT=1883` logs a legacy-port warning but still requires verified TLS; a custom port never selects plaintext. Verify the CoreIOT service offers MQTT TLS and its certificate matches `COREIOT_HOST`; if unavailable, leave the token empty for local-only use (no cloud heartbeat). Keep cloud verification enabled.
 
 From the repository root, use Mosquitto 2.x, Python 3, Bash and OpenSSL 3 or newer:
 
-1. Give the laptop a static or DHCP-reserved IPv4 address on the isolated hotspot; use the same address for the listener, certificate SAN and board broker settings. Run `bash gateway/create-tls.sh <HOTSPOT_IP>` with that address, or omit the argument for loopback-only simulation. This creates `gateway/tls/` once with a private `broker.key`, a one-year `broker.crt` and a public `ca.crt`. The certificate covers `localhost`, `127.0.0.1` and the supplied address. The temporary CA signing key is discarded. Keep the directory owner-only and give only public trust material to clients. Never share the broker key.
+1. Give the laptop a static or DHCP-reserved IPv4 address on the isolated hotspot. Run `bash gateway/create-tls.sh <HOTSPOT_IP>`, or omit the argument for loopback-only simulation. The script creates an owner-only `gateway/tls/` directory with a private `broker.key` and a self-signed `broker.crt` valid for about ten years. Existing broker certificates and keys are preserved, including identities made by older versions of the script. There is no certificate to copy to the boards. Never share the broker key.
 2. Create per-client logins using the commands in [mosquitto.conf](mosquitto.conf). Use `-c` only on first creation; it overwrites the password file. Keep `gateway/mosquitto.passwd` private. Global login requirements and [topic ACLs](mosquitto.acl) apply to both listeners; `monitor` is read-only, `simulator` is bench-only.
-3. The default listener is `127.0.0.1:8883`. Supplying an IPv4 address to the script also creates `gateway/tls/hotspot.conf` with a TLS listener bound to that address. No manual listener edits are needed. Mosquitto includes every `.conf` file in `gateway/tls/`; keep unrelated files out. Do not bind a wildcard address.
-4. Set up [Tasmota](../docs/t01-tasmota-sensor-node.md) and [Arduino](../hw/firmware/README.md) with their own logins and trusted broker identity. Before an offline demo provide trusted local NTP on UDP 123. On Tasmota set `NtpServer1`, `NtpServer2` and `NtpServer3` to reachable numeric local NTP addresses (repeat the same IP if there is only one); configure both Arduino/receiver NTP slots likewise. Never paste keys or passwords into a shared console.
-5. Check `lsof -nP -iTCP:8883 -sTCP:LISTEN` and confirm no listener on `1883`. For each address, run `openssl s_client -connect <IP>:8883 -CAfile gateway/tls/ca.crt -verify_ip <IP> -verify_return_error` and require successful verification. Verify anonymous MQTT fails and an authorized monitor receives messages with `mosquitto_sub -h <IP> -p 8883 --cafile gateway/tls/ca.crt -t tele/lab_node1/SENSOR -v` using private client credentials.
+3. The default listener is `127.0.0.1:8883`. Supplying an IPv4 address also creates `gateway/tls/hotspot.conf` with a TLS listener bound to that address. Mosquitto includes every `.conf` file in `gateway/tls/`; keep unrelated files out. Do not bind a wildcard address.
+4. Set up [Tasmota](../docs/t01-tasmota-sensor-node.md) and [Arduino](../hw/firmware/README.md) with their own logins. Never paste keys or passwords into a shared console.
+5. Check `lsof -nP -iTCP:8883 -sTCP:LISTEN` and confirm no listener on `1883`. Verify anonymous MQTT fails and an authorized monitor receives messages. For example, set `LOCAL_MQTT_PASSWORD` privately and run this from `gateway/` after installing the requirements:
 
-**Rotation:** before expiry, a hotspot IP change, or suspected compromise, stop the broker and securely move the old directory outside the repository. Issue a new identity, update all client trust and the listener address together, and repeat the checks. Do not restore a compromised identity. ESP-NOW peer enrollment is a separate step; TLS alone does not provision the radio keys.
+   ```sh
+   python -c 'import os, ssl, paho.mqtt.client as m; c=m.Client(m.CallbackAPIVersion.VERSION2); c.tls_set(cert_reqs=ssl.CERT_NONE); c.tls_insecure_set(True); c.username_pw_set("monitor", os.environ["LOCAL_MQTT_PASSWORD"]); c.on_connect=lambda c,u,f,r,p: c.subscribe("tele/lab_node1/SENSOR") if not r.is_failure else print(r); c.on_message=lambda c,u,msg: print(msg.topic, msg.payload.decode(), flush=True); c.connect(os.getenv("LOCAL_MQTT_HOST", "127.0.0.1"), int(os.getenv("LOCAL_MQTT_PORT", "8883"))); c.loop_forever()'
+   ```
+
+**Hotspot IP change:** stop the broker, rerun `bash gateway/create-tls.sh <NEW_HOTSPOT_IP>`, update Node 1's `MqttHost` and reflash Node 2 with the new address, then restart the broker. The existing certificate is reused; no certificate reissue is needed. If the broker identity is compromised, replace it and rotate exposed credentials. ESP-NOW peer enrollment is separate.
+
+Local clients do not verify the broker certificate. Someone on the hotspot who impersonates the broker can read board passwords and ESP-NOW pairing keys; passive sniffing sees only TLS. Keep the hotspot isolated with a strong WPA2 password.
 
 ## ESP-NOW bench pairing (Phase 1.5)
 
-Use `node1` for Tasmota and a separate `bench_node2` password for the receiver, not the production actuator login. Create that login before starting Mosquitto. Both boards need the private broker's public CA, Wi-Fi and their own login. On an isolated AP provide local NTP before enrollment. The gateway needs no cloud token. The broker and gateway can see the keys; trust both machines and keep debug payload capture off.
+Use `node1` for Tasmota and a separate `bench_node2` password for the receiver, not the production actuator login. Create that login before starting Mosquitto. Both boards need Wi-Fi and their own broker login. The gateway needs no cloud token. The broker and gateway can see the keys; trust both machines and keep debug payload capture off.
 
 From `gateway/` with `python main.py` running under the same macOS/Linux account:
 
@@ -65,7 +70,7 @@ From `gateway/` with `python main.py` running under the same macOS/Linux account
 
 **Lost gateway journal:** restore a current, trusted backup if it contains the same non-revoked generation. Otherwise verify both recent hellos and use `approve --channel N` with the new empty journal. The hellos report only active generations, so a board may already have staged that generation with different keys (`conflict` on the receiver) or have a higher stage (`older`). Wait for fresh hellos and approve `rotate --channel N` to advance beyond the stranded stage; do not resend different keys at the conflicting generation, edit generations downward, or silently clear NVS. If the last issued generation is unknown and an approved rotation does not resolve the conflict, stop for supervised re-provisioning. Do not confirm until both boards report the new generation and the receiver proves delivery.
 
-The gateway does not expose pairing through HTTP, CoreIOT, monitor or simulator topics. If time or MQTT fails, continue on the last valid radio record and stop the cutover until verified. Cold boot with the hotspot up but Internet off, first with local time and then without it; restore time and measure TLS and radio recovery. On hardware, record radio delivery while the broker is stopped, the AP is off and at cold boot without the AP, per the [Phase 1 timing gate](../plans/261214-0351-t01-tasmota-espnow-mqtt/phase-01-start.md#exit-gate). Leave the SEN0570 wiring on Board #2 until the radio gate passes. Until then this gateway reports no smoke, because it reads smoke only from Node 1's `Fire.smoke`.
+The gateway does not expose pairing through HTTP, CoreIOT, monitor or simulator topics. If MQTT fails, continue on the last valid radio record and stop the cutover until verified. Cold boot with the hotspot up but Internet off and measure TLS and radio recovery. On hardware, record radio delivery while the broker is stopped, the AP is off and at cold boot without the AP, per the [Phase 1 timing gate](../plans/261214-0351-t01-tasmota-espnow-mqtt/phase-01-start.md#exit-gate). Leave the SEN0570 wiring on Board #2 until the radio gate passes. Until then this gateway reports no smoke, because it reads smoke only from Node 1's `Fire.smoke`.
 
 ## Shared wire contract
 
@@ -81,9 +86,9 @@ Node 1 supplies `Fire.smoke` in mV or `Fire.smokeFault` independently of tempera
 
 Cloud (T15), over `v1/gateway/*`:
 
-- **Sensor telemetry** — a record on every nonempty `TELEMETRY_INTERVAL_SEC` tick, with fresh channels only (`temperature`, optional `humidity`, `smoke`; stale, offline or `smoke: -1` channels are omitted, and no record is sent when all are omitted). Every nonempty record identifies its sample by `sampleTs`, the epoch milliseconds of the reading. Each tick also publishes `smokeValid`/`tempValid` attributes on the sensor device so the dashboard can tell a stale channel from a genuine zero. Sending only fresh channels keeps one dead sensor from blinding the other; T12's chain accepts a record with either channel.
-- **Actuator telemetry and attributes** — `buzzerStatus`, `ledStatus` after each report; `fireStatus` plus `node2Online` as attributes, and `tempSensorFault`, `node1Online` on the sensor device. After a revisioned `setAlarm` the gateway also publishes its own `setAlarmRevision`/`setAlarmMuted` (gateway-level attributes) so a client can build the next command.
-- **Revisioned `setAlarm`.** A cloud `setAlarm` may carry `{"buzzerStatus","ledStatus","revision","muted"?}`. `revision` is a positive epoch millisecond that changes only on enter or clear, and repeats keep the same value. The gateway persists it, ignores an older revision (answering the RPC as successful and stale), applies an equal revision — honoring its optional `muted` — and keeps reconciling delivery. T12 is expected to repeat the command after the first incident on each accepted telemetry record; the gateway's own reconcile loop covers a missed delivery meanwhile.
+- **Sensor telemetry** — a record on every nonempty `TELEMETRY_INTERVAL_SEC` tick, with fresh channels only (`temperature`, optional `humidity`, `smoke`; stale or offline channels are omitted, and `smoke` is omitted when Node 1 reports `smokeFault` instead of a value or the snapshot is older than 15 s; no record is sent when all channels are omitted). Every nonempty record carries `sampleTs`, the gateway's epoch milliseconds at the telemetry tick, not the time Node 1 took the reading. Each tick also publishes `smokeValid`/`tempValid` attributes on the sensor device so the dashboard can tell a stale channel from a genuine zero. Sending only fresh channels keeps one dead sensor from blinding the other; T12's chain accepts a record with either channel.
+- **Actuator telemetry and attributes** — `buzzerStatus`, `ledStatus` after each report; `fireStatus`, `muted`, `gatewayOnline` as attributes on the actuator device, plus `node2Online` there and `tempSensorFault`, `node1Online` on the sensor device. The gateway publishes no attributes of its own for the alarm revision or mute latch; the persisted desired state lives in `GATEWAY_STATE_FILE`.
+- **Revisioned `setAlarm`.** A cloud `setAlarm` may carry `{"buzzerStatus","ledStatus","revision","muted"?}`. `revision` is a positive epoch millisecond that changes only on enter or clear, and repeats keep the same value. The gateway persists it and answers an older revision with `{"success": false, "stale": true, "error": "Stale revision ignored"}` without sending anything to the board. A repeat of the current revision keeps the stored mute latch and is confirmed from the board's reported outputs without resending; when the outputs are not confirmed yet, the reply is `success: false, pending: true` and reconciliation runs. A new revision applies its optional `muted` atomically with the outputs. The rule chain repeats the command on each accepted telemetry record after the first incident; the gateway's reconcile loop (every `RECONCILE_INTERVAL_SEC`, and when Node 2 comes online) covers a missed delivery meanwhile.
 
 ## Local HTTP API
 
@@ -99,7 +104,7 @@ POSTs must be `Content-Type: application/json`; anything else is `415`. `{}` is 
 
 ## Simulator without hardware
 
-`python simulator.py --temp 47 --smoke 500 --username simulator` plays both boards on the broker. Set `LOCAL_MQTT_PASSWORD` privately in that terminal; never reuse the gateway login. `--host`, `--port` and `--cafile` default to the corresponding `LOCAL_MQTT_*` environment settings, not a `.env` file. Remove `simulator` from the password file once the real boards are in use.
+`python simulator.py --temp 47 --smoke 500 --username simulator` plays both boards on the broker. Set `LOCAL_MQTT_PASSWORD` privately in that terminal; never reuse the gateway login. `--host` and `--port` default to the corresponding `LOCAL_MQTT_*` environment settings, not a `.env` file. Remove `simulator` from the password file once the real boards are in use.
 
 ## Known limitation
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import ssl
 from typing import Any, Callable
 
 import paho.mqtt.client as mqtt
@@ -49,7 +50,8 @@ class LocalMqttClient:
             callback_api_version=mqtt.CallbackAPIVersion.VERSION2,
             client_id="lab-iot-gateway-local",
         )
-        self._client.tls_set(ca_certs=config.local_mqtt_ca_file)
+        self._client.tls_set(cert_reqs=ssl.CERT_NONE)
+        self._client.tls_insecure_set(True)
         if config.local_mqtt_username:
             self._client.username_pw_set(config.local_mqtt_username, config.local_mqtt_password or None)
         self._client.on_connect = self._on_connect

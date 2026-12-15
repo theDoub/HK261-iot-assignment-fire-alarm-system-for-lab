@@ -54,13 +54,6 @@ PIO_BIN="$(command -v pio || true)"
 [ -n "$PIO_BIN" ] || PIO_BIN="$HOME/.platformio/penv/bin/pio"
 [ -x "$PIO_BIN" ] || die "PlatformIO not found on PATH or at ~/.platformio/penv/bin/pio"
 
-CA_CERT="$REPO_ROOT/gateway/tls/ca.crt"
-[ -f "$CA_CERT" ] || die "provision the public lab CA per gateway/README.md"
-CA_PYTHON="${CA_PYTHON:-$(dirname "$PIO_BIN")/python}"
-export FIRE_CA_HEADER="$PIO_CORE/firealarm-lab-ca.h"
-CA_DATA="$("$CA_PYTHON" "$KIT_DIR/lab-ca.py" "$CA_CERT")" ||
-  die "invalid lab CA or missing Python cryptography >=42 (set CA_PYTHON)"
-
 verify_checkout() {
   local head
   head="$(git -C "$TASMOTA_SRC" rev-parse HEAD 2>/dev/null)" ||
@@ -94,7 +87,6 @@ if [ -d "$TASMOTA_SRC/.pio-core" ] && [ ! -e "$PIO_CORE" ]; then
 fi
 
 mkdir -p "$PIO_CORE"
-printf '%s\n' "$CA_DATA" > "$FIRE_CA_HEADER"
 
 # The SHA only covers committed content: an edited driver or extra script in the
 # cached worktree would be built and hashed without changing HEAD.

@@ -1,2 +1,0 @@
-# Local CA header generated from the public PEM at gateway/tls/ca.crt. Never commit it.
-include/mqtt_ca.h

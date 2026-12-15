@@ -1,8 +1,8 @@
 // Isolated bench receiver for the v1 ESP-NOW frame. It loads the last installed pair from
 // nonvolatile storage before Wi-Fi association, registers that encrypted peer and follows the AP's
 // channel; it never drives an output. A separate low-priority task speaks only the frozen node2
-// enrollment topics over verified MQTT TLS with its own bench login, and stages, activates and
-// re-acks pair records without blocking the radio.
+// enrollment topics over MQTT TLS with its own bench login and an unverified broker certificate.
+// It stages, activates and re-acks pair records without blocking the radio.
 
 #include <Arduino.h>
 #include <PubSubClient.h>
@@ -11,13 +11,11 @@
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <nvs.h>
-#include <time.h>
 
 #include <atomic>
 #include <cstdio>
 #include <cstring>
 
-#include <cert_time.h>
 #include <enrollment.h>
 #include <frame_v1.h>
 #include <radio_session.h>
@@ -44,20 +42,6 @@
 #ifndef RX_FALLBACK_CHANNEL
 #define RX_FALLBACK_CHANNEL 6
 #endif
-#ifndef RX_NTP_SERVER_1
-#define RX_NTP_SERVER_1 "pool.ntp.org"
-#endif
-#ifndef RX_NTP_SERVER_2
-#define RX_NTP_SERVER_2 "time.google.com"
-#endif
-
-#if __has_include("mqtt_ca.h")
-#include "mqtt_ca.h"
-#define RX_HAS_CA 1
-#else
-#define RX_HAS_CA 0
-#endif
-
 namespace {
 
 // The enrollment topics are literal per role, never wildcards. The receiver publishes only its own
@@ -66,9 +50,6 @@ constexpr char kTopicHello[] = "lab/pair/v1/node2/hello";
 constexpr char kTopicAck[] = "lab/pair/v1/node2/ack";
 constexpr char kTopicConfig[] = "lab/pair/v1/node2/config";
 
-// Same approved policy as the production Arduino: verified chain against the lab CA, a trusted
-// wall clock before any TLS byte, and the explicit peer-certificate validity window.
-constexpr long long kTrustedTimeMinEpoch = 1704067200;  // 2024-01-01T00:00:00Z
 constexpr unsigned long kTlsHandshakeTimeoutS = 10;
 constexpr unsigned long kMqttConnectTimeoutMs = 1000;
 constexpr unsigned int kMqttSocketTimeoutS = 1;
@@ -89,9 +70,10 @@ constexpr bool strEq(const char* a, const char* b) {
 }
 
 constexpr bool kEnrollReady =
-    RX_HAS_CA && sizeof(RX_MQTT_HOST) > 1 && sizeof(RX_MQTT_USERNAME) > 1 &&
+    sizeof(RX_MQTT_HOST) > 1 && sizeof(RX_MQTT_USERNAME) > 1 &&
     sizeof(RX_MQTT_PASSWORD) > 1;
-static_assert(RX_MQTT_PORT == 8883, "RX_MQTT_PORT must stay 8883; there is no plaintext fallback");
+static_assert(RX_MQTT_PORT == 8883,
+              "RX_MQTT_PORT must stay 8883; TLS is required and the broker certificate is not verified");
 static_assert(sizeof(RX_MQTT_USERNAME) == 1 || strEq(RX_MQTT_USERNAME, "bench_node2"),
               "RX_MQTT_USERNAME must be the dedicated bench_node2 login");
 static_assert(RX_FALLBACK_CHANNEL >= 1 && RX_FALLBACK_CHANNEL <= 13,
@@ -148,7 +130,6 @@ struct PairStorage {
     return enroll::Stored::Valid;
   }
 
-#if RX_HAS_CA
   bool writable = false;
   bool marked = false;
 
@@ -195,7 +176,6 @@ struct PairStorage {
     }
     return true;
   }
-#endif
 } sStore;
 
 // Load before Wi-Fi association. A broken stage never replaces the last valid active record.
@@ -218,10 +198,8 @@ void loadRecords() {
   if (markerFault) emitStorageFault("read", kKeyInstalled);
   if (sRecords.activeFault) emitStorageFault("read", enroll::kKeyActive);
   if (staged == enroll::Stored::Fault) emitStorageFault("read", enroll::kKeyStaged);
-#if RX_HAS_CA
   sStore.writable = !sRecords.activeFault;
   sStore.marked = marked;
-#endif
 }
 
 bool snapshotActive(enroll::Record& out) {
@@ -233,7 +211,6 @@ bool snapshotActive(enroll::Record& out) {
   return has;
 }
 
-#if RX_HAS_CA
 void snapshotRecords(enroll::Installed& out) {
   xSemaphoreTake(sRecLock, portMAX_DELAY);
   out = sRecords;
@@ -257,7 +234,6 @@ void commitActive(const enroll::Record* r) {
   sRecords.activeFault = r == nullptr;
   xSemaphoreGive(sRecLock);
 }
-#endif
 
 // The channel to listen on while disconnected: the installed pair's channel, else the build
 // default. While associated the AP owns the channel and nothing here touches it.
@@ -516,58 +492,9 @@ void emitStats(uint32_t now) {
   if (n > 0 && (size_t)n < sizeof line) emit(line);
 }
 
-// ---- enrollment over verified MQTT TLS --------------------------------------------------------
+// ---- enrollment over MQTT TLS ---------------------------------------------------------------
 
-class EnrollmentTls : public WiFiClientSecure {
- public:
-  EnrollmentTls() {
-#if RX_HAS_CA
-    setCACert(MQTT_CA_CERT);
-#endif
-    setHandshakeTimeout(kTlsHandshakeTimeoutS);
-    setTimeout(kMqttConnectTimeoutMs);
-  }
-
-  // Same policy as hw/firmware/src/fast_connect.cpp: the verified leaf must exist and the trusted
-  // wall clock must sit inside its validity window before any application byte is written.
-  bool peerCertificateCurrent() {
-    const mbedtls_x509_crt* certificate = getPeerCertificate();
-    if (certificate == nullptr) return false;
-    const long long now = static_cast<long long>(time(nullptr));
-    if (now < kTrustedTimeMinEpoch) return false;
-    const mbedtls_x509_time& from = certificate->valid_from;
-    const mbedtls_x509_time& to = certificate->valid_to;
-    return certificateTimeValid(now, CalendarTime{from.year, from.mon, from.day, from.hour,
-                                                  from.min, from.sec},
-                                CalendarTime{to.year, to.mon, to.day, to.hour, to.min, to.sec});
-  }
-
-  size_t write(uint8_t byte) override {
-    if (!allowApplicationWrite()) return 0;
-    return WiFiClientSecure::write(byte);
-  }
-  size_t write(const uint8_t* buffer, size_t size) override {
-    if (!allowApplicationWrite()) return 0;
-    return WiFiClientSecure::write(buffer, size);
-  }
-  void stop() override {
-    certState_ = 0;
-    WiFiClientSecure::stop();
-  }
-
- private:
-  bool allowApplicationWrite() {
-    if (certState_ == 1) return true;
-    if (certState_ == 2) return false;
-    certState_ = peerCertificateCurrent() ? 1 : 2;
-    return certState_ == 1;
-  }
-
-  int8_t certState_ = 0;
-};
-
-#if RX_HAS_CA
-EnrollmentTls sTls;
+WiFiClientSecure sTls;
 PubSubClient sMqtt(sTls);
 
 char sNonce[enroll::kNonceChars + 1] = {};
@@ -576,10 +503,6 @@ bool sPairSession = false;
 uint32_t sLastConnectAt = 0;
 uint32_t sHelloAt = 0;
 uint32_t sPendingActiveAck = 0;  // MQTT task only; tied to the current nonce
-
-bool wallClockTrusted() {
-  return static_cast<long long>(time(nullptr)) >= kTrustedTimeMinEpoch;
-}
 
 void newNonce() {
   sPendingActiveAck = 0;
@@ -730,7 +653,7 @@ bool connectPairMqtt() {
 void pairTask(void*) {
   for (;;) {
     const uint32_t now = millis();
-    if (!sStore.writable || WiFi.status() != WL_CONNECTED || !wallClockTrusted()) {
+    if (!sStore.writable || WiFi.status() != WL_CONNECTED) {
       if (sPairSession) {
         sMqtt.disconnect();
         sPairSession = false;
@@ -763,7 +686,6 @@ void pairTask(void*) {
     vTaskDelay(pdMS_TO_TICKS(kPairPollMs));
   }
 }
-#endif  // RX_HAS_CA
 
 }  // namespace
 
@@ -790,7 +712,7 @@ void setup() {
   char line[192];
   snprintf(line, sizeof line,
            "{\"ev\":\"boot\",\"at\":%lu,\"fw\":\"bench-receiver\",\"pair\":\"%s\","
-           "\"gen\":%lu,\"enroll\":\"%s\",\"fallbackCh\":%u}",
+           "\"gen\":%lu,\"enroll\":\"%s\",\"fallbackCh\":%u,\"tls\":\"certificate_unverified\"}",
            (unsigned long)millis(), pairState, (unsigned long)sRecords.active.generation,
            kEnrollReady && !sRecords.activeFault ? "ready" : "disabled",
            (unsigned)dwellChannel());
@@ -805,14 +727,14 @@ void setup() {
   sStatsAt = millis();
   ensureRadio(millis());
 
-#if RX_HAS_CA
-  configTime(0, 0, RX_NTP_SERVER_1, RX_NTP_SERVER_2);
+  sTls.setInsecure();
+  sTls.setHandshakeTimeout(kTlsHandshakeTimeoutS);
+  sTls.setTimeout(kMqttConnectTimeoutMs);
   sMqtt.setCallback(onPairMessage);
   sMqttBufferOk = sMqtt.setBufferSize(kMqttBufferBytes);
   if (kEnrollReady && sStore.writable && sMqttBufferOk && sRecLock != nullptr) {
     xTaskCreatePinnedToCore(pairTask, "pair", 8192, nullptr, 1, nullptr, 0);
   }
-#endif
 }
 
 void loop() {

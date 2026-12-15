@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import ssl
 import os
 import time
 from typing import Any
@@ -13,7 +14,6 @@ from uuid import uuid4
 import paho.mqtt.client as mqtt
 
 from config import (
-    DEFAULT_LOCAL_CA,
     TOPIC_ACTUATOR_CMD,
     TOPIC_GATEWAY_HEARTBEAT,
     TOPIC_NODE1_LWT,
@@ -58,7 +58,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--host", default=os.getenv("LOCAL_MQTT_HOST", "127.0.0.1"))
     parser.add_argument("--port", type=int, default=os.getenv("LOCAL_MQTT_PORT", "8883"))
-    parser.add_argument("--cafile", default=os.getenv("LOCAL_MQTT_CA_FILE", DEFAULT_LOCAL_CA))
     parser.add_argument("--username", default=os.getenv("LOCAL_MQTT_USERNAME", ""))
     parser.add_argument("--password", default=os.getenv("LOCAL_MQTT_PASSWORD", ""))
     parser.add_argument("--temp", type=float, default=28.0)
@@ -80,7 +79,8 @@ def main() -> None:
     last_heartbeat = time.monotonic()
 
     client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id="sim-lab-nodes")
-    client.tls_set(ca_certs=args.cafile)
+    client.tls_set(cert_reqs=ssl.CERT_NONE)
+    client.tls_insecure_set(True)
     if args.username:
         client.username_pw_set(args.username, args.password or None)
     client.will_set(TOPIC_NODE2_STATUS, "offline", qos=0, retain=True)

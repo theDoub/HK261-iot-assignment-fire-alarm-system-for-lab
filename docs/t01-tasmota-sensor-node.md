@@ -39,22 +39,12 @@ override with `TASMOTA_SRC`), checks the checkout, and builds one environment.
 | Environment | `tasmota32s3` |
 | Output | `hw/tasmota/dist/tasmota32s3.factory.bin` (created by the build; `dist/` is gitignored) |
 
-Before building, follow [gateway setup](../gateway/README.md) to provision
-the lab CA, broker certificate and logins. For initial setup from the repository
-root, run `bash gateway/create-tls.sh <HOTSPOT_IP>` with the laptop's numeric
-Wi-Fi IPv4. This generates the certificates and `gateway/tls/hotspot.conf`.
-Omitting the address gives loopback only. Leave `mosquitto.conf` unchanged.
-If receiving `gateway/tls/ca.crt` from the trusted lab operator, verify its
-SHA-256 out of band. The build reads
-only that single public PEM root. Never copy a CA or broker private key to
-the kit. The build needs no peer header, station address, radio key or channel.
+The build needs no peer header, station address, radio key or channel.
 Keep earlier images, caches and private headers protected until retired, since
 manual-pairing builds embedded the keys. Use a fresh checkout path when
 switching from an older patch set.
 
-Install PlatformIO and Python with `cryptography>=42`. The script defaults to
-the Python beside `pio`. To use a separate environment, set `CA_PYTHON` to its
-Python executable. Run from the repository root.
+Install PlatformIO and Python 3. Run the build from the repository root.
 
 Set `FIRE_ADC_GPIO` to the verified free ADC1 GPIO before building. The script
 refuses to run without it and accepts only GPIO1–GPIO10; do not guess the value
@@ -65,13 +55,6 @@ console command and a flash with the wrong pin cannot be corrected on the device
 export FIRE_ADC_GPIO=<VERIFIED_ADC1_GPIO>
 ./hw/tasmota/build.sh
 ```
-
-[lab-ca.py](../hw/tasmota/lab-ca.py) checks the self-signature, CA constraint,
-current validity and RSA-2048 key, then writes the subject and public key as
-a BearSSL anchor in `$TASMOTA_PIO_CORE/firealarm-lab-ca.h` via the build script.
-The build host needs an accurate clock. Root replacement or expiry requires
-provisioning a new root, rebuilding and reflashing. BearSSL uses the compiled
-anchor directly and does not recheck the root's expiry on the board.
 
 Two caches, both outside this repository:
 
@@ -118,11 +101,12 @@ The build applies
 [`../hw/tasmota/patches/aht2x-fresh-sample.patch`](../hw/tasmota/patches/aht2x-fresh-sample.patch)
 to the AHT2x driver (`xsns_63_aht1x.ino`) after the clean-tree check. The
 patch makes the driver accept a measurement only when all six I²C bytes arrive,
-the sensor reports the conversion as complete and the values are plausible, and
-publish `Temperature` and `Humidity` only while the last valid sample is
-younger than 30 s (`AHT1X_FRESH_WINDOW`). The [radio patch](../hw/tasmota/patches/firealarm-node.patch) adds the
+the sensor is not busy, neither value is NaN and humidity is not zero; a failed
+read never replaces the last good values. It publishes `Temperature` and
+`Humidity` only while the last valid sample is younger than 30 s (the literal
+`30000` in the patch; there is no named window constant). The [radio patch](../hw/tasmota/patches/firealarm-node.patch) adds the
 ESP-NOW driver and Wi-Fi handling. The [MQTT patch](../hw/tasmota/patches/mqtt-tls.patch)
-restricts the built-in MQTT client to verified TLS. The next run reverses all
+restricts the built-in MQTT client to TLS on port 8883. The next run reverses all
 three patches before checking the tree and reapplying them.
 
 Confirm in the build log that the override was compiled in. A line containing
@@ -166,7 +150,7 @@ python3 -m esptool --chip esp32s3 --port <PORT> write_flash 0x0 \
 `<PORT>` is `/dev/cu.usbmodem*` on macOS and `COM*` on Windows. Use an esptool
 new enough to know the ESP32-S3.
 
-Use the kit image for the enrollment driver and the lab trust anchor.
+Use the kit image for the enrollment driver and the TLS-only MQTT client.
 
 If no port appears, unplug the board, **hold the BOOT button**, plug the USB
 cable back in, and release it once the port shows up. Keep holding BOOT through
@@ -268,48 +252,41 @@ AHT is missing, because the smoke `Fire` object is appended independently.
 
 ### Warm-up
 
-The smoke channel is held invalid for five minutes after every boot. The driver
-also restarts that window when an entire sampling batch is empty (all ten reads
-failed or returned zero), which is treated as possible sensor power loss. Expect
-`"smokeFault":"warming"` and no `smoke` value for the first five minutes; do not
-compare readings, thresholds or alarms against a baseline before the window ends.
-An empty sampling batch restarts the window automatically, but a floating input
-does not: after a known sensor power interruption, power-cycle the board once
-the sensor is restored and let the full window run again. Rewire with the power
-off.
+The smoke channel is held invalid for five minutes after every boot. An empty
+sampling batch (all ten reads failed or returned zero) reports
+`"smokeFault":"invalid"` even during warm-up, and is treated as possible sensor
+power loss: when the signal returns, the five-minute warm-up restarts from that
+moment. Expect `"smokeFault":"warming"` and no `smoke` value while the window
+runs; do not compare readings, thresholds or alarms against a baseline before
+the window ends. A floating input does not restart the window: after a known
+sensor power interruption, power-cycle the board once the sensor is restored
+and let the full window run again. Rewire with the power off.
 
-### Trust, time and reconnects
+### TLS and reconnects
 
-The pinned ESP32 BearSSL client uses TLS 1.2 with the lab CA as its only MQTT
-anchor. It checks the broker chain and validity and passes the exact numeric
-`MqttHost` to BearSSL for name verification. Issue an RSA leaf signed with
-SHA-256 containing the laptop IPv4 as **both a DNS SAN and an IP SAN**.
-BearSSL matches the numeric DNS name. Laptop clients use the IP SAN.
-After a hotspot IP change, follow the gateway rotation procedure, regenerate
-the listener and both SANs, and set `MqttHost <LAPTOP_IP>`. The creation script
-generates a new CA and discards its signing key. Rebuild and reflash after
-rotation, including broker certificate expiry.
+The pinned ESP32 BearSSL client uses TLS 1.2 on port 8883 and skips broker
+certificate verification. MQTT can connect before the clock synchronizes.
+Someone on the hotspot who impersonates the broker can read the board
+passwords and the ESP-NOW pairing keys; passive sniffing sees only TLS. Keep
+the hotspot isolated with a strong WPA2 password.
+The firmware image can be reused after a broker certificate replacement or a
+hotspot address change. After an address change, update the hotspot listener
+per the [gateway setup](../gateway/README.md) and set `MqttHost <LAPTOP_IP>`
+on the board.
 
 Stored TLS-off, fingerprint and port settings cannot downgrade this image.
-It forces port 8883 at startup and skips connections on a different runtime
-port, missing credentials, wrong user or invalid time. Leave MQTT enabled
-(`SetOption3 1`). Check `Time` after boot. Give the laptop a static or DHCP-reserved
-IPv4 on the hotspot. For offline operation, set `NtpServer1`, `NtpServer2` and
-`NtpServer3` to numeric addresses of trusted local NTP servers on UDP 123 (repeat
-the IP if there is only one) so no public DNS or NTP is needed. Without NTP the
-cold-boot refusal gate must run first; for supervised time recovery send
-`Time <UTC_UNIX_SECONDS>` privately over USB using current UTC from a trusted clock.
-Send `Time 0` to resume NTP. BearSSL uses the later of UTC and the saved configuration
-timestamp. Correct a future clock and save settings before retrying.
+It forces port 8883 at startup and skips a connection if the configured port
+differs, the host is anything other than a numeric IPv4 address, or the
+`node1` login is missing or incomplete. Leave MQTT enabled (`SetOption3 1`).
+Give the laptop a static or DHCP-reserved IPv4 on the hotspot.
 
-The node returns to the scheduler while waiting for time. Reconnects use
-Tasmota backoff with a 300 ms TCP connect timeout, a 600 ms BearSSL loop
-timeout and a 1 s MQTT socket timeout. These synchronous waits can introduce
-jitter; none is an end-to-end outage bound. On hardware, measure time to first
-valid frame, frame count and longest gap with time unavailable, broker unreachable,
-wrong CA and name mismatch, then measure recovery with a valid broker. Use the
-[receiver timing and evidence list](../hw/tasmota/bench/receiver/README.md#open-physical-evidence)
-before tuning timeouts. No failed check should lead to plaintext or fingerprint enrollment.
+Reconnects retry with a fixed `MQTT_RETRY_SECS` countdown (10 s). Timeouts
+are a 300 ms TCP connect timeout, a 600 ms BearSSL loop timeout and a 1 s
+MQTT socket timeout. These synchronous waits can introduce jitter. On
+hardware, measure time to first valid frame, frame count and longest gap
+while the broker is unreachable and again after it returns.
+Use the [receiver timing and evidence list](../hw/tasmota/bench/receiver/README.md#open-physical-evidence)
+before tuning timeouts.
 
 ### Enroll and verify the encrypted peer
 
@@ -318,7 +295,7 @@ moves SEN0570 to Board #1; restore the previous wiring before either board
 returns to service. Use an isolated supervised bench with a fixed 2.4 GHz
 channel. Start the local broker and gateway, provision the receiver with its
 own `bench_node2` login, and verify both station MACs against the physical
-boards. The hotspot can be offline if local time and the broker are available.
+boards. The hotspot can be offline while the local broker is available.
 An empty sender logs `FIR: unpaired` and sends no radio frames. Sensor reporting
 remains independent of pairing.
 
@@ -329,7 +306,7 @@ both states to reach `active` and for both stations to report the approved
 generation in fresh hellos. Check fresh, distinct v1 frames at the receiver,
 then run `python pairing.py confirm`. An ACK alone cannot prove delivery.
 
-Node1 uses a clean verified MQTT session. It subscribes only to its own
+Node 1 uses a clean MQTT session over TLS. It subscribes only to its own
 `lab/pair/v1/node1/config` for enrollment and publishes non-retained QoS 0
 `hello` and `ack` under that prefix. The existing command subscriptions are
 separate. A fresh nonce goes out on connection and after 2, 4, 8, 16 and
@@ -359,7 +336,7 @@ inspect config with a monitor, enable packet dumps or forward pairing data.
   unicast when the station radio starts, even without association, time or MQTT.
   The radio follows the AP while joined and uses the approved channel between
   reconnect scans. No automatic rollback occurs.
-- After interrupted staging or activation, restore verified MQTT and the original
+- After interrupted staging or activation, restore MQTT over TLS and the original
   gateway journal. Allow fresh hellos to resume that generation. A split pair
   stays unconfirmed. `FIR: pairing storage fault` distinguishes open, read, write
   and readback failures from `FIR: unpaired`. After an uncertain flash write,
@@ -491,20 +468,13 @@ MQTT `Fire` object, appended to every `SENSOR` message:
 
 ## 9. Verification from the laptop
 
-Using the `gateway` login (or optional read-only `monitor` login), subscribe
-to the two topics the contract uses and to nothing else. Put the credentials
-in the private `mosquitto_sub` client config (`-u` and `-P`, one option per
-line, mode `600`, outside the repo) to keep the password out of process arguments.
-
-```sh
-# From the repository root, replace <HOTSPOT_IP> first.
-mosquitto_sub -p 8883 --cafile gateway/tls/ca.crt -h <HOTSPOT_IP> -t tele/lab_node1/SENSOR -t tele/lab_node1/LWT -v
-```
-
-Use the laptop Wi-Fi IPv4 bound by the broker on the trusted hotspot.
-Follow [gateway setup](../gateway/README.md) for listener binding and certificate
-issuance. A loopback-only listener supports local checks with `-h 127.0.0.1`
-but cannot receive board traffic.
+Use the TLS monitor command in the [gateway setup](../gateway/README.md).
+Set `LOCAL_MQTT_HOST` to the laptop Wi-Fi IPv4 and use port 8883. To capture
+both `tele/lab_node1/SENSOR` and `tele/lab_node1/LWT`, pass
+`[("tele/lab_node1/SENSOR", 0), ("tele/lab_node1/LWT", 0)]` as the argument
+to `c.subscribe`. Keep the password out of command-line arguments and shell
+history. A loopback-only listener supports local client checks at `127.0.0.1`
+and excludes board traffic.
 
 Expected:
 
@@ -513,12 +483,13 @@ Expected:
 - a `tele/lab_node1/SENSOR` message every 5 s; in steady state the interval
   stays inside the current T12 window of 4–7 s, and a gap of 5 s or more is
   recorded as a missed tick;
-- plausible room values, about 20–35 °C once the five-minute warm-up is over;
+- plausible room values, about 20–35 °C; the five-minute warm-up gates only the
+  smoke channel, not temperature or humidity;
 - a `Fire` object with an integer `smoke` value in mV, or a `smokeFault`,
   never a zero or last-known substitute.
 
 Access control is part of the acceptance run, not an optional hardening:
-`mosquitto_sub` without credentials must be refused, and the `monitor` login
+an MQTT subscription without credentials must be refused, and the `monitor` login
 must fail to publish to any node topic (its ACL grants reads only). These are
 checks to perform on the real broker with the real hotspots, not claims about
 the shipped configuration.
@@ -577,13 +548,14 @@ from the receiver, not from missing MQTT traffic.
 
 | Test | Required evidence | Result |
 |---|---|---|
+| First frame after radio readiness | First accepted peer frame within 10 s of radio readiness (design checklist target); record the measured delay | NOT RUN |
 | Healthy after warm-up, five minutes | `I2CScan` finds `0x38`; no resets; at least 57 accepted peer frames per 60 s and no gap of 5 s or longer in each minute; MQTT intervals inside 4–7 s; at least 10 snapshots matched across both transports | NOT RUN |
 | AHT fails or is unplugged | No new `ahtMs`; stale temperature and humidity disappear by the first publication at or after 30 s; smoke stays live with no `TempUnit`; record whether reconnection needs a reboot | NOT RUN |
 | ADC invalid, warming or saturated | No false zero or stale mV; AHT continues; a valid fresh sample returns after recovery and five-minute warm-up; `smokeFault` names the condition | NOT RUN |
 | Broker stopped, laptop powered off, hotspot up | Peer delivery continues for 60 s; restore the broker, observe fresh MQTT and no replay burst | NOT RUN |
 | AP off, cold start without AP, AP returns on another channel | Steady-state targets met; maximum gaps, fault indications and reacquisition times logged; both paths recover within 30 s of AP and broker availability without reboot | NOT RUN |
 | Sender reset, peer off, incorrect key | New boot identity after reset, no stale readings during warm-up; a dead peer does not block MQTT; wrong-key frames never reach the application | NOT RUN |
-| Gateway offline or invalid broker certificate | Paired boards reboot and keep encrypted radio from flash; no plaintext fallback or lost pairing; verified TLS restored and telemetry resumes | NOT RUN |
+| Cold boot on an offline hotspot with the broker stopped | Paired boards load their pairing from flash and keep encrypted radio running. Telemetry resumes over TLS on port 8883 when the broker returns, even before clock synchronization | NOT RUN |
 
 ### Threshold evidence
 
@@ -624,17 +596,21 @@ receiver must keep showing accepted frames for 60 s, and new AHT conversions
 must appear on the peer alone. Restore the broker: fresh MQTT data arrives with
 no backlog burst, because the node has no replay queue. With the AP off, cold
 boot both boards: the encrypted pair loads from flash, and both paths must
-recover within 30 s of the AP and broker returning, without a reboot and
-without a plaintext fallback. A missing AP and a stopped broker are different
+recover within 30 s of the AP and broker returning without a reboot. MQTT
+reconnects over TLS on port 8883. A missing AP and a stopped broker are different
 tests and must be recorded separately.
 
 ### Rollback
 
 If any row fails, stop the demonstration. Power down, restore the original
 wiring, both previous firmware and configuration pairs, the gateway contract
-and the cloud threshold. Verify fresh smoke on `lab/node2/state`, the T01
-temperature and the original local fallback before resuming. Never run a mixed
-deployment, and never report an untested fallback as operational. The root
+and the cloud threshold. Keep the broker on TLS port 8883. Images built
+before this change trust only the old lab CA and wait for a synchronized
+clock, so they cannot connect to the new self-signed broker; a rollback needs
+the old lab CA identity they were built for. Verify fresh
+smoke on `lab/node2/state`, the T01 temperature and the original local fallback
+before resuming. Never run a mixed deployment or report an untested fallback
+as operational. The root
 guide, system design, Arduino guide and gateway guide keep describing the
 production layout until a supervised cutover is approved.
 
@@ -692,14 +668,17 @@ ESP32-S3 has no 5 GHz radio.
 |---|---|
 | `build.sh` refuses with "has local changes" | The cached checkout is no longer the pinned tree: a file other than the patched driver was edited, or an untracked file was left in it. Delete both caches (section 2) and build again; do not keep local edits in the cache. The script reverses the kit patches first. |
 | `build.sh` refuses with "git-ignored files that change the build" | A configuration file that this script does not write is in the cache, for example an edited `platformio_tasmota_cenv.ini` or a stray root `*.ini`. Remove the files the script names, or replace `platformio_tasmota_cenv.ini` with the pinned `platformio_tasmota_cenv_sample.ini`, and build again. |
-| Build fails or board boot-loops | Check the pinned checkout, Python dependency and public CA. Keep the verified kit image and do not provision credentials on a stock image. |
+| Build fails or board boot-loops | Check the pinned checkout and PlatformIO build log. Keep the verified kit image and do not provision credentials on a stock image. |
 | `0x38` found, main page empty | `I2CDriver43 1`, and confirm the Information page reads `firealarm`. If the reading is implausible, check the wiring: GND first, then 3.3 V, then SDA/SCL, with SDA and SCL not swapped. |
-| `LWT Offline` and MQTT reconnect logs after the laptop moves | The hotspot gave the laptop a new address. Follow section 7 for certificate rotation, reflashing on CA change and updating `MqttHost`. |
-| No `SENSOR` at all, console shows `MQT: ... failed` | Check that the broker is running with [`../gateway/mosquitto.conf`](../gateway/mosquitto.conf), time and both SANs are correct, `MqttPort` is `8883`, and the board has the `node1` login. Do not re-enter the password with the unmasked command. |
+| `LWT Offline` and MQTT reconnect logs after the laptop moves | The hotspot gave the laptop a new address. Update the listener binding and `MqttHost` as described in section 7. |
+| No `SENSOR` at all, console shows `MQT: ... failed` | Check that the broker is running with [`../gateway/mosquitto.conf`](../gateway/mosquitto.conf), `MqttPort` is `8883`, and the board has the `node1` login. Do not re-enter the password with the unmasked command. If there is no console line at all, Node 1 skipped the attempt silently: check that `MqttHost` is a numeric IPv4 address, `MqttPort` is `8883`, `MqttUser` is `node1` and the password is not empty. |
 | Messages at 10 s, not 5 s | The rule is disabled, was lost, or was enabled without a reboot. Send `Rule1 1`, reboot the board so `System#Boot` arms the timer, then check that `Rule1` prints the rule back. |
 
 ## 13. Security notes
 
+- TLS encrypts traffic against passive capture. A device on the hotspot can
+  impersonate the broker and read the board passwords and ESP-NOW pairing
+  keys. Keep the hotspot isolated and use a strong WPA2 password.
 - MQTT TLS does not protect the HTTP web console. Restrict management access
   on the hotspot and use private USB for provisioning. Keep the broker bound
   only to the intended interfaces per [gateway setup](../gateway/README.md).

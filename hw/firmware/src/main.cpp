@@ -10,6 +10,7 @@
 #include <PubSubClient.h>
 #include <WebServer.h>
 #include <WiFi.h>
+#include <WiFiClientSecure.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/queue.h>
@@ -18,13 +19,10 @@
 
 #include <algorithm>
 #include <string.h>
-#include <time.h>
 
 #include "alarm_logic.h"
-// secrets.h comes first so an operator override of MQTT_NTP_SERVER_1/2 wins over config.h defaults.
 #include "secrets.h"
 #include "config.h"
-#include "fast_connect.h"
 #include "hardware_io.h"
 #include "peer_smoke.h"
 #include "peer_transport.h"
@@ -34,7 +32,7 @@
 #error "secrets.h must define MQTT_USERNAME and MQTT_PASSWORD: see include/secrets.example.h"
 #endif
 #if MQTT_PORT != 8883
-#error "MQTT_PORT must be 8883: the lab broker is TLS-only and this firmware never falls back to plaintext"
+#error "MQTT_PORT must be 8883: TLS is required and the broker certificate is not verified"
 #endif
 
 constexpr bool sameString(const char* left, const char* right) {
@@ -71,7 +69,7 @@ AlarmConfig makeAlarmConfig() {
 
 // The broker host is fixed at build time, and the MQTT task is the only code that touches the client,
 // its socket and the web server's socket belongs to the web task alone.
-MqttNetworkClient networkClient;
+WiFiClientSecure networkClient;
 PubSubClient mqtt(networkClient);
 WebServer server(WEB_PORT);
 
@@ -114,8 +112,6 @@ uint32_t lastStatePublishMs = 0;
 uint32_t nextPublishMs = 0;
 // Starts one interval in the past, so the first attempt runs as soon as Wi-Fi is up.
 uint32_t lastAttemptMs = 0u - RECONNECT_INTERVAL_MS;
-// Logs the untrusted-clock wait once instead of on every reconnect interval. MQTT task only.
-bool timeWaitLogged = false;
 
 char clientId[20];
 
@@ -159,14 +155,6 @@ Snapshot takeSnapshot() {
 uint32_t remainingMs(uint32_t now, uint32_t last, uint32_t interval) {
   const uint32_t elapsed = now - last;
   return elapsed < interval ? interval - elapsed : 0;
-}
-
-// True once SNTP has set a plausible wall clock. Certificate validity cannot be judged before that,
-// and the TLS stack of this core does not consult the clock, so the check stays fail-closed here:
-// no trusted time means no TLS session and no fallback to plaintext. The wait runs in the MQTT task
-// after Wi-Fi associates, never in the safety task.
-bool wallClockTrusted() {
-  return static_cast<long long>(time(nullptr)) >= MQTT_TRUSTED_TIME_MIN_EPOCH;
 }
 
 const char* resetReasonName(esp_reset_reason_t reason) {
@@ -604,19 +592,7 @@ void mqttTask(void*) {
       }
     } else if ((uint32_t)(millis() - lastAttemptMs) >= RECONNECT_INTERVAL_MS) {
       lastAttemptMs = millis();
-      if (!wallClockTrusted()) {
-        if (!timeWaitLogged) {
-          timeWaitLogged = true;
-          Serial.printf("mqtt: waiting for SNTP before TLS (time=%lld)\n",
-                        static_cast<long long>(time(nullptr)));
-        }
-      } else {
-        if (timeWaitLogged) {
-          timeWaitLogged = false;
-          Serial.println("mqtt: clock trusted, starting TLS");
-        }
-        connectMqtt();
-      }
+      connectMqtt();
     }
     // The socket can block, including in connected(); never ask while holding the safety lock.
     const bool connected = mqtt.connected();
@@ -655,10 +631,9 @@ void setup() {
   peerBegin(mac);  // Load the installed pair and start listening before any AP or TLS attempt.
   snprintf(clientId, sizeof clientId, "node2-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2],
            mac[3], mac[4], mac[5]);
-  // SNTP starts in the background; it never blocks this task or the safety task. TLS waits for a
-  // plausible clock in the MQTT task only (wallClockTrusted()).
-  configTime(0, 0, MQTT_NTP_SERVER_1, MQTT_NTP_SERVER_2);
-
+  networkClient.setInsecure();
+  networkClient.setHandshakeTimeout(MQTT_TLS_HANDSHAKE_TIMEOUT_S);
+  networkClient.setTimeout(MQTT_CONNECT_TIMEOUT_MS);
   mqtt.setServer(MQTT_HOST_DEFAULT, MQTT_PORT);
   mqtt.setCallback(onMqttMessage);
   // Without the buffer the client would write through a null pointer, so MQTT stays off while the
@@ -682,7 +657,7 @@ void setup() {
   }
 
   Serial.printf("boot: reset_reason=%s smoke_source=peer buzzer_pin=%d led_ring_pin=%d "
-                "wifi_sleep=%s broker_host=%s broker_port=%d tls=required built=%s %s\n",
+                "wifi_sleep=%s broker_host=%s broker_port=%d tls=certificate_unverified built=%s %s\n",
                 resetReasonName(esp_reset_reason()), BUZZER_PIN, LED_RING_PIN,
                 WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on", MQTT_HOST_DEFAULT, MQTT_PORT,
                 __DATE__, __TIME__);
