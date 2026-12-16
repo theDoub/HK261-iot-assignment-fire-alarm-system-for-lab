@@ -160,7 +160,7 @@ In accordance with Section 2 of the project requirements, supplementary technolo
 
 - `gateway` reads Node 1 telemetry and Node 2 topics, writes commands and heartbeat, and reads each role's pairing `hello` and `ack` while writing its `config`.
 - `node1` writes its telemetry, status, pairing `hello` and `ack`, and reads its command topics and pairing `config`.
-- `node2` writes `lab/node2/#` and reads actuator commands and heartbeat. Only `bench_node2` has the Node 2 pairing grants, so actuator enrollment requires the supervised ACL change described in the design.
+- `node2` writes `lab/node2/#` and its pairing `hello` and `ack`, and reads actuator commands, heartbeat and its pairing `config`. It enrolls directly with the shipped ACL.
 - `simulator` has the configured bench telemetry, status, command and heartbeat grants; `monitor` has read-only access to the configured node, command and heartbeat topics.
 
 If the gateway loses its local broker connection, it reports both nodes offline. Retained status topics restore presence after reconnecting; a fresh accepted Node 1 reading can also mark Node 1 online.

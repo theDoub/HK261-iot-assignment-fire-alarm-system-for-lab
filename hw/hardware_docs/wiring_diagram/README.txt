@@ -26,10 +26,10 @@ BOARD #1 - SENSOR NODE
   A (AO)        verified ADC1     Compiled in with FIRE_ADC_GPIO; do not
                 GPIO              assign the pin to "ADC Input"
 
-The SEN0570 rows are BENCH ONLY. Production keeps the sensor on Board #2 and
-Board #2 keeps its alarm role; power down and restore the previous wiring when
-the bench run ends. The two boards are not wired together; the radio link needs
-no shared conductor.
+The SEN0570 is wired to Board #1 only; Board #2 has no smoke input. Power down
+before wiring and restore the previous wiring before either board returns to
+service. The two boards are not wired together; the radio link needs no shared
+conductor.
 
 Checks after power-up: I2C scan finds 0x38, temperature and humidity appear in
 Tasmota. A visible 0x38 with no readings means the AHT2x driver is missing from
@@ -41,22 +41,19 @@ TO VERIFY: wire colour order on the delivered AM2301B cable
 TO VERIFY: wire colour order on the delivered SEN0570 cable
   Source: ______________________________________________
 
+SEN0570: peel the protective nylon film before mounting, then power the sensor
+and let it warm up at least 5 minutes before recording baseline values.
 
-BOARD #2 - SMOKE + BUZZER + LED RING NODE (PRODUCTION UNTIL CUTOVER)
---------------------------------------------------------------------
+
+BOARD #2 - BUZZER + LED RING NODE
+---------------------------------
 
   Module        Module pin   YoloUNO #2              Safety rule
   ------------  -----------  ----------------------  --------------------------------------
-  SEN0570       VCC          3.3 V                   NEVER 5 V. 5 V can push the analogue
-                                                      output above the 3.3 V ADC range.
-  SEN0570       GND          GND                     GND first.
-  SEN0570       A (AO)       GPIO1, ADC1             ADC1 only (GPIO1..GPIO10). ADC2
-                                                      (GPIO11..GPIO20) stops working while
-                                                      Wi-Fi is on.
   MKE-M03       VCC          5 V                     Buzzer module needs 5 V.
   MKE-M03       GND          GND                     GND first.
   MKE-M03       SIG          GPIO5 (digital)         Active buzzer: digitalWrite HIGH/LOW.
-                                                      Polarity still to be bench-checked.
+                                                      Polarity still to be checked.
   WS2812 ring   5V           5 V                     Keep the ring on its own 5 V feed if
                                                       the USB supply sags.
   WS2812 ring   GND          GND                     GND first.
@@ -68,17 +65,12 @@ solid colour (red / amber / green) only. Full white at full brightness on USB
 power browns out the board when the buzzer sounds and Wi-Fi transmits at the
 same time.
 
-SEN0570: peel the protective nylon film before mounting, then power the sensor
-and let it warm up at least 5 minutes before recording baseline values.
-
-Bench checks for the buzzer module (powered, SIG free):
+Physical checks for the buzzer module (powered, SIG free):
   - SIG to 3.3 V -> continuous tone means active-high.
   - SIG to GND     -> continuous tone means active-low.
   Record the result in the bill of materials file.
 
-TO VERIFY: wire colour order on the SEN0570 cable
-  Source: ______________________________________________
-TO VERIFY: MKE-M03 signal polarity measured on the bench
+TO VERIFY: MKE-M03 signal polarity measured during physical acceptance
   Source: ______________________________________________
 TO VERIFY: WS2812 ring LED count written on the board or packaging
   Source: ______________________________________________

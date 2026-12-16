@@ -2,7 +2,7 @@
 
 Two YoloUNO ESP32-S3 boards monitor a lab. **Node 1 measures smoke, temperature and humidity. Node 2 controls the buzzer and LED ring.** A Python gateway on the laptop connects the boards to a local dashboard and CoreIOT.
 
-`main` implements this design. Hardware acceptance, sensor calibration and live CoreIOT verification are still open. **Do not flash this version onto the old wiring with the SEN0570 on Node 2.** The shipped broker permissions allow the bench receiver, not the actuator firmware, to enroll.
+`main` implements this design. Hardware acceptance, sensor calibration and live CoreIOT verification are still open. **Do not flash this version onto the old wiring with the SEN0570 on Node 2.** Both boards enroll directly with their production firmware.
 
 ## How it works
 
@@ -92,9 +92,9 @@ Follow the [end-to-end setup guide](docs/03-setup-guide.md) for the complete rea
 
 1. **Prepare the network.** Use a fixed 2.4 GHz channel and a stable laptop IPv4 address. Follow the [broker guide](gateway/README.md#broker-authentication-and-listener) to create the self-signed broker certificate and provision separate device logins. Use TLS on `8883` without certificate verification; never enable plaintext. Neither board needs a clock or a time source for MQTT.
 2. **Verify the hardware.** Check the [pin map](hw/hardware_docs/pin_mapping/README.txt) and [wiring](hw/hardware_docs/wiring_diagram/README.txt). The [custom Tasmota build](hw/tasmota/build.sh) requires a verified free ADC1 pin for `FIRE_ADC_GPIO`. Follow the [Node 1 guide](docs/t01-tasmota-sensor-node.md) for the AM2301B, SEN0570 and provisioning.
-3. **Prove radio delivery first.** On an isolated bench, pair `node1` with the [bench receiver](hw/tasmota/bench/receiver/README.md) using `bench_node2` and the [gateway pairing tool](gateway/pairing.py). The bench image does not drive the buzzer or LEDs. Verify delivery during broker loss, AP loss and cold boot before moving the sensor.
+3. **Provision and pair.** Flash the custom Tasmota image on Node 1 and the [actuator](hw/firmware/README.md) on Node 2. Complete [AP setup](docs/03-setup-guide.md#10a-ap-setup-no-serial) on each, switch to Production, then [pair directly](gateway/README.md#esp-now-pairing) using `node1` and `node2`. The buzzer and ring are live during testing.
 4. **Calibrate and compare.** Power down before rewiring. Supply the SEN0570 with 3.3 V, allow at least five minutes of warm-up and record [measurements](hw/hardware_docs/calibration/README.txt). The 400 mV smoke threshold is provisional. Update [Node 2](hw/firmware/include/config.h) and the [cloud rule chain](CoreIOT/fire_alarm_detection.json) together. Validate the temperature threshold separately.
-5. **Enable the actuator only after bench acceptance.** The [Arduino firmware](hw/firmware/src/peer_transport.cpp) already implements enrollment. The [broker ACL](gateway/mosquitto.acl) still grants it to `bench_node2`. Follow the [deployment checklist](firealarm-docs/HK261_IoT_System_Design_and_Plan.md#4-deployment-and-acceptance-checklist) to revoke the bench account, transfer the grants to `node2`, repeat pairing and test local alarms, recovery and rollback.
+5. **Verify before use.** Follow the [deployment checklist](firealarm-docs/HK261_IoT_System_Design_and_Plan.md#4-deployment-and-acceptance-checklist) to test radio delivery during broker loss, AP loss and cold boot, local alarms, recovery and rollback.
 
 Record results in the [bench acceptance record](docs/t01-tasmota-sensor-node.md#10-bench-acceptance). Keep credentials, private keys, pairing payloads and board backups out of version control.
 

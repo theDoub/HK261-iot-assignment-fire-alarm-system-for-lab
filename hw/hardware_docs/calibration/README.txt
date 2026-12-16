@@ -4,15 +4,15 @@ SMOKE CHANNEL CALIBRATION - BOARD #1 (Tasmota sensor node)
 STATUS: NO MEASUREMENTS. Nothing in this file is a verified reading, baseline
 or threshold yet. The 400 mV value used by the Arduino firmware and the T12
 rule chain is provisional and must not be called measured until the rows below
-are filled from the bench.
+are filled from physical measurements.
 
 This record covers the SEN0570 analogue path on the Tasmota node. It does not
 cover sensor sensitivity, because a voltage injection tests the electronics,
 not the sensor. Sensitivity needs an approved lab stimulus.
 
-Bench only: the SEN0570 is moved to Board #1 for this run and returns to Board
-#2 afterwards. Power down before rewiring and restore the previous wiring
-before either board returns to service.
+The SEN0570 is wired to Board #1 only. Power down before rewiring and restore
+the previous wiring before either board returns to service. Complete the
+physical acceptance in the setup guide before service.
 
 
 REQUIRED RECORD
@@ -94,4 +94,4 @@ THRESHOLD AGREEMENT
 The same measured mV threshold must be set in hw/firmware/include/config.h
 (LOCAL_SMOKE_THRESHOLD_MV) and in CoreIOT/fire_alarm_detection.json
 (SMOKE_THRESHOLD). Record both edits and the verification date here once the
-bench run is accepted.
+physical acceptance is complete.

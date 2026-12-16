@@ -4,13 +4,13 @@ Board #1 runs the custom Tasmota image. It publishes one snapshot of the AM2301B
 temperature and humidity and the SEN0570 smoke channel to the laptop broker every
 5 s, and sends the same snapshot over encrypted ESP-NOW once per second. This
 guide covers the build, the flash, the on-device configuration, and the wire and
-MQTT contracts that the receiver and the gateway depend on.
+MQTT contracts that Node 2 and the gateway depend on.
 
-The bench layout is not the production layout. Production keeps the SEN0570 on
-Board #2's ADC and Board #2 keeps its alarm role. Only an isolated, supervised
-bench run moves the sensor to Board #1 to exercise the Tasmota driver; power down
-before rewiring and restore the previous wiring before the board returns to
-service. Nothing here authorizes retiring Board #2's ADC.
+Board #1 carries both sensors: the AM2301B on I2C and the SEN0570 on a free ADC1
+pin. Board #2 receives the encrypted snapshots and drives only the buzzer and
+LED ring; it has no smoke input. Power down before wiring. Complete the
+supervised physical acceptance in [setup guide section 11](03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance)
+before service; nothing here claims the hardware is verified.
 
 The command lines themselves live in [`../hw/tasmota/setup-commands.txt`](../hw/tasmota/setup-commands.txt). Paste
 them one at a time and replace every `<PLACEHOLDER>` first. The build script is
@@ -170,7 +170,8 @@ Use **Reconfigure (AP mode)** on the production page to reopen the portal.
 Sensor reporting is suspended during setup.
 
 Do this where nobody else is watching: the access point is unencrypted, and
-anyone can connect while it is up. Section 11 gives the private serial route.
+anyone can connect while it is up. The optional private serial route is in
+section 11.
 
 ## 5. Pin assignment: I2C and the smoke ADC
 
@@ -218,7 +219,7 @@ Give the sensor a few seconds after a restart; the first read is slow.
 ## 7. MQTT and the 5 s rule
 
 Use the TLS listener and `node1` login from [gateway setup](../gateway/README.md).
-If provisioned by AP, skip the credential commands below and continue with the rule.
+If provisioned by the custom AP portal, skip the credential commands below and continue with the rule.
 Otherwise follow step 5 in [setup-commands.txt](../hw/tasmota/setup-commands.txt) over
 private USB serial. Disable forwarding, send `MqttUser node1` and
 `MqttPassword2 <NODE1_MQTT_PASSWORD>` separately, then set the numeric laptop
@@ -287,29 +288,30 @@ Give the laptop a static or DHCP-reserved IPv4 on the hotspot.
 
 Reconnects retry with a fixed `MQTT_RETRY_SECS` countdown (10 s). Timeouts
 are a 300 ms TCP connect timeout, a 600 ms BearSSL loop timeout and a 1 s
-MQTT socket timeout. These synchronous waits can introduce jitter. On
-hardware, measure time to first valid frame, frame count and longest gap
-while the broker is unreachable and again after it returns.
-Use the [receiver timing and evidence list](../hw/tasmota/bench/receiver/README.md#open-physical-evidence)
+MQTT socket timeout. These synchronous waits can introduce jitter. On hardware, measure time to first accepted frame, frame count and longest gap
+while the broker is unreachable and again after it returns. Use the capture and
+comparison rules in section 9 and the physical acceptance rows in section 10
 before tuning timeouts.
 
 ### Enroll and verify the encrypted peer
 
-Production smoke stays on Board #2. Only the isolated bench run temporarily
-moves SEN0570 to Board #1; restore the previous wiring before either board
-returns to service. Use an isolated supervised bench with a fixed 2.4 GHz
-channel. Start the local broker and gateway, provision the receiver with its
-own `bench_node2` login, and verify both station MACs against the physical
-boards. The hotspot can be offline while the local broker is available.
-An empty sender logs `FIR: unpaired` and sends no radio frames. Sensor reporting
-remains independent of pairing.
+Node 1 pairs directly with the production Node 2 over encrypted ESP-NOW. Use a
+supervised acceptance setup with a fixed 2.4 GHz channel. Start the local broker
+and gateway, provision Node 2 with its `node2` login
+([setup guide step 10a](03-setup-guide.md#10a-ap-setup-no-serial)), and verify
+both station MACs against the physical boards. Follow the
+[gateway pairing runbook](../gateway/README.md#esp-now-pairing) and
+[setup guide section 11](03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance) for the direct pairing. The hotspot
+can be offline while the local broker is available. An empty sender logs
+`FIR: unpaired` and sends no radio frames. Sensor reporting remains independent
+of pairing.
 
 From `gateway/`, run `python pairing.py status`. Check both recent stations,
 then run `python pairing.py approve --channel N` with the actual AP channel
 (1–13). Review the prompt locally. Approval applies to both roles. Wait for
 both states to reach `active` and for both stations to report the approved
-generation in fresh hellos. Check fresh, distinct v1 frames at the receiver,
-then run `python pairing.py confirm`. An ACK alone cannot prove delivery.
+generation in fresh hellos. Check fresh, distinct v1 frames on Node 2, then run
+`python pairing.py confirm`. An ACK alone cannot prove delivery.
 
 Node 1 uses a clean MQTT session over TLS. It subscribes only to its own
 `lab/pair/v1/node1/config` for enrollment and publishes non-retained QoS 0
@@ -326,7 +328,7 @@ inspect config with a monitor, enable packet dumps or forward pairing data.
   registers the peer with channel 0 so the peer follows the station; never force
   a different channel while associated.
 - Between bounded reconnect scans a disconnected sender returns to the approved
-  fallback channel stored with the pair. The receiver gives it 3 s of dwell on
+  fallback channel stored with the pair. Node 2 gives it 3 s of dwell on
   that channel. A changed AP channel is a separate test; it is not corrected by
   forcing the sender.
 - The channel comes from gateway approval (`approve --channel N` / `rotate
@@ -349,14 +351,15 @@ inspect config with a monitor, enable packet dumps or forward pairing data.
   reprovision from clean flash after preserving private setup information. Never restore stale
   keys from an old backup. For supervised rollback to trusted hardware, use a
   new approved generation and verify delivery again. For a lost gateway journal
-  and a stranded staged generation, follow [gateway recovery](../gateway/README.md#esp-now-bench-pairing-phase-15).
+  and a stranded staged generation, follow
+  [gateway recovery](../gateway/README.md#esp-now-pairing).
 - Before replacing a board, revoke its login, disconnect its broker session and
   isolate it. Issue fresh credentials, verify the replacement MAC and surviving
   station with `status`, then run `python pairing.py rotate --channel N`.
   Use rotation also after reset of an enrolled board or to change the fallback
   channel. Both radio keys change without rebuilding the survivor. Repeat the
-  active-state and receiver checks before confirming. Verify that the retired
-  peer fails and revoke `bench_node2` at cutover.
+  active-state and delivery checks before confirming. Verify that the retired
+  peer fails.
 - Broker revocation cannot erase an offline radio or its keys. Securely erase
   retired boards and old backups under operator control. A Tasmota settings
   dump excludes this journal, but physical flash access can expose current,
@@ -371,7 +374,7 @@ check in `hw/tasmota/tests/fire-snapshot-test.cpp`; it includes the patched
 `fire-snapshot.h`, so compile it with asserts enabled and
 `-I "$TASMOTA_SRC/tasmota/tasmota_xx2c_global"` after applying the sender
 patch. Test actual NVS power cuts, wrong credentials, recovery, offline boots
-and receiver delivery separately on hardware.
+and Node 2 delivery separately on hardware.
 
 ## 8. Wire and MQTT contracts
 
@@ -506,33 +509,36 @@ the repository. Note also that `*.log` is gitignored while plain `.txt` is not;
 keep captured evidence out of both unless it is sanitized.
 
 Keep a timestamped capture of that output as evidence for the acceptance run.
-Capture the receiver's own stdout at the same time. Compare the two by
-`(boot, seq)` with
-`python3 hw/tasmota/bench/receiver/tools/compare_rx_mqtt.py`, and read the
-result with these rules:
+Capture Node 2's sanitized receiver records from its serial output at the same
+time. Compare the two by `(boot, seq)` with
+`python3 hw/firmware/tools/compare_rx_mqtt.py --rx <node2-records.ndjson> --mqtt <sensor.ndjson>`,
+and read the result with these rules:
 
 - The radio sends every second and MQTT every five. The peer therefore has
   extra frames by design. Match only snapshots that were actually published to
   MQTT, and count unmatched radio frames separately from missed publications.
 - On the MQTT side, exclude `Global` and read smoke only from `Fire`; the
-  receiver's `ahtNew` marks a distinct conversion, and a repeated `ahtMs` does
+  receiver record's `ahtNew` marks a distinct conversion, and a repeated `ahtMs` does
   not.
 - Smoke has no tolerance and is compared exactly. AHT is compared within half a
   display step. Acceptance needs three distinct AHT conversions across three
   healthy five-second publications on both sides, before and after a broker
-  outage. During the outage, prove sampling only from the receiver; missing
-  MQTT traffic is not evidence of a stopped sensor.
+  outage. During the outage, prove sampling only from Node 2's receiver
+  records; missing MQTT traffic is not evidence of a stopped sensor.
 
-`python3 hw/tasmota/bench/receiver/tools/compare_rx_mqtt.py --self-test` checks
-the comparison itself and needs no hardware.
+`python3 hw/firmware/tools/compare_rx_mqtt.py --self-test` checks the
+comparison itself and needs no hardware.
 
 ## 10. Bench acceptance
 
-Run this only on the isolated bench, after the receiver is paired and the laptop
-broker is up. The production layout does not change: the smoke input stays on
-Board #2 and Board #2 keeps its alarm role. Move the SEN0570 to Board #1 only
-for this run, power down before rewiring, and restore the previous wiring
-before the board returns to service.
+Use [Node 2's cumulative `stats` counters](03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance) for frame rates and gaps. Use individual `rx` lines only for matching payloads; a slow serial reader can lose lines.
+
+These are supervised physical tests, not firmware image tests. Run them after
+Node 1 and Node 2 are provisioned and paired directly as in
+[setup guide section 11](03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance), with the laptop broker up. Node 1
+carries both sensors; Node 2 drives only the buzzer and ring. Power down before
+rewiring and restore the previous wiring before either board returns to service.
+No row is a pass until it is recorded here.
 
 Record the identity of the build that is actually flashed before starting:
 
@@ -546,10 +552,10 @@ Record the identity of the build that is actually flashed before starting:
 | `FIRE_ADC_GPIO` used | NOT RECORDED |
 | Calibration and threshold record | [`../hw/hardware_docs/calibration/README.txt`](../hw/hardware_docs/calibration/README.txt), no measurements yet |
 
-Mark the node **bench verified** only when every row below passes. Record
+Record a row as passed only when its required evidence is observed. Record
 timestamps and outcomes here; never credentials, keys or private MAC material.
 Repeat the radio rows with both sensors active. Check sampling during outages
-from the receiver, not from missing MQTT traffic.
+from Node 2's receiver records, not from missing MQTT traffic.
 
 | Test | Required evidence | Result |
 |---|---|---|
@@ -586,7 +592,7 @@ These are open at this revision; none is a pass:
 - No calibration baseline, controlled readings, peak, recovery or clipping
   measurement exists.
 - No flashed-image hash or capture pair has been recorded.
-- All rows above, and the receiver's pairing, cold-boot, rotation and
+- All rows above, and Node 2's pairing, cold-boot, rotation and
   replacement checks, remain unrun on hardware.
 - A disconnected analogue input can float into a plausible range. Until a
   hardware diagnostic distinguishes that from a real signal, do not claim
@@ -596,9 +602,9 @@ These are open at this revision; none is a pass:
 
 ### Outage and recovery checks
 
-Stop the broker and power the laptop off while the hotspot stays up: the
-receiver must keep showing accepted frames for 60 s, and new AHT conversions
-must appear on the peer alone. Restore the broker: fresh MQTT data arrives with
+Stop the broker and power the laptop off while the hotspot stays up: Node 2
+must keep recording accepted frames for 60 s, and new AHT conversions
+must appear on Node 2 alone. Restore the broker: fresh MQTT data arrives with
 no backlog burst, because the node has no replay queue. With the AP off, cold
 boot both boards: the encrypted pair loads from flash, and both paths must
 recover within 30 s of the AP and broker returning without a reboot. MQTT
@@ -607,25 +613,26 @@ tests and must be recorded separately.
 
 ### Rollback
 
-If any row fails, stop the demonstration. Power down, restore the original
-wiring, both previous firmware and configuration pairs, the gateway contract
-and the cloud threshold. Keep the broker on TLS port 8883. Images built
-before this change trust only the old lab CA and wait for a synchronized
-clock, so they cannot connect to the new self-signed broker; a rollback needs
-the old lab CA identity they were built for. Verify fresh
-smoke on `lab/node2/state`, the T01 temperature and the original local fallback
-before resuming. Never run a mixed deployment or report an untested fallback
-as operational. The root
-guide, system design, Arduino guide and gateway guide keep describing the
-production layout until a supervised cutover is approved.
+If any row fails, stop the demonstration. Power down and do not put either board
+into service. Restore the previous known-good wiring and a matched firmware,
+configuration and gateway set. Keep the broker on TLS port 8883 and never mix an
+old smoke-on-Node-2 layout or plaintext MQTT with this build. For a failed pair,
+use the [gateway pairing recovery](../gateway/README.md#esp-now-pairing); never
+restore old keys. Verify fresh smoke, temperature and the local fallback before
+resuming. Never report an untested fallback as operational.
 
-## 11. Wi-Fi provisioning: prefer the serial console
+## 11. Optional serial provisioning for private settings
 
-The serial console keeps the password off the air, but not out of sight:
+The primary provisioning path is the custom `FireAlarm-Node1-xxxxxx` AP portal
+in section 4, following [setup guide step 10a](03-setup-guide.md#10a-ap-setup-no-serial).
+Do not use a stock Tasmota AP flow. The serial console is optional when you
+prefer private USB provisioning or need settings the portal does not cover.
+
+Serial provisioning keeps the password off the air, but not out of sight:
 Tasmota logs every command typed into the serial console at INFO level before
 it runs the command, so the USB terminal shows the password line in clear text
-and no log setting switches that off. Provision over USB on a laptop that only
-you can see, and preferably before the board has any network connection.
+and no log setting switches that off. If you choose the serial route, use USB
+on a laptop that only you can see.
 
 Open the USB serial console at 115200 baud and send command 1 in
 [`../hw/tasmota/setup-commands.txt`](../hw/tasmota/setup-commands.txt), one
@@ -658,13 +665,10 @@ seconds for the board to boot, open the USB serial console again at 115200
 baud (reconnect the port if it disappeared), and send `Password3`. After
 `Password3` the board restarts and joins the network.
 
-The open access point in section 4 is the alternative when the serial console is
-not available. It is equally functional and less private. Section 11 has the
-private serial route for a board that is already on the network.
-
-Either way the credentials stay in the device's flash. Never put them in a
-tracked file, and never commit a Tasmota config backup (`.dmp`), which contains
-credentials. A hotspot that is 2.4 GHz only is fine; the
+Section 4's open access point is the primary route and works without a serial
+cable. Either route stores the credentials in the device's flash. Never put
+them in a tracked file, and never commit a Tasmota config backup (`.dmp`),
+which contains credentials. A hotspot that is 2.4 GHz only is fine; the
 ESP32-S3 has no 5 GHz radio.
 
 ## 12. Troubleshooting and fallback routes

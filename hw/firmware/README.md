@@ -1,6 +1,6 @@
 # Fire alarm actuator node (YoloUNO / ESP32-S3)
 
-> **Deployment status:** The two-board software is implemented, but hardware acceptance and calibration remain open. Do not flash this build onto the old wiring with the smoke sensor on Node 2. Keep the previous matched firmware, wiring and gateway together until acceptance. The shipped broker ACL reserves receiver enrollment for `bench_node2`, not production `node2`.
+> **Deployment status:** The two-board software is implemented, but physical acceptance and calibration remain open. Node 1 carries both sensors; Node 2 drives only the buzzer and LED ring. Power off before wiring and complete the supervised acceptance in [setup guide section 11](../../docs/03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance) before service. The broker ACL grants pairing enrollment to the production `node2` login.
 
 Firmware for Node 2 of the lab fire alarm system. The board receives Node 1 smoke readings over
 encrypted ESP-NOW, drives a buzzer and a WS2812 ring, and exposes a status page and an MQTT contract.
@@ -54,7 +54,7 @@ within one poll interval.
 Node 2 has no smoke sensor or ADC input; Node 1 sends readings over encrypted ESP-NOW.
 
 The pin numbers, `NUM_LEDS = 12`, `BUZZER_ACTIVE_HIGH`, `LOCAL_SMOKE_THRESHOLD_MV =
-400` mV and `LED_BRIGHTNESS` are **provisional** until the bench checks are done. The candidates,
+400` mV and `LED_BRIGHTNESS` are **provisional** until the physical acceptance checks are done. The candidates,
 the "TO VERIFY" lines and the current physical wiring order live in [`../hardware_docs/`](../hardware_docs/):
 [`pin_mapping/`](../hardware_docs/pin_mapping/README.txt),
 [`wiring_diagram/`](../hardware_docs/wiring_diagram/README.txt),
@@ -294,7 +294,7 @@ takes `-p 8883 --cafile gateway/tls/broker.crt --insecure`; these CLI probes tru
 `BOARD_IP` to the address the board prints at boot. Run the MQTT recipes against a test broker with a
 disposable `gateway` login and set `GATEWAY_MQTT_PASSWORD` locally. `-P` passes it in process
 arguments; use a private Mosquitto client config instead for a real password. Fallback tests need
-fresh readings from the paired Node 1 sensor or a suitable bench substitute.
+fresh readings from the paired Node 1 sensor or a suitable test substitute.
 
 Subscribe to everything the node says:
 
@@ -345,12 +345,13 @@ Expected: acks `{"id":1,"success":true,...}`, `{"id":2,"success":true,...}` (wit
 `{"id":3,"success":false,"error":"Invalid RPC command"}`; a state message before each ack. A payload
 of 512 bytes or more produces no ack at all.
 
-On a supervised bench, confirm that plaintext on port 8883 is refused, the boot log reports
+Under supervision, confirm that plaintext on port 8883 is refused, the boot log reports
 `tls=certificate_unverified`, and MQTT connects without a time source. Check that the local alarm
-continues working during broker loss. The Arduino firmware enrolls through `lab/pair/v1/node2/hello`,
-`config`, and `ack`, but the shipped broker ACL grants those topics to `bench_node2`, not production
-`node2`. Follow the [gateway pairing runbook](../../gateway/README.md#esp-now-bench-pairing-phase-15)
-and the design acceptance checklist before moving the grants and enrolling the actuator.
+continues working during broker loss. Node 2 enrolls directly through `lab/pair/v1/node2/hello`,
+`config`, and `ack`, using the `node2` login and the ACL grants for those topics. Follow the
+[gateway pairing runbook](../../gateway/README.md#esp-now-pairing) and
+[setup guide section 11](../../docs/03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance)
+before relying on the actuator.
 
 Fallback tests:
 
@@ -433,4 +434,4 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
   released after `stop()`. If the handshake fails for lack of memory the node logs the failure and
   keeps retrying; the alarm path is unchanged.
 - Pin numbers, LED count, buzzer polarity and the smoke threshold are design candidates until the
-  bench checks are recorded in [`../hardware_docs/`](../hardware_docs/).
+  physical acceptance checks are recorded in [`../hardware_docs/`](../hardware_docs/).

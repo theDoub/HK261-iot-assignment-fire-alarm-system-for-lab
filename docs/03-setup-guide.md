@@ -18,20 +18,21 @@ Configure an isolated 2.4 GHz hotspot with a fixed channel from 1 to 13 and a st
 
 ## 4. Broker
 
-From the repository root, substitute the recorded laptop address for `<HOTSPOT_IP>`:
+**Upgrading an existing installation:** stop Mosquitto first. Keep the password file and skip account creation for existing users. If the old receiver account exists, run `mosquitto_passwd -D gateway/mosquitto.passwd bench_node2`. Restart Mosquitto with the shipped ACL. No manual topic transfer is needed. Use the actuator image and `node2` credentials on Board 2; see step 11 for an existing pair.
+
+**New installation:** from the repository root, substitute the recorded laptop address for `<HOTSPOT_IP>`. Only use `-c` for a new password file: it overwrites an existing one.
 
 ```sh
 bash gateway/create-tls.sh <HOTSPOT_IP>
 mosquitto_passwd -c gateway/mosquitto.passwd gateway
 mosquitto_passwd gateway/mosquitto.passwd node1
 mosquitto_passwd gateway/mosquitto.passwd node2
-mosquitto_passwd gateway/mosquitto.passwd bench_node2
 mosquitto_passwd gateway/mosquitto.passwd monitor
 chmod 600 gateway/mosquitto.passwd
 mosquitto -c gateway/mosquitto.conf -v
 ```
 
-Enter a separate password at each prompt. The `gateway`, `node1`, `bench_node2`, `node2` and `monitor` accounts serve the gateway, sensor, bench receiver, actuator and read-only check respectively. Use `-c` only for a new password file: it overwrites an existing one. Keep `gateway/mosquitto.passwd` and `gateway/tls/broker.key` private; the broker account must be able to read them.
+Enter a separate password for the gateway, sensor (`node1`), actuator (`node2`) and read-only monitor. Keep `gateway/mosquitto.passwd` and `gateway/tls/broker.key` private; the broker account must be able to read them.
 
 In another terminal run `lsof -nP -iTCP:8883 -sTCP:LISTEN`, confirm no listener on 1883 and verify anonymous access is rejected. Once Node 1 publishes, use the read-only monitor command in the [broker guide](../gateway/README.md#broker-authentication-and-listener). Local TLS does not verify the broker certificate: a hotspot participant impersonating the broker could read passwords and pairing keys, although passive sniffing sees only TLS. Keep the hotspot isolated.
 
@@ -82,11 +83,11 @@ Power off both boards before wiring. Read the [pin map](../hw/hardware_docs/pin_
 - Node 1: AM2301B to 3.3 V, ground and I2C SDA/SCL; GPIO11 and GPIO12 are unverified candidates. Connect SEN0570 to 3.3 V, ground and a verified free ADC1 GPIO, never 5 V. Record it as `<VERIFIED_ADC1_GPIO>` and leave it unassigned in Tasmota. GPIO1/A0 is **TO VERIFY**.
 - Node 2: buzzer and WS2812 ring to 5 V and ground; GPIO5 for the buzzer and GPIO7 for ring data are **TO VERIFY**. Verify buzzer polarity and ring LED count; set matching values in `hw/firmware/include/config.h`. Keep ring brightness at 40. Avoid boot, USB, flash and PSRAM pins.
 
-For an existing installation, privately back up the matched firmware, wiring and settings and rehearse [rollback](t01-tasmota-sensor-node.md#rollback). Initially leave its smoke sensor on the old board until the radio gate passes; connect it temporarily to Node 1 only after that gate. Bare boards have no previous wiring to restore. Older hardware records describe the pre-cutover layout; the current [design checklist](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md#4-deployment-and-acceptance-checklist) governs cutover.
+For an existing installation, privately back up the matched firmware, wiring and settings and rehearse [rollback](t01-tasmota-sensor-node.md#rollback). With power off, move the SEN0570 to Node 1 before flashing. **Never run the actuator image on the old Node 2 smoke wiring.** Supervise testing: the buzzer and ring are active in Production.
 
 ## 9. Node 1: build, flash and provision
 
-This is the serial path. To provision without serial or `secrets.h`, use [step 10a](#10a-ap-setup-no-serial) after the build and flash below.
+Flash the custom image below. **For AP setup, skip the serial commands**, flash Node 2 in step 10 and continue to [step 10a](#10a-ap-setup-no-serial).
 
 From the repository root, substitute the verified free ADC1 GPIO and serial port. Record the image and patch hashes printed by the build.
 
@@ -121,31 +122,23 @@ Rule1 1
 Restart 1
 ```
 
-`<LAPTOP_IP>` is the recorded `<HOTSPOT_IP>`. After reboot, check `I2CScan`, the Tasmota temperature page and `tele/lab_node1/SENSOR` approximately every five seconds using the monitor command linked in step 4. It carries `Fire.smoke` or `Fire.smokeFault`. After the radio gate, power down and connect the sensor; remove its protective film and allow at least five minutes warm-up. `warming` is expected during that time. See the [Node 1 guide](t01-tasmota-sensor-node.md) and [serial commands](../hw/tasmota/setup-commands.txt).
+`<LAPTOP_IP>` is the recorded `<HOTSPOT_IP>`. After reboot, check `I2CScan`, the Tasmota temperature page and `tele/lab_node1/SENSOR` approximately every five seconds using the monitor command linked in step 4. It carries `Fire.smoke` or `Fire.smokeFault`. Remove the sensor's protective film and allow at least five minutes for warm-up. `warming` is expected during that time. See the [Node 1 guide](t01-tasmota-sensor-node.md) and [serial commands](../hw/tasmota/setup-commands.txt).
 
-## 10. Node 2: prepare the actuator image
+## 10. Node 2: build and flash the actuator
 
-Prepare the actuator now, but flash it only after bench acceptance. This is the serial/secrets.h path; to provision without serial or `secrets.h`, use [step 10a](#10a-ap-setup-no-serial) after the build below. From the repository root:
+Set the verified `BUZZER_PIN`, `LED_RING_PIN`, `NUM_LEDS` and `BUZZER_ACTIVE_HIGH` in `hw/firmware/include/config.h`. Use your calibrated `LOCAL_SMOKE_THRESHOLD_MV` if available. The 400 mV default is provisional, not a deployment threshold.
 
-```sh
-cd hw/firmware
-cp include/secrets.example.h include/secrets.h
-```
+**AP setup (recommended):** no `secrets.h` is needed. Valid settings in NVS or compiled defaults start Production directly; use **Reconfigure (AP mode)** on the production page to change them.
 
-Edit `hw/firmware/include/secrets.h`: set `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_HOST_DEFAULT` to the recorded numeric laptop IP, `MQTT_USERNAME` to `node2`, and `MQTT_PASSWORD` to its broker password. The broker port is fixed at 8883 in firmware. Never commit this gitignored file. Set the verified `BUZZER_PIN`, `LED_RING_PIN`, `NUM_LEDS` and `BUZZER_ACTIVE_HIGH` in `hw/firmware/include/config.h`. The 400 mV default is provisional; after the calibration in step 11, set `LOCAL_SMOKE_THRESHOLD_MV` and the cloud `SMOKE_THRESHOLD` to the same measured value, re-import the chain and rebuild before flashing. Validate the temperature threshold separately. From `hw/firmware`:
+**Optional compiled defaults:** copy `hw/firmware/include/secrets.example.h` to `hw/firmware/include/secrets.h`. Set `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_HOST_DEFAULT` (numeric laptop IP), `MQTT_USERNAME` (`node2`) and `MQTT_PASSWORD`. Never commit this file. Saved settings take priority.
 
-```sh
-pio run -e yolo_uno
-```
-
-After the bench gate and ACL transfer in step 11, flash and monitor from `hw/firmware`:
+From the repository root, select the actuator's USB port:
 
 ```sh
-pio run -e yolo_uno -t upload
-pio device monitor -b 115200
+pio run -d hw/firmware -e yolo_uno -t upload --upload-port <NODE2_PORT>
 ```
 
-The boot log reports pins, broker and the board IP when Wi-Fi connects. Open `http://<YOLOUNO_2_IP>/api/status`; a missing peer or heartbeat can cause a fault or fallback until pairing finishes. See the [actuator guide](../hw/firmware/README.md).
+Continue to step 10a for each board needing configuration. If both already connect, proceed to step 11. A missing peer or heartbeat can cause a fault or fallback until pairing finishes. See the [actuator guide](../hw/firmware/README.md).
 
 ## 10a. AP setup (no serial)
 
@@ -168,58 +161,31 @@ Repeat for each board, one at a time:
 
 To change settings later, select **Reconfigure (AP mode)** on the board's production page before changing the hotspot. Wi-Fi loss alone does not open setup. Anyone with access to an unprotected production page can request a setup reboot; keep the LAN private.
 
-## 11. ESP-NOW bench acceptance and supervised cutover
+## 11. ESP-NOW pairing and hardware acceptance
 
-1. From the repository root, prepare the bench receiver:
+Use the same images from steps 9–10 throughout. Both boards must be in Production with MQTT connected. The shipped ACL lets `node1` and `node2` enroll directly. The gateway must be running; pairing does not require CoreIOT.
 
-   ```sh
-   cp hw/tasmota/bench/receiver/include/secrets.example.h hw/tasmota/bench/receiver/include/secrets.h
-   ```
+1. **Observe Node 2.** From the repository root, open `pio device monitor -d hw/firmware -e yolo_uno -p <NODE2_PORT> -b 115200`. Keep it open and draining: the actuator drops diagnostic output rather than delaying alarms. Each `rx` line records an accepted frame (`at` and `gapMs` in milliseconds). Repeat incomplete captures; never count missing log lines as proof of radio loss. Do not capture credentials or pairing payloads.
+2. **Pair.** In another terminal, from `gateway/` with the virtual environment active, run `python pairing.py status`. Verify both station MACs against the physical boards. Both hellos must be at most 90 seconds old. Substitute the fixed hotspot channel (1–13). Type `yes` only after checking both addresses in the prompt.
 
-   In that private file set `RX_WIFI_SSID`, `RX_WIFI_PASS`, `RX_MQTT_HOST` to the laptop IP, `RX_MQTT_USERNAME` to `bench_node2`, `RX_MQTT_PASSWORD` to its password, `RX_MQTT_PORT` to 8883 and `RX_FALLBACK_CHANNEL` to the recorded channel. Do not commit it. Connect Board 2 by native USB and run from the repository root:
+   - New pair: `python pairing.py approve --channel <CHANNEL>`
+   - Existing pair migrating from the retired receiver or replacing a board: `python pairing.py rotate --channel <CHANNEL>`
 
-   ```sh
-   pio run -d hw/tasmota/bench/receiver
-   pio run -d hw/tasmota/bench/receiver -t upload
-   pio device monitor -d hw/tasmota/bench/receiver
-   ```
-
-   This image does not drive alarms. Check that enrollment is ready. With both boards connected and the gateway running, open another terminal in `gateway/` and activate its virtual environment. Replace `<CHANNEL>` with the fixed channel:
-
-   ```sh
-   python pairing.py status
-   python pairing.py approve --channel <CHANNEL>
-   python pairing.py status
-   ```
-
-   Verify both station MACs against the physical boards, then type `yes`. Both hellos must be at most 90 seconds old. Wait for both staged and active acknowledgments and matching post-activation hellos. Observe fresh encrypted receiver frames, then:
+   Keep the owner-only `~/.firealarm-pairing/` journal. Do not rotate to retry an interrupted exchange; follow [pairing recovery](../gateway/README.md#esp-now-pairing).
+3. **Confirm delivery.** Use `python pairing.py status` to check both staged and active acknowledgments and fresh hellos with the same generation. Check fresh, distinct `rx` records on Node 2; ACKs alone are insufficient. Only then run:
 
    ```sh
    python pairing.py confirm
    python pairing.py status
    ```
 
-   Confirm only after observing delivery; ACKs alone are insufficient. See [pairing recovery](../gateway/README.md#esp-now-bench-pairing-phase-15) if interrupted. Do not rotate merely to retry a dropped message.
+4. **Measure the radio link.** Test normal operation, broker loss, hotspot loss and cold boot without the hotspot separately. Target the first frame within 10 seconds of radio readiness, at least 57 distinct frames per stable minute and no gap of five seconds or longer. Restore the hotspot on another channel and verify both paths recover within 30 seconds without rebooting, then restore the recorded channel.
 
-2. Complete the [radio and sensor acceptance gates](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md#4-deployment-and-acceptance-checklist). Measure normal operation, broker loss, AP loss and cold boot without AP separately: target the first frame within 10 seconds of radio readiness, at least 57 distinct frames per stable minute and no gap of five seconds or longer. Restore the AP on a different channel and verify both paths recover within 30 seconds without rebooting, then restore the recorded channel. After the radio gate, power off and connect SEN0570 to Node 1. Calibrate, capture five healthy minutes after warm-up, check MQTT intervals of 4–7 seconds, compare at least ten matching radio/MQTT snapshots, and verify three distinct AHT conversions before and after broker outage and continued conversions over radio during it. Test faults and restart as listed in the checklist. Record results in the [bench record](t01-tasmota-sensor-node.md#10-bench-acceptance).
+   Use Node 2's `stats` records (every 10 seconds), not the number of printed `rx` lines. After the first acceptance, compare `firstAt` with the `radio ready` timestamp. Across a stable 60-second interval (`at`, milliseconds), require `n.accepted` to increase by at least 57, `n.gaps` to remain unchanged and `peerAgeMs` to stay below 5000. Restart the measurement after a reboot or pairing generation change. Use `rx` for individual MQTT comparisons.
+5. **Calibrate and compare.** Remove the protective film, allow at least five minutes of warm-up and follow the [calibration procedure](../hw/hardware_docs/calibration/README.txt). Set `LOCAL_SMOKE_THRESHOLD_MV` and the cloud `SMOKE_THRESHOLD` to the same measured value. Rebuild and upload Node 2 if the compiled value changed; re-import the rule chain if changed. Validate the temperature threshold separately. Capture five healthy minutes, check MQTT intervals of 4–7 seconds and [compare](../hw/firmware/tools/compare_rx_mqtt.py) at least ten matching radio/MQTT snapshots. Verify three distinct AHT conversions before and after a broker outage and continued radio samples during it.
+6. **Record acceptance.** Complete the fault, restart, replacement and recovery checks in the [deployment checklist](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md#4-deployment-and-acceptance-checklist). Record [hardware results](t01-tasmota-sensor-node.md#10-bench-acceptance). If a check fails, stop and follow [rollback](t01-tasmota-sensor-node.md#rollback). Never restore revoked keys.
 
-3. Under supervision, stop Mosquitto. From the repository root revoke the bench login:
-
-   ```sh
-   mosquitto_passwd -D gateway/mosquitto.passwd bench_node2
-   ```
-
-   In `gateway/mosquitto.acl`, move the three `lab/pair/v1/node2/hello`, `ack` and `config` grants from `user bench_node2` to `user node2`, preserving their write/write/read directions and existing actuator grants. Restart Mosquitto using step 4. The design requires updating and rerunning `gateway/tests/test_pairing.py` with `PAIRING_DOCKER_TEST=1` and verifying the retired login fails. The existing test rehearses the move on a disposable copy of the original ACL; adapt it under supervision before claiming cutover passed.
-
-4. Update both calibrated thresholds as described in step 10, rebuild and flash the actuator using that step. From `gateway/`, verify recent station MACs and issue a fresh generation for the existing pair:
-
-   ```sh
-   python pairing.py status
-   python pairing.py rotate --channel <CHANNEL>
-   python pairing.py status
-   ```
-
-   Type `yes` after verifying addresses and the revoked login. Wait for both active ACKs and matching fresh hellos, prove encrypted delivery on the actuator, then run `python pairing.py confirm` and `python pairing.py status`. Repeat replacement and radio checks with the actuator. Protect the owner-only `~/.firealarm-pairing/` journal and board backups; they contain keys. Never restore revoked keys. If a gate fails, stop and follow [rollback](t01-tasmota-sensor-node.md#rollback), restoring compatible wiring and software together without revoked keys or plaintext MQTT.
+To check the shipped broker permissions separately, from `gateway/` with Docker running and the virtual environment active, run `python -m pip install -r requirements-dev.txt` then `PAIRING_DOCKER_TEST=1 python -m pytest -q tests/test_pairing.py`. This uses a disposable broker, not your live password file.
 
 ## 12. End-to-end checks
 
@@ -231,7 +197,7 @@ To change settings later, select **Reconfigure (AP mode)** on the board's produc
 
 Start the hotspot on the recorded channel, then Mosquitto from the repository root, the gateway from `gateway/` with its virtual environment active, and the dashboard from `fe/fire-smoke-figma/` using the commands above. Power both paired boards and allow warm-up. Check health, readings and outputs. Stop each process with Ctrl-C and power off the boards when finished.
 
-If the hotspot IP or Wi-Fi changes, stop Mosquitto, run `bash gateway/create-tls.sh <NEW_HOTSPOT_IP>`, restart the broker, then update both boards without reflashing. Node 1: change Wi-Fi in its web UI or `MqttHost`/settings in **Configuration → Configure MQTT** (or `MqttHost <LAPTOP_IP>` over serial). Node 2: select **Reconfigure (AP mode)** on its production page, join its setup AP, enter the new Wi-Fi and MQTT host, **Save & Test Wi-Fi**, wait for `ok`, then **Switch to Production**. The certificate is reused. If the channel changes, use the new channel for supervised pairing or rotation and repeat channel recovery checks; the installed pair stores its channel. Rotate exposed broker credentials, re-provision affected boards (same flow, or step 9–10 serial path) and restart the broker to disconnect retired clients. For replacement, revoke the retired login, verify both addresses and run `python pairing.py rotate --channel <CHANNEL>`. See [gateway pairing](../gateway/README.md#esp-now-bench-pairing-phase-15).
+Before changing Wi-Fi or the laptop IP, select **Reconfigure (AP mode)** on both production pages. For a new laptop IP, stop Mosquitto, run `bash gateway/create-tls.sh <NEW_HOTSPOT_IP>` and restart it. Repeat [step 10a](#10a-ap-setup-no-serial) without reflashing. If the channel changes, rotate to store the new fallback channel and repeat recovery checks. Rotate exposed credentials and restart the broker to disconnect retired clients. For replacement, revoke the retired login, verify both addresses and follow [gateway pairing](../gateway/README.md#esp-now-pairing).
 
 ## 14. Troubleshooting
 
