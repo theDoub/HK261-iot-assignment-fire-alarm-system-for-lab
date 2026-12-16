@@ -51,6 +51,7 @@ class Node2State:
     fire_status: str
     muted: bool
     gateway_online: bool
+    dismissed: bool = False
 
 
 @dataclass(frozen=True)
@@ -126,6 +127,7 @@ def parse_node2_state(raw_payload: bytes | str) -> Node2State | None:
         fire_status=fire_status,
         muted=muted,
         gateway_online=gateway_online,
+        dismissed=data.get("dismissed") is True,
     )
 
 
@@ -175,6 +177,9 @@ def validate_rpc_command(method: Any, params: Any) -> tuple[bool, str | None]:
         ):
             return True, None
         return False, "setAlarm requires boolean buzzerStatus, ledStatus, and optional muted/revision"
+
+    if method == "dismissAlarm":
+        return (True, None) if isinstance(params, dict) else (False, "dismissAlarm requires object params")
 
     if method == "setBuzzer":
         if isinstance(params, bool):

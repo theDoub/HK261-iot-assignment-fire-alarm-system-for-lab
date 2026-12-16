@@ -1,7 +1,7 @@
 import { Link } from 'react-router';
-import { Shield, AlertTriangle, Wifi, WifiOff, Bell, BellOff, Settings, ChevronRight, Check, Thermometer, Droplets, Wind, Loader2 } from 'lucide-react';
+import { Shield, AlertTriangle, Wifi, WifiOff, Bell, BellOff, Settings, ChevronRight, Check, Thermometer, Droplets, Wind, Loader2, Flame } from 'lucide-react';
 import { NODE2_ID } from '../api';
-import { formatAge, formatSmoke, formatTime, incidentAlarmActive, useSession } from '../session';
+import { formatAge, formatSmoke, formatTime, incidentAlarmActive, physicalAlarm, useSession } from '../session';
 
 function DeviceCard({ id }: { id: string }) {
   const { devices, snapshot } = useSession();
@@ -52,15 +52,17 @@ function DeviceCard({ id }: { id: string }) {
 }
 
 export default function HomeScreen() {
-  const { snapshot, devices, alerts, connectionError, observedAt, muteState, ackState, ack, mute } = useSession();
+  const { snapshot, devices, alerts, connectionError, observedAt, muteState, dismissState, ackState, ack, mute, dismiss } = useSession();
   const onlineDevices = devices.filter(d => d.online);
   const alarmActive = incidentAlarmActive(snapshot);
   const activeAlerts = alerts.filter(a => a.status !== 'resolved');
   const latestAlert = alerts[0];
   const unavailable = snapshot?.node1.smoke == null || snapshot.node1.temperature == null
     || devices.some(d => d.readiness !== 'fresh');
-  const canMute = alarmActive && !muteState.pending && !ackState.pending;
-  const canAck = alarmActive && !ackState.pending && !muteState.pending;
+  const anyPending = ackState.pending || muteState.pending || dismissState.pending;
+  const canMute = alarmActive && !anyPending;
+  const canAck = alarmActive && !anyPending;
+  const canDismiss = !!snapshot?.node2.online && physicalAlarm(snapshot) && !anyPending;
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -132,31 +134,42 @@ export default function HomeScreen() {
           </div>
         )}
 
-        {snapshot && (alarmActive || snapshot.acknowledged) && (
+        {snapshot && (physicalAlarm(snapshot) || snapshot.acknowledged || dismissState.confirmedAt) && (
           <div className="bg-white rounded-xl p-5 shadow-sm mb-6">
             <h2 className="font-bold text-gray-900 mb-3">Alarm Controls</h2>
-            <div className="flex gap-3">
+            <div className="grid grid-cols-3 gap-2">
               <button
                 onClick={() => void ack()}
                 disabled={!canAck}
-                className="flex-1 py-3 rounded-xl font-medium text-sm bg-gray-900 hover:bg-gray-800 active:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition flex items-center justify-center gap-2"
+                className="px-1 py-3 rounded-xl font-medium text-xs bg-gray-900 hover:bg-gray-800 active:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition flex flex-col items-center justify-center gap-1"
               >
-                {ackState.pending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
+                {ackState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Check className="w-5 h-5" />}
                 Acknowledge
               </button>
               <button
                 onClick={() => void mute()}
                 disabled={!canMute}
-                className="flex-1 py-3 rounded-xl font-medium text-sm bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition flex items-center justify-center gap-2"
+                className="px-1 py-3 rounded-xl font-medium text-xs bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition flex flex-col items-center justify-center gap-1"
               >
-                {muteState.pending ? <Loader2 className="w-4 h-4 animate-spin" /> : <BellOff className="w-4 h-4" />}
+                {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <BellOff className="w-5 h-5" />}
                 Mute Buzzer
               </button>
+              <button
+                onClick={() => void dismiss()}
+                disabled={!canDismiss}
+                className="px-1 py-3 rounded-xl font-medium text-xs bg-red-600 hover:bg-red-700 active:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-white transition flex flex-col items-center justify-center gap-1"
+              >
+                {dismissState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Flame className="w-5 h-5" />}
+                Dismiss Alarm
+              </button>
             </div>
+            <p className="text-xs text-gray-500 mt-3">If smoke or heat is still present, the alarm starts again after three new readings.</p>
             {ackState.error && <p className="text-sm text-red-600 mt-3">{ackState.error}</p>}
             {muteState.error && <p className="text-sm text-red-600 mt-3">{muteState.error}</p>}
+            {dismissState.error && <p className="text-sm text-red-600 mt-3">{dismissState.error}</p>}
             {muteState.confirmedAt && <p className="text-sm text-green-700 mt-3">Actuator reported a silenced buzzer ({formatTime(muteState.confirmedAt)}).</p>}
             {ackState.confirmedAt && <p className="text-sm text-green-700 mt-3">Acknowledged by the gateway ({formatTime(ackState.confirmedAt)}).</p>}
+            {dismissState.confirmedAt && <p className="text-sm text-green-700 mt-3">Alarm dismissed and detection re-armed ({formatTime(dismissState.confirmedAt)}).</p>}
             {snapshot.acknowledged && snapshot.ackAgoSec != null && (
               <p className="text-xs text-gray-500 mt-2">Acknowledged {formatAge(snapshot.ackAgoSec)}; the buzzer and LED stay on until the alarm clears or is muted.</p>
             )}

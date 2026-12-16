@@ -49,3 +49,17 @@ def test_simulator_credentials_and_invalid_command_acks(
         {"id": 7, "success": False, "error": "Invalid RPC command"},
         {"id": 8, "success": True, "buzzerStatus": False, "ledStatus": False},
     ]
+
+
+def test_simulator_dismiss_and_rearm():
+    state = {"buzzerStatus": True, "ledStatus": True, "fireStatus": "LOCAL_ALARM",
+             "muted": False, "dismissed": False}
+    def command(method, params):
+        return simulator.apply_command(state, json.dumps({"id": 1, "method": method, "params": params}).encode())
+    assert command("dismissAlarm", {})["success"] is True
+    assert state == {"buzzerStatus": False, "ledStatus": False, "fireStatus": "NORMAL",
+                     "muted": False, "dismissed": True}
+    command("dismissAlarm", {})
+    assert state["dismissed"] is True
+    command("setAlarm", {"buzzerStatus": True, "ledStatus": True})
+    assert state["dismissed"] is False

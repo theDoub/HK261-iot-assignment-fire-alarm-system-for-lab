@@ -75,10 +75,10 @@ All variables are defined in [.env.example](.env.example):
 | `NODE2_STATE_STALE_SEC` | `15` | Max age of Node 2 state used during reconciliation |
 | `RECONCILE_INTERVAL_SEC` | `3` | Desired-state check interval (also triggers when Node 2 comes online) |
 | `RPC_REPLY_TIMEOUT_SEC` | `4.0` | Board ACK timeout for relayed commands |
-| `GATEWAY_STATE_FILE` | `gateway/.gateway_state.json` | Persisted desired alarm revision and mute latch |
+| `GATEWAY_STATE_FILE` | `gateway/.gateway_state.json` | Persisted desired alarm revision, mute latch, and last dismissed revision |
 | `GATEWAY_API_HOST`, `GATEWAY_API_PORT` | `127.0.0.1`, `8000` | FastAPI HTTP bind address and port |
 | `GATEWAY_API_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Allowed browser origins (`*` is rejected) |
-| `GATEWAY_API_TOKEN` | *(empty)* | Required for HTTP pairing endpoints; when set, also protects `/api/ack` and `/api/mute` |
+| `GATEWAY_API_TOKEN` | *(empty)* | Required for HTTP pairing endpoints; when set, also protects `/api/ack`, `/api/mute`, and `/api/dismiss` |
 | `ENABLE_BACKEND_BRIDGE` | `false` | Enables optional alert/suppression sync with the Spring Boot backend (`be/`) |
 | `BACKEND_URL`, `BACKEND_EMAIL`, `BACKEND_PASSWORD`, `BACKEND_DEVICE_ID` | *(empty)* | Spring Boot backend base URL, login credentials, and target device UUID |
 | `BACKEND_TIMEOUT_SEC`, `BACKEND_POLL_SEC`, `BACKEND_MUTE_WINDOW_SEC` | `2.0`, `3.0`, `3600` | Per-request timeout, suppression poll cadence, and max age of an active suppression |
@@ -113,10 +113,11 @@ Default base URL: `http://127.0.0.1:8000`
 | `GET /api/devices` | Child devices with `name`, `role`, `online`, and `lastSeenAgoSec` |
 | `POST /api/ack` | Records operator acknowledgment for the active alarm without altering outputs |
 | `POST /api/mute` | Queues `setBuzzer(false)` to Node 2 and latches mute for the active alarm (`queued: false` if local MQTT is down) |
+| `POST /api/dismiss` | Clears the alarm and re-arms detection on Node 2 and in the cloud (`queued: false` if local MQTT is down); a persisting fire alarms again after three new readings |
 | `GET /api/pairing` | Current ESP-NOW hello state, generation, and ACK progress (requires `GATEWAY_API_TOKEN`) |
 | `POST /api/pairing/{approve,rotate,confirm}` | Execute ESP-NOW pairing workflow over HTTP (requires `GATEWAY_API_TOKEN`) |
 
-- All `POST` requests must send `Content-Type: application/json` (otherwise `415`). An empty object `{}` is valid for `/api/ack` and `/api/mute`.
+- All `POST` requests must send `Content-Type: application/json` (otherwise `415`). An empty object `{}` is valid for `/api/ack`, `/api/mute`, and `/api/dismiss`.
 - Pairing endpoints return `403` when `GATEWAY_API_TOKEN` is unset, and `401` when `X-Gateway-Token` is missing or invalid.
 - Keep `GATEWAY_API_HOST=127.0.0.1` unless LAN access is required; if exposing on an isolated hotspot, set a strong `GATEWAY_API_TOKEN` and restrict `GATEWAY_API_CORS_ORIGINS`.
 
@@ -129,15 +130,18 @@ Default base URL: `http://127.0.0.1:8000`
 | Direction | Topic | Payload / Behavior |
 |---|---|---|
 | Node 1 → Gateway | `tele/lab_node1/SENSOR`, `tele/lab_node1/LWT` | Tasmota `SENSOR` JSON (`Temperature`, `Humidity`, `Fire.smoke` mV or `Fire.smokeFault`); retained `Online`/`Offline` |
-| Node 2 → Gateway | `lab/node2/state`, `lab/node2/ack`, `lab/node2/status` | Outputs, `fireStatus`, `muted`, `gatewayOnline`, `linkFault`, `sensorFault`; command ACKs; retained `online`/`offline` |
-| Gateway → Node 2 | `lab/actuator/cmd` | Non-retained QoS 0 `{"id","method","params"}` (`setAlarm` with optional `muted`, or `setBuzzer`), `< 512` bytes |
+| Node 2 → Gateway | `lab/node2/state`, `lab/node2/ack`, `lab/node2/status` | Outputs, `fireStatus`, `muted`, `dismissed`, `gatewayOnline`, `linkFault`, `sensorFault`; command ACKs; retained `online`/`offline` |
+| Gateway → Node 2 | `lab/actuator/cmd` | Non-retained QoS 0 `{"id","method","params"}` (`setAlarm` with optional `muted`, `setBuzzer`, or `dismissAlarm` with `{}`), `< 512` bytes |
 | Gateway → Node 2 | `lab/gateway/heartbeat` | Published every 5 s only while the CoreIOT connection is alive |
 
 ### CoreIOT Cloud Sync (`v1/gateway/*`)
 
+If CoreIOT clears the alarm while the gateway is down, the restored alarm remains until the next cloud command or a local mute. A local mute does not clear the LED; use Dismiss to clear the alarm and re-arm detection. Authoritative resync needs T12 to expose the alarm state, for example as a shared attribute.
+
 - **Sensor telemetry:** Sent every `TELEMETRY_INTERVAL_SEC` with fresh channels only (`temperature`, optional `humidity`, `smoke`, plus `sampleTs`). Stale or faulted channels are omitted rather than sending stale values. Attributes `smokeValid`, `tempValid`, `tempSensorFault`, and `node1Online` are published on `Fire_Sensor_Test`.
 - **Actuator state:** `buzzerStatus` and `ledStatus` telemetry plus `fireStatus`, `muted`, `gatewayOnline`, and `node2Online` attributes are published on `Fire_Actuator_Test`.
-- **Revisioned `setAlarm` & reconciliation:** Incoming cloud `setAlarm` commands carry an epoch-ms `revision`. Older revisions are rejected as stale (`stale: true`); repeated current revisions preserve any local mute latch; new revisions persist desired state to `GATEWAY_STATE_FILE`. When Node 2 reconnects or misses a command, the reconcile loop replays a single `setAlarm` including `muted: true` if muted.
+- **Dismissal telemetry:** `{"dismissedRevision": N}` alone on `Fire_Sensor_Test` when dismissing a revisioned alarm, and again on reconnect until the cloud sends a newer revision. It carries no readings or `sampleTs`. `dismissAlarm` (params `{}`) is relayed to Node 2 and answered from the board acknowledgment.
+- **Revisioned `setAlarm` & reconciliation:** Incoming cloud `setAlarm` commands carry an epoch-ms `revision`. Older revisions are rejected as stale (`stale: true`); an ON command at or below the last dismissed revision is answered `success: false, dismissed: true` and republishes the dismissal telemetry; repeated current revisions preserve any local mute latch; new revisions persist desired state to `GATEWAY_STATE_FILE`. When Node 2 reconnects or misses a command, the reconcile loop replays a single `setAlarm` including `muted: true` if muted.
 
 ---
 

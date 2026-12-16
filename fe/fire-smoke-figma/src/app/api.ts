@@ -35,7 +35,7 @@ export interface GatewayDeviceInfo {
   lastSeenAgoSec: number | null;
 }
 
-export interface MuteResult {
+export interface CommandResult {
   queued: boolean;
   cmdId: string;
   method: string;
@@ -118,8 +118,12 @@ export function acknowledge(): Promise<{ acknowledged: boolean; ackAgoSec: numbe
   return call('/api/ack', 'POST', 5000);
 }
 
-export function muteBuzzer(): Promise<MuteResult> {
+export function muteBuzzer(): Promise<CommandResult> {
   return call('/api/mute', 'POST', 10000);
+}
+
+export function dismissAlarm(): Promise<CommandResult> {
+  return call('/api/dismiss', 'POST', 10000);
 }
 
 export type PairingStation = 'node1' | 'node2';

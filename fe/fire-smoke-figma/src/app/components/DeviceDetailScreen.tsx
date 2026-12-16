@@ -1,7 +1,7 @@
 import { Link, useParams } from 'react-router';
 import { ArrowLeft, MapPin, Wifi, WifiOff, AlertTriangle, BellOff, Flame, Droplets, Thermometer, Volume2, Sun, Check, Loader2, Wind } from 'lucide-react';
 import { STALE_AFTER_SEC } from '../api';
-import { formatAge, formatSmoke, formatTime, incidentAlarmActive, useSession } from '../session';
+import { formatAge, formatSmoke, formatTime, incidentAlarmActive, physicalAlarm, useSession } from '../session';
 
 const ROLE_TEXT = {
   sensor: 'YoloUNO #1 · Tasmota · AM2301B temperature & humidity · SEN0570 smoke (mV)',
@@ -10,7 +10,7 @@ const ROLE_TEXT = {
 
 export default function DeviceDetailScreen() {
   const { id } = useParams();
-  const { snapshot, devices, alerts, muteState, ackState, ack, mute } = useSession();
+  const { snapshot, devices, alerts, muteState, dismissState, ackState, ack, mute, dismiss } = useSession();
   const device = devices.find(d => d.id === id);
 
   if (!device) {
@@ -25,6 +25,8 @@ export default function DeviceDetailScreen() {
   const sensor = device.role === 'sensor';
   const alarmActive = incidentAlarmActive(snapshot);
   const node2 = snapshot?.node2;
+  const anyPending = ackState.pending || muteState.pending || dismissState.pending;
+  const canDismiss = !!node2?.online && physicalAlarm(snapshot) && !anyPending;
   const deviceAlerts = alerts.filter(a => a.deviceId === device.id).slice(0, 3);
   const fresh = device.readiness === 'fresh';
 
@@ -110,28 +112,39 @@ export default function DeviceDetailScreen() {
         {node2 && !sensor && (
           <div className="bg-white rounded-xl p-5 shadow-sm mb-6">
             <h2 className="font-bold text-gray-900 mb-3">Alarm Controls</h2>
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-3 gap-2">
               <button
                 onClick={() => void ack()}
-                disabled={!alarmActive || ackState.pending || muteState.pending}
-                className="py-3.5 rounded-xl font-medium bg-gray-900 hover:bg-gray-800 active:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-all transform active:scale-95 flex items-center justify-center gap-2"
+                disabled={!alarmActive || anyPending}
+                className="px-1 py-3 rounded-xl font-medium text-xs bg-gray-900 hover:bg-gray-800 active:bg-gray-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-all transform active:scale-95 flex flex-col items-center justify-center gap-1"
               >
                 {ackState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Check className="w-5 h-5" />}
                 Acknowledge
               </button>
               <button
                 onClick={() => void mute()}
-                disabled={!alarmActive || ackState.pending || muteState.pending}
-                className="py-3.5 rounded-xl font-medium bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-all transform active:scale-95 flex items-center justify-center gap-2"
+                disabled={!alarmActive || anyPending}
+                className="px-1 py-3 rounded-xl font-medium text-xs bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-all transform active:scale-95 flex flex-col items-center justify-center gap-1"
               >
                 {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <BellOff className="w-5 h-5" />}
                 Mute Buzzer
               </button>
+              <button
+                onClick={() => void dismiss()}
+                disabled={!canDismiss}
+                className="px-1 py-3 rounded-xl font-medium text-xs bg-red-600 hover:bg-red-700 active:bg-red-800 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-all transform active:scale-95 flex flex-col items-center justify-center gap-1"
+              >
+                {dismissState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Flame className="w-5 h-5" />}
+                Dismiss Alarm
+              </button>
             </div>
+            <p className="text-xs text-gray-500 mt-3">If smoke or heat is still present, the alarm starts again after three new readings.</p>
             {ackState.error && <p className="text-sm text-red-600 mt-3">{ackState.error}</p>}
             {muteState.error && <p className="text-sm text-red-600 mt-3">{muteState.error}</p>}
+            {dismissState.error && <p className="text-sm text-red-600 mt-3">{dismissState.error}</p>}
             {muteState.confirmedAt && <p className="text-sm text-green-700 mt-3">Buzzer silenced and confirmed by the board ({formatTime(muteState.confirmedAt)}).</p>}
             {ackState.confirmedAt && <p className="text-sm text-green-700 mt-3">Acknowledged ({formatTime(ackState.confirmedAt)}); outputs are unchanged.</p>}
+            {dismissState.confirmedAt && <p className="text-sm text-green-700 mt-3">Alarm dismissed and detection re-armed ({formatTime(dismissState.confirmedAt)}).</p>}
             <p className="text-xs text-gray-500 mt-3">
               Mute is confirmed only when YoloUNO #2 reports <span className="font-medium">buzzerStatus=false</span>; LED stays on while the alarm is active.
             </p>

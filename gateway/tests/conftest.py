@@ -118,10 +118,11 @@ class Harness:
             payload.update(TempUnit="C", AHT2X={"Temperature": temp, "Humidity": 55.0})
         self.local.receive(TOPIC_NODE1_SENSOR, payload)
 
-    def node2(self, buzzer=False, led=False, muted=False, status=None):
+    def node2(self, buzzer=False, led=False, muted=False, status=None, dismissed=False):
         self.local.receive(TOPIC_NODE2_STATE, {
             "buzzerStatus": buzzer, "ledStatus": led, "muted": muted,
             "fireStatus": status or ("FIRE_ALARM" if buzzer or led else "NORMAL"), "gatewayOnline": True,
+            "dismissed": dismissed,
         })
 
     def presence(self, online):

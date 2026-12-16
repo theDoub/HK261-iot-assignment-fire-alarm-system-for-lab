@@ -807,8 +807,83 @@ void test_time_wrap_is_handled() {
   TEST_ASSERT_FALSE(r.logic.gatewayOnline(heartbeat + 15001));
 }
 
+void test_dismiss_sources_and_repeated_dismissal() {
+  for (int source = 0; source < 4; source++) {
+    Rig r;
+    if (source != 1) r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,\"ledStatus\":true}}");
+    if (source == 1 || source == 2) raiseLocalAlarm(r);
+    if (source == 3) r.logic.mute();
+    const bool online = r.logic.gatewayOnline(r.now);
+    const uint32_t rev = r.logic.revision();
+    TEST_ASSERT_EQUAL_STRING("{\"id\":9,\"success\":true,\"buzzerStatus\":false,\"ledStatus\":false}",
+                             r.ack("{\"id\":9,\"method\":\"dismissAlarm\",\"params\":{}}").c_str());
+    TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
+    TEST_ASSERT_TRUE(r.outputsAre(false, false));
+    TEST_ASSERT_FALSE(r.logic.muted());
+    TEST_ASSERT_TRUE(r.logic.dismissed());
+    TEST_ASSERT_EQUAL(online, r.logic.gatewayOnline(r.now));
+    TEST_ASSERT_EQUAL_UINT32(rev + 1, r.logic.revision());
+    r.logic.dismiss();
+    TEST_ASSERT_EQUAL_UINT32(rev + 1, r.logic.revision());
+    TEST_ASSERT_TRUE(r.logic.dismissed());
+  }
+}
+
+void test_dismiss_rearms_alarms() {
+  Rig r;
+  raiseLocalAlarm(r);
+  r.logic.dismiss();
+  r.cycle(HIGH, CFG.requiredCycles - 1);
+  TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
+  TEST_ASSERT_TRUE(r.logic.dismissed());
+  r.cycle(HIGH);
+  TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, r.logic.fireStatus());
+  TEST_ASSERT_TRUE(r.outputsAre(true, true));
+  TEST_ASSERT_FALSE(r.logic.dismissed());
+  r.logic.dismiss();
+  r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":false,\"ledStatus\":false}}");
+  TEST_ASSERT_TRUE(r.logic.dismissed());
+  r.ack("{\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":true,\"ledStatus\":true}}");
+  TEST_ASSERT_FALSE(r.logic.dismissed());
+  TEST_ASSERT_TRUE(r.outputsAre(true, true));
+  r.logic.dismiss();
+  r.ack("{\"method\":\"setBuzzer\",\"params\":true}");
+  TEST_ASSERT_FALSE(r.logic.dismissed());
+}
+
+void test_dismiss_without_alarm_preserves_highs() {
+  Rig r;
+  r.logic.refreshGateway(BOOT_MS + CFG.gatewayStaleMs + 1);
+  r.now = BOOT_MS + CFG.gatewayStaleMs + 2;
+  r.cycle(HIGH, CFG.requiredCycles - 1);
+  const uint32_t rev = r.logic.revision();
+  r.logic.dismiss();
+  TEST_ASSERT_EQUAL_UINT32(rev, r.logic.revision());
+  TEST_ASSERT_FALSE(r.logic.dismissed());
+  r.cycle(HIGH);
+  TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, r.logic.fireStatus());
+}
+
+void test_dismiss_params_require_object() {
+  Rig r;
+  const char* cases[] = {"{\"method\":\"dismissAlarm\"}",
+                         "{\"method\":\"dismissAlarm\",\"params\":null}",
+                         "{\"method\":\"dismissAlarm\",\"params\":true}",
+                         "{\"method\":\"dismissAlarm\",\"params\":[]}"};
+  for (const char* payload : cases) {
+    TEST_ASSERT_EQUAL_STRING("{\"id\":null,\"success\":false,\"error\":\"Invalid RPC command\"}", r.ack(payload).c_str());
+    TEST_ASSERT_FALSE(r.applied);
+  }
+  r.ack("{\"method\":\"dismissAlarm\",\"params\":{\"ignored\":true}}");
+  TEST_ASSERT_TRUE(r.applied);
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_dismiss_sources_and_repeated_dismissal);
+  RUN_TEST(test_dismiss_rearms_alarms);
+  RUN_TEST(test_dismiss_without_alarm_preserves_highs);
+  RUN_TEST(test_dismiss_params_require_object);
   RUN_TEST(test_boot_starts_off_and_online);
   RUN_TEST(test_status_names);
   RUN_TEST(test_set_alarm_applies_both_outputs);

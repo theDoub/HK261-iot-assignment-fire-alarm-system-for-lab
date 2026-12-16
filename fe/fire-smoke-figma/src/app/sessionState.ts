@@ -39,10 +39,12 @@ export interface Session {
   devices: GatewayDevice[];
   alerts: Alert[];
   muteState: ActionState;
+  dismissState: ActionState;
   ackState: ActionState;
   observedAt: number | null;
   ack: () => Promise<void>;
   mute: () => Promise<void>;
+  dismiss: () => Promise<void>;
 }
 
 export const IDLE_ACTION: ActionState = { pending: false, error: null, confirmedAt: null };
@@ -83,14 +85,22 @@ export function incidentAlarmActive(snapshot: GatewaySnapshot | null): boolean {
   return !!snapshot && !snapshot.acknowledged && physicalAlarm(snapshot) && snapshot.node2.online;
 }
 
-// A mute is confirmed only by a fresh, online board report that is newer than the command.
+// An action is confirmed only by a fresh, online board report that is newer than the command.
 // lastSeenAgoSec is a duration, so this is independent of the browser/gateway clock offset.
-export function mutedConfirmed(snapshot: GatewaySnapshot | null, issuedAt: number, receivedAt: number): boolean {
+function freshAfterCommand(snapshot: GatewaySnapshot | null, issuedAt: number, receivedAt: number): boolean {
   if (!snapshot) return false;
   const { node2 } = snapshot;
-  if (!node2.online || node2.buzzerStatus || node2.lastSeenAgoSec === null) return false;
+  if (!node2.online || node2.lastSeenAgoSec === null) return false;
   if (node2.lastSeenAgoSec > STALE_AFTER_SEC[NODE2_ID]) return false;
   return receivedAt - node2.lastSeenAgoSec * 1000 >= issuedAt;
+}
+
+export function mutedConfirmed(snapshot: GatewaySnapshot | null, issuedAt: number, receivedAt: number): boolean {
+  return freshAfterCommand(snapshot, issuedAt, receivedAt) && !snapshot!.node2.buzzerStatus;
+}
+
+export function dismissConfirmed(snapshot: GatewaySnapshot | null, issuedAt: number, receivedAt: number): boolean {
+  return freshAfterCommand(snapshot, issuedAt, receivedAt) && !physicalAlarm(snapshot);
 }
 
 export interface DeviceNames {

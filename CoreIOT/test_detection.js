@@ -601,4 +601,68 @@ for (const name of ['abnormalCount', 'normalCount', 'fireStatus', 'lastSampleTs'
   );
 }
 
+{
+  const engine = new RuleEngine();
+  let ts = BASE_TS;
+  for (let i = 0; i < 3; i += 1) feed(engine, { temperature: 47, smoke: 500 }, ts += STEP_MS);
+  const revision = engine.attributes.alarmRevision;
+  const before = () => JSON.stringify({ attributes: engine.attributes, alarm: engine.alarm,
+    rpcs: engine.rpcs, notifications: engine.notifications, restCalls: engine.restCalls,
+    clearCount: engine.clearCount });
+  for (const value of [revision - 1, revision + 1, 0, -1, String(revision), NaN, Infinity, -Infinity]) {
+    const snapshot = before();
+    engine.send({ dismissedRevision: value }, { ts: String(ts + 1) });
+    assert.equal(before(), snapshot, `invalid dismissal ${value} changed state`);
+  }
+  let snapshot = before();
+  engine.send({ dismissedRevision: revision }, { deviceName: 'Other', ts: String(ts + 1) });
+  assert.equal(before(), snapshot);
+  const lastSampleTs = engine.attributes.lastSampleTs;
+  const rpcCount = engine.rpcs.length;
+  engine.send({ dismissedRevision: revision }, { ts: String(ts + 1) });
+  assert.deepEqual(engine.attributes, { abnormalCount: 0, normalCount: 0, fireStatus: 'NORMAL',
+    lastSampleTs, alarmRevision: revision + 1, triggerTemp: false, triggerSmoke: false });
+  assert.equal(engine.clearCount, 1);
+  assert.equal(engine.lastClearedDetails.recoveryReason, 'Dismissed by operator');
+  assert.equal(engine.rpcs.length, rpcCount + 1);
+  assert.deepEqual(lastRpc(engine).params, { buzzerStatus: false, ledStatus: false, revision: revision + 1 });
+  snapshot = before();
+  engine.send({ dismissedRevision: revision });
+  engine.send({ dismissedRevision: revision + 1 });
+  assert.equal(before(), snapshot);
+  feed(engine, { temperature: 47, smoke: 500 }, ts += STEP_MS);
+  snapshot = before();
+  engine.send({ dismissedRevision: revision + 1 });
+  assert.equal(before(), snapshot);
+  feed(engine, { temperature: 47, smoke: 500 }, ts += STEP_MS);
+  assert.equal(engine.attributes.fireStatus, 'WARNING');
+  assert.equal(engine.notifications.length, 1);
+  assert.equal(engine.restCalls.length, 1);
+  feed(engine, { temperature: 47, smoke: 500 }, ts += STEP_MS);
+  assert.equal(engine.attributes.fireStatus, 'FIRE_ALARM');
+  assert.ok(engine.attributes.alarmRevision > revision + 1);
+  assert.equal(engine.notifications.length, 2);
+  assert.equal(engine.restCalls.length, 2);
+}
+
+{
+  const engine = new RuleEngine();
+  for (let i = 0; i < 3; i += 1) feed(engine, { temperature: 47 }, BASE_TS + i * STEP_MS);
+  const revision = engine.attributes.alarmRevision;
+  const oldAttributes = { ...engine.attributes };
+  engine.send({ dismissedRevision: revision }, { ts: String(revision + 1) });
+  engine.attributes = oldAttributes;
+  engine.alarm = { details: {} };
+  engine.send({ dismissedRevision: revision }, { ts: String(revision + 2) });
+  assert.equal(engine.attributes.fireStatus, 'NORMAL');
+  assert.equal(engine.clearCount, 2);
+}
+
+{
+  const engine = new RuleEngine();
+  for (let i = 0; i < 3; i += 1) feed(engine, { temperature: 47 }, BASE_TS + i * STEP_MS);
+  for (let i = 3; i < 6; i += 1) feed(engine, { temperature: 28 }, BASE_TS + i * STEP_MS);
+  assert.equal(engine.lastClearedDetails.recoveryReason, 'Sensor readings returned to normal');
+}
+
 console.log('test_detection.js: all rule chain checks passed');

@@ -41,7 +41,7 @@ constexpr unsigned long REBOOT_FLUSH_MS = 300;
 
 constexpr char JSON_CONTENT_TYPE[] = "application/json";
 // Room for the status document, the largest JSON the server sends.
-constexpr size_t STATUS_JSON_SIZE = 512;
+constexpr size_t STATUS_JSON_SIZE = 768;
 // Room for an ack whose id of MAX_ID_LENGTH bytes consists entirely of characters JSON escapes.
 constexpr size_t ACK_SIZE = 160;
 // The two cores: the safety task and the web task share the loop task's core, so a notification from
@@ -107,6 +107,7 @@ struct Snapshot {
   Outputs outputs;
   FireStatus fireStatus;
   bool muted;
+  bool dismissed;
   bool gatewayOnline;
   PeerHealth peer;
   uint32_t revision;
@@ -116,7 +117,7 @@ struct Snapshot {
 
 // The caller holds the state lock.
 Snapshot snapshotLocked() {
-  return {alarmLogic.outputs(), alarmLogic.fireStatus(), alarmLogic.muted(),
+  return {alarmLogic.outputs(), alarmLogic.fireStatus(), alarmLogic.muted(), alarmLogic.dismissed(),
           alarmLogic.gatewayOnline(millis()), peerSmoke.health(),
           alarmLogic.revision(), muteCount, mqttLinkUp};
 }
@@ -168,6 +169,7 @@ void addStateKeys(JsonDocument& doc, const Snapshot& state) {
   doc["ledStatus"] = state.outputs.led;
   doc["fireStatus"] = fireStatusName(state.fireStatus);
   doc["muted"] = state.muted;
+  doc["dismissed"] = state.dismissed;
   doc["gatewayOnline"] = state.gatewayOnline;
 }
 
@@ -193,7 +195,7 @@ void sendStatus(int code, const Snapshot& state) {
 // revision and mute are recorded only on success, so a state that failed to go out is published
 // again. Runs in the MQTT task only.
 bool publishState(const Snapshot& state) {
-  char buf[256];  // Seven fixed keys, booleans and bounded enum names; no user strings.
+  char buf[256];  // Eight fixed keys, booleans and bounded enum names; no user strings.
   size_t len;
   {
     JsonDocument doc;
@@ -406,6 +408,19 @@ void routeMute() {
   sendStatus(200, takeSnapshot());
 }
 
+void routeDismiss() {
+  if (server.method() != HTTP_POST) return rejectMethod("POST");
+  if (!acceptJsonPost()) return;
+  {
+    StateLock lock;
+    selfTestActive = false;
+    alarmLogic.dismiss();
+  }
+  wakeSafetyTask();
+  if (mqttTaskHandle != nullptr) xTaskNotifyGive(mqttTaskHandle);
+  sendStatus(200, takeSnapshot());
+}
+
 // Starts the self-test and reports false when an alarm is active.
 bool startSelfTest() {
   StateLock lock;
@@ -535,6 +550,7 @@ void registerRoutes() {
     server.on("/", HTTP_ANY, routeRoot);
     server.on("/api/status", HTTP_ANY, routeStatus);
     server.on("/api/mute", HTTP_ANY, routeMute);
+    server.on("/api/dismiss", HTTP_ANY, routeDismiss);
     server.on("/api/test", HTTP_ANY, routeTest);
     server.on("/api/setup", HTTP_ANY, routeSetup);
   }

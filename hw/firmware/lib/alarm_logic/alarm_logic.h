@@ -36,6 +36,10 @@ class AlarmLogic {
   // so the mute is published even when no other value changes.
   void mute();
 
+  // Ends every active alarm and the mute. Counted smoke evidence restarts only when an alarm was
+  // active, so a stray dismiss cannot delay detection; smoke that persists raises a new alarm.
+  void dismiss();
+
   void onGatewayHeartbeat(uint32_t nowMs);
 
   // An interrupted stream breaks both evidence streaks without clearing any active alarm.
@@ -56,8 +60,11 @@ class AlarmLogic {
   Outputs outputs() const;
   FireStatus fireStatus() const;
   bool muted() const;
+  // True from the dismissal of an active alarm until the next alarm starts. It tells the gateway
+  // that the outputs are off because of a dismissal, not because the board restarted.
+  bool dismissed() const;
 
-  // Increases by one on every change to the outputs, the fire status, muted, or the gateway
+  // Increases by one on every change to the outputs, the fire status, muted, dismissed, or the gateway
   // online state last evaluated in refreshGateway, onSmokeCycle or onGatewayHeartbeat.
   // Consumers compare it with the last value they saw.
   uint32_t revision() const;
@@ -81,6 +88,7 @@ class AlarmLogic {
   bool localAlarm_ = false;
   bool muted_ = false;
   bool online_ = true;
+  bool dismissed_ = false;
 };
 
 // Parse before taking the safety lock. Only apply() touches shared state. The ack owns its
@@ -95,7 +103,8 @@ class AlarmCommand {
  private:
   JsonDocument ack_;
   bool valid_ = false;
-  bool isAlarm_ = false;
+  enum class Method { Invalid, SetAlarm, SetBuzzer, Dismiss };
+  Method method_ = Method::Invalid;
   bool buzzer_ = false;
   bool led_ = false;
   Muted muted_ = Muted::Keep;
@@ -111,4 +120,5 @@ inline FireStatus AlarmLogic::fireStatus() const {
   return FireStatus::Normal;
 }
 inline bool AlarmLogic::muted() const { return muted_; }
+inline bool AlarmLogic::dismissed() const { return dismissed_; }
 inline uint32_t AlarmLogic::revision() const { return revision_; }

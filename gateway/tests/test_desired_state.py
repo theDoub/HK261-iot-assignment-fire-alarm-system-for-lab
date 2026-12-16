@@ -46,3 +46,14 @@ def test_save_removes_temporary_file_and_keeps_old_state_when_replace_fails(tmp_
     assert path.read_text(encoding="utf-8") == before
     assert "Could not persist gateway state" in caplog.text
     assert list(tmp_path.glob("*.tmp")) == []
+
+
+def test_load_dismissed_revision_backwards_compatibility_and_invalid(tmp_path, caplog):
+    path = _previous_file(tmp_path)
+    assert DesiredAlarm.load(path).dismissed_revision == 0
+    path.write_text(json.dumps(dict(PREVIOUS, dismissedRevision=1)), encoding="utf-8")
+    assert DesiredAlarm.load(path).dismissed_revision == 1
+    for value in (True, -1, "1", None):
+        path.write_text(json.dumps(dict(PREVIOUS, dismissedRevision=value)), encoding="utf-8")
+        assert DesiredAlarm.load(path) == DesiredAlarm()
+    assert "Ignoring unreadable gateway state file" in caplog.text

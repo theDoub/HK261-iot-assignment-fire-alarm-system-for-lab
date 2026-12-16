@@ -1,16 +1,19 @@
 import { Link, useParams } from 'react-router';
-import { ArrowLeft, AlertTriangle, Eye, BellOff, Info, Loader2 } from 'lucide-react';
-import { formatSmoke, formatTime, incidentAlarmActive, useSession } from '../session';
+import { ArrowLeft, AlertTriangle, Eye, BellOff, Flame, Info, Loader2 } from 'lucide-react';
+import { formatSmoke, formatTime, incidentAlarmActive, physicalAlarm, useSession } from '../session';
 
 export default function AlertDetailScreen() {
   const { id } = useParams();
-  const { alerts, snapshot, ackState, muteState, ack, mute } = useSession();
+  const { alerts, snapshot, ackState, muteState, dismissState, ack, mute, dismiss } = useSession();
   const alert = alerts.find(a => a.id === id);
 
   if (!alert) {
     return (
       <div className="min-h-screen bg-gray-50 flex flex-col items-center justify-center gap-3">
-        <p className="text-gray-500">Alert not found</p>
+        <p className="text-gray-500">{dismissState.confirmedAt ? 'Alarm dismissed' : 'Alert not found'}</p>
+        {dismissState.confirmedAt && (
+          <p className="text-sm text-green-700">Alarm dismissed and detection re-armed ({formatTime(dismissState.confirmedAt)}).</p>
+        )}
         <Link to="/alerts" className="text-blue-600">Back to alerts</Link>
       </div>
     );
@@ -18,6 +21,9 @@ export default function AlertDetailScreen() {
 
   const high = alert.level === 'high';
   const alarmActive = incidentAlarmActive(snapshot);
+  const anyPending = ackState.pending || muteState.pending || dismissState.pending;
+  const showDismiss = !!snapshot && (physicalAlarm(snapshot) || !!dismissState.confirmedAt);
+  const canDismiss = !!snapshot?.node2.online && physicalAlarm(snapshot) && !anyPending;
 
   return (
     <div className="min-h-screen bg-gray-50">
@@ -72,8 +78,8 @@ export default function AlertDetailScreen() {
           <h3 className={`font-bold mb-2 ${high ? 'text-red-900' : 'text-orange-900'}`}>Recommended Action</h3>
           <p className={`text-sm ${high ? 'text-red-800' : 'text-orange-800'}`}>
             {high
-              ? 'A local alarm was reported. Mute the buzzer here and confirm on YoloUNO #2’s own page (/api/status) that buzzerStatus is false. Evacuate and call 114 if there is a real fire.'
-              : 'Clear the smoke source, ventilate the area and keep the page open until fireStatus returns to NORMAL.'}
+              ? 'Evacuate and call 114 if there is a real fire. Muting only silences the buzzer; once the area is safe, dismiss the alarm and confirm on YoloUNO #2’s own page (/api/status) that fireStatus is NORMAL.'
+              : 'Clear the smoke source and ventilate the area. Once the area is safe, dismiss the alarm to re-arm detection; if smoke or heat is still present, the alarm starts again after three new readings.'}
           </p>
         </div>
 
@@ -81,7 +87,7 @@ export default function AlertDetailScreen() {
           {alarmActive && (
             <button
               onClick={() => void ack()}
-              disabled={ackState.pending || muteState.pending}
+              disabled={anyPending}
               className="w-full bg-gray-900 hover:bg-gray-800 active:bg-gray-700 disabled:opacity-50 text-white py-3.5 rounded-xl font-medium shadow-sm hover:shadow-md transition-all transform active:scale-95 flex items-center justify-center gap-2"
             >
               {ackState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Eye className="w-5 h-5" />}
@@ -92,7 +98,7 @@ export default function AlertDetailScreen() {
           {alarmActive && (
             <button
               onClick={() => void mute()}
-              disabled={ackState.pending || muteState.pending}
+              disabled={anyPending}
               className="w-full bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 text-white py-3.5 rounded-xl font-medium shadow-sm hover:shadow-md transition-all transform active:scale-95 flex items-center justify-center gap-2"
             >
               {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <BellOff className="w-5 h-5" />}
@@ -100,10 +106,26 @@ export default function AlertDetailScreen() {
             </button>
           )}
 
+          {showDismiss && (
+            <button
+              onClick={() => void dismiss()}
+              disabled={!canDismiss}
+              className="w-full bg-red-600 hover:bg-red-700 active:bg-red-800 disabled:opacity-50 text-white py-3.5 rounded-xl font-medium shadow-sm hover:shadow-md transition-all transform active:scale-95 flex items-center justify-center gap-2"
+            >
+              {dismissState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <Flame className="w-5 h-5" />}
+              Dismiss Alarm
+            </button>
+          )}
+
+          {showDismiss && (
+            <p className="text-xs text-gray-500 px-1">If smoke or heat is still present, the alarm starts again after three new readings.</p>
+          )}
           {ackState.error && <p className="text-sm text-red-600 px-1">{ackState.error}</p>}
           {muteState.error && <p className="text-sm text-red-600 px-1">{muteState.error}</p>}
+          {dismissState.error && <p className="text-sm text-red-600 px-1">{dismissState.error}</p>}
           {ackState.confirmedAt && <p className="text-sm text-green-700 px-1">Acknowledged at {formatTime(ackState.confirmedAt)}.</p>}
           {muteState.confirmedAt && <p className="text-sm text-green-700 px-1">Buzzer silenced, confirmed by the board at {formatTime(muteState.confirmedAt)}.</p>}
+          {dismissState.confirmedAt && <p className="text-sm text-green-700 px-1">Alarm dismissed and detection re-armed ({formatTime(dismissState.confirmedAt)}).</p>}
 
           <Link
             to={`/devices/${alert.deviceId}`}

@@ -174,6 +174,7 @@ class GatewayState:
                 (bool(params["buzzerStatus"]), bool(params["ledStatus"])),
                 self._desired.muted if repeat else bool(params.get("muted", False)),
                 revision if newer else self._desired.revision,
+                self._desired.dismissed_revision,
             )
             if target != self._desired:
                 self._set_desired(self._desired.save(
@@ -181,6 +182,28 @@ class GatewayState:
                 ))
             self._clear_ack_if_inactive()
             return before != (target.alarm, target.muted)
+
+    def apply_local_dismissal(self) -> bool:
+        """End the desired alarm and report whether one was active."""
+        with self._lock:
+            if self._desired.active:
+                self._set_desired(self._desired.save(
+                    self._config.state_file, alarm=(False, False), muted=False,
+                    dismissed_revision=self._desired.revision,
+                ))
+                self._clear_ack_if_inactive()
+                return True
+            return False
+
+    def outstanding_dismissal(self) -> int:
+        """Dismissed revision the cloud has not replaced with a newer one yet, or 0."""
+        with self._lock:
+            desired = self._desired
+            return desired.dismissed_revision if desired.dismissed_revision == desired.revision else 0
+
+    def is_dismissed_revision(self, revision: Any) -> bool:
+        with self._lock:
+            return is_valid_revision(revision) and revision <= self._desired.dismissed_revision
 
     def apply_local_mute(self) -> None:
         """Mute a fully active alarm, keeping its LED intent."""

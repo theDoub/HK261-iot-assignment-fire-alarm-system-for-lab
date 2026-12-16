@@ -45,6 +45,7 @@ button:disabled{opacity:.5}
 </dl>
 <div class="row">
 <button id="mute">Mute Buzzer</button>
+<button id="dismiss">Dismiss Alarm</button>
 <button id="test">Test Buzzer/LED (2s)</button>
 <button id="reconfig">Reconfigure (AP mode)</button>
 </div>
@@ -126,6 +127,7 @@ async function post(path, body, done) {
 }
 
 $("mute").onclick = () => post("/api/mute", {}, "Buzzer muted");
+$("dismiss").onclick = () => post("/api/dismiss", {}, "Alarm dismissed; detection re-armed");
 $("test").onclick = () => post("/api/test", {}, "Testing buzzer and LED for 2 s");
 $("reconfig").onclick = () => {
   if (confirm("Open setup Wi-Fi? Node 2 will stop receiving alarms until you switch back to Production.")) {

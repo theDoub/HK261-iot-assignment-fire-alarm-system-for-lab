@@ -45,6 +45,7 @@ class GatewayService:
         # Serialize command sends, ACKs and state observations across both MQTT loops and HTTP.
         self._lock = threading.Lock()
         self._pending: dict[str, PendingCommand] = {}
+        self._previous_node2: Node2State | None = None
         self._stop_event = threading.Event()
         self._bg_thread = threading.Thread(target=self._background_loop, daemon=True)
         now = clock()
@@ -66,6 +67,14 @@ class GatewayService:
 
     def _handle_actuator_state(self, report: Node2State) -> None:
         with self._lock:
+            self._expire_pending(self._clock())
+            # Only the first report with the flag is a dismissal made on the board page. The flag stays set
+            # until the next alarm starts, so a later report may predate a new alarm still being delivered.
+            edge = report.dismissed and (self._previous_node2 is None or not self._previous_node2.dismissed)
+            self._previous_node2 = report
+            if (edge and not any(pending.sent for pending in self._pending.values())
+                    and self.state.apply_local_dismissal()):
+                self._publish_dismissal()
             self.state.update_node2_state(report)
             self.coreiot.publish_telemetry(
                 self.config.actuator_device_name,
@@ -84,6 +93,8 @@ class GatewayService:
 
     def _on_cloud_ready(self) -> None:
         self._publish_health()
+        with self._lock:
+            self._publish_dismissal()
         # The cloud may have cleared or muted while this gateway was offline.
         self._reconcile(self._clock())
 
@@ -116,14 +127,39 @@ class GatewayService:
             cmd_id, sent = self._send("setBuzzer", False)
         return {"queued": sent, "cmdId": cmd_id, "method": "setBuzzer", "params": False}
 
+    def _publish_dismissal(self, revision: int | None = None) -> None:
+        revision = self.state.outstanding_dismissal() if revision is None else revision
+        if revision:
+            self.coreiot.publish_telemetry(self.config.sensor_device_name, {"dismissedRevision": revision})
+
+    def dismiss(self) -> dict[str, object]:
+        with self._lock:
+            self.state.apply_local_dismissal()
+            cmd_id, sent = self._send("dismissAlarm", {})
+            self._publish_dismissal()
+        return {"queued": sent, "cmdId": cmd_id, "method": "dismissAlarm", "params": {}}
+
     def _request_command(self, method: str, params: Any, rpc_id: Any = None) -> tuple[str, bool]:
         """Apply a validated cloud command and answer a repeat without resending it."""
         with self._lock:
+            if method == "dismissAlarm":
+                self.state.apply_local_dismissal()
+                result = self._send(method, {}, rpc_id)
+                self._publish_dismissal()
+                return result
             if method != "setAlarm":
                 self.state.apply_cloud_command(method, params)
                 return self._send(method, params, rpc_id)
 
             revision = params.get("revision")
+            # Checked before the stale rule: the cloud is still in the dismissed alarm and cannot detect a new
+            # one until it processes the dismissal, so tell it again instead of only refusing the command.
+            if (params["buzzerStatus"] or params["ledStatus"]) and self.state.is_dismissed_revision(revision):
+                self._reply_repeat(rpc_id, {
+                    "success": False, "dismissed": True, "revision": revision, "error": "Alarm already dismissed",
+                })
+                self._publish_dismissal(revision)
+                return "", False
             if self.state.is_stale_revision(revision):
                 self._reply_repeat(rpc_id, {
                     "success": False, "stale": True, "revision": revision,
@@ -277,7 +313,7 @@ def main() -> None:
     load_dotenv()
     config = GatewayConfig.from_env()
     service = GatewayService(config)
-    app = create_app(service.state, config, service.mute, service.pairing)
+    app = create_app(service.state, config, service.mute, service.dismiss, service.pairing)
     service.start()
     try:
         uvicorn.run(app, host=config.api_host, port=config.api_port, log_level="info")

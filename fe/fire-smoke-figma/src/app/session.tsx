@@ -1,10 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { acknowledge, fetchDevices, fetchState, muteBuzzer, type GatewaySnapshot } from './api';
+import { acknowledge, dismissAlarm, fetchDevices, fetchState, muteBuzzer, type CommandResult, type GatewaySnapshot } from './api';
 import {
   IDLE_ACTION,
   deriveAlerts,
   physicalAlarm,
   mutedConfirmed,
+  dismissConfirmed,
   toDevices,
   type ActionState,
   type Alert,
@@ -51,6 +52,7 @@ export function GatewaySession({ children }: { children: ReactNode }) {
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [alerts, setAlerts] = useState<Alert[]>([]);
   const [muteState, setMuteState] = useState<ActionState>(IDLE_ACTION);
+  const [dismissState, setDismissState] = useState<ActionState>(IDLE_ACTION);
   const [ackState, setAckState] = useState<ActionState>(IDLE_ACTION);
   const [observedAt, setObservedAt] = useState<number | null>(null);
   const [names, setNames] = useState<DeviceNames>({});
@@ -68,8 +70,10 @@ export function GatewaySession({ children }: { children: ReactNode }) {
     if (!physicalAlarm(next)) {
       setAckState(s => (s.confirmedAt ? { ...s, confirmedAt: null } : s));
       setMuteState(s => (s.confirmedAt ? { ...s, confirmedAt: null } : s));
-    } else if (next.node2.buzzerStatus) {
-      setMuteState(s => (s.confirmedAt ? { ...s, confirmedAt: null } : s));
+    } else {
+      if (next.node2.buzzerStatus) setMuteState(s => (s.confirmedAt ? { ...s, confirmedAt: null } : s));
+      // A dismissal describes the NORMAL state, so it goes stale when a new physical alarm appears.
+      setDismissState(s => (s.confirmedAt ? { ...s, confirmedAt: null } : s));
     }
     const derived = deriveAlerts(next, alertsRef.current, incident.current, Date.now(), namesRef.current.actuator);
     alertsRef.current = derived.alerts;
@@ -137,29 +141,44 @@ export function GatewaySession({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  const mute = useCallback(async () => {
-    setMuteState({ pending: true, error: null, confirmedAt: null });
+  const runActuatorCommand = useCallback(async (
+    send: () => Promise<CommandResult>,
+    confirmed: (snapshot: GatewaySnapshot | null, issuedAt: number, receivedAt: number) => boolean,
+    timeoutMessage: string,
+    setState: (state: ActionState) => void,
+  ) => {
+    setState({ pending: true, error: null, confirmedAt: null });
     // Capture before the POST: a report from during the round trip is still newer than the command.
     const issuedAt = Date.now();
     try {
-      if (!(await muteBuzzer()).queued) throw new Error('Command was not sent: local MQTT is disconnected');
+      if (!(await send()).queued) throw new Error('Command was not sent: local MQTT is disconnected');
       // The POST only queues the command. Poll faster than the 2 s loop and accept only a fresh,
-      // online board report newer than the command; never infer a mute from silence or from offline data.
+      // online board report newer than the command; never infer success from silence or from offline data.
       const deadline = issuedAt + PHYSICAL_MUTE_TIMEOUT_MS;
       while (live.current && Date.now() < deadline) {
         const next = await refreshState();
         const receivedAt = Date.now();
-        if (mutedConfirmed(next, issuedAt, receivedAt)) {
-          setMuteState({ pending: false, error: null, confirmedAt: receivedAt });
+        if (confirmed(next, issuedAt, receivedAt)) {
+          setState({ pending: false, error: null, confirmedAt: receivedAt });
           return;
         }
         await delay(CONFIRM_POLL_MS);
       }
-      throw new Error('Actuator did not report a silenced buzzer');
+      throw new Error(timeoutMessage);
     } catch (error) {
-      setMuteState({ pending: false, error: (error as Error).message, confirmedAt: null });
+      setState({ pending: false, error: (error as Error).message, confirmedAt: null });
     }
   }, [refreshState]);
+
+  const mute = useCallback(
+    () => runActuatorCommand(muteBuzzer, mutedConfirmed, 'Actuator did not report a silenced buzzer', setMuteState),
+    [runActuatorCommand],
+  );
+
+  const dismiss = useCallback(
+    () => runActuatorCommand(dismissAlarm, dismissConfirmed, 'Actuator did not report a cleared alarm', setDismissState),
+    [runActuatorCommand],
+  );
 
   const value = useMemo<Session>(() => ({
     snapshot,
@@ -167,11 +186,13 @@ export function GatewaySession({ children }: { children: ReactNode }) {
     devices: toDevices(snapshot, names),
     alerts,
     muteState,
+    dismissState,
     ackState,
     observedAt,
     ack,
     mute,
-  }), [snapshot, names, connectionError, alerts, muteState, ackState, observedAt, ack, mute]);
+    dismiss,
+  }), [snapshot, names, connectionError, alerts, muteState, dismissState, ackState, observedAt, ack, mute, dismiss]);
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }

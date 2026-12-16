@@ -20,6 +20,8 @@ class DesiredAlarm:
     muted: bool = False
     # Last cloud setAlarm revision in epoch ms; older commands are stale and are never replayed.
     revision: int = 0
+    # Revision of the last dismissed alarm; the cloud may repeat it until it processes the dismissal.
+    dismissed_revision: int = 0
 
     @property
     def active(self) -> bool:
@@ -31,13 +33,15 @@ class DesiredAlarm:
             data = json.loads(path.read_text(encoding="utf-8"))
             alarm = data.get("alarm") if isinstance(data, dict) else None
             revision = data.get("revision", 0)
+            dismissed_revision = data.get("dismissedRevision", 0)
             if (not isinstance(alarm, list) or len(alarm) != 2
                     or not all(isinstance(output, bool) for output in alarm)
                     or not isinstance(data.get("muted"), bool)
                     or (data["muted"] and not any(alarm))
-                    or type(revision) is not int or revision < 0):
+                    or type(revision) is not int or revision < 0
+                    or type(dismissed_revision) is not int or dismissed_revision < 0):
                 raise ValueError("Invalid alarm, mute, or revision state")
-            return cls((alarm[0], alarm[1]), data["muted"], revision)
+            return cls((alarm[0], alarm[1]), data["muted"], revision, dismissed_revision)
         except FileNotFoundError:
             return cls()
         except (OSError, ValueError, RecursionError) as exc:
@@ -57,7 +61,7 @@ class DesiredAlarm:
                                     prefix=f"{path.name}.", suffix=".tmp", delete=False) as stream:
                 temporary = Path(stream.name)
                 json.dump({"alarm": persisted.alarm, "muted": persisted.muted,
-                           "revision": persisted.revision}, stream)
+                           "revision": persisted.revision, "dismissedRevision": persisted.dismissed_revision}, stream)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, path)

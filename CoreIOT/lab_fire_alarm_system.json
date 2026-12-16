@@ -1909,7 +1909,7 @@
       "3de65afc-4b8c-e40c-b109-b0894034c78a": {
         "typeFullFqn": "system.control_widgets.rpcbutton",
         "type": "rpc",
-        "sizeX": 7,
+        "sizeX": 4,
         "sizeY": 3,
         "config": {
           "targetDeviceAliases": [],
@@ -1953,6 +1953,54 @@
         "row": 0,
         "col": 0,
         "id": "3de65afc-4b8c-e40c-b109-b0894034c78a"
+      },
+      "b44338cf-bc83-4c17-9f7b-d07a0ad0c3ac": {
+        "typeFullFqn": "system.control_widgets.rpcbutton",
+        "type": "rpc",
+        "sizeX": 3,
+        "sizeY": 3,
+        "config": {
+          "targetDeviceAliases": [],
+          "showTitle": false,
+          "backgroundColor": "#e6e7e8",
+          "color": "rgba(0, 0, 0, 0.87)",
+          "padding": "0px",
+          "settings": {
+            "title": "Reset Fire Alarm",
+            "buttonText": "Dismiss Alarm",
+            "oneWayElseTwoWay": false,
+            "methodName": "dismissAlarm",
+            "methodParams": "{}",
+            "requestTimeout": 10000,
+            "showError": true,
+            "requestPersistent": false,
+            "persistentPollingInterval": 5000,
+            "styleButton": {
+              "isRaised": true,
+              "isPrimary": false,
+              "bgColor": "#DC2626",
+              "textColor": "#FFFFFF"
+            }
+          },
+          "title": "RPC Button",
+          "dropShadow": true,
+          "enableFullscreen": false,
+          "widgetStyle": {},
+          "titleStyle": {
+            "fontSize": "16px",
+            "fontWeight": 400
+          },
+          "showLegend": false,
+          "actions": {},
+          "datasources": [],
+          "targetDevice": {
+            "type": "entity",
+            "entityAliasId": "a1000000-0000-4000-8000-000000000002"
+          }
+        },
+        "row": 0,
+        "col": 0,
+        "id": "b44338cf-bc83-4c17-9f7b-d07a0ad0c3ac"
       },
       "1c50b6d8-4e3a-5f51-9b02-000000000003": {
         "typeFullFqn": "system.cards.value_card",
@@ -3286,10 +3334,16 @@
                 "col": 14
               },
               "3de65afc-4b8c-e40c-b109-b0894034c78a": {
-                "sizeX": 7,
+                "sizeX": 4,
                 "sizeY": 3,
                 "row": 0,
                 "col": 17
+              },
+              "b44338cf-bc83-4c17-9f7b-d07a0ad0c3ac": {
+                "sizeX": 3,
+                "sizeY": 3,
+                "row": 0,
+                "col": 21
               },
               "1c50b6d8-4e3a-5f51-9b02-000000000003": {
                 "sizeX": 3,

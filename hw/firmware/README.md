@@ -111,8 +111,8 @@ Copy [include/secrets.example.h](include/secrets.example.h) to `include/secrets.
 
 | Direction | Topic | QoS / Retain | Payload |
 |---|---|---|---|
-| Publish | `lab/node2/state` | QoS 0, non-retained | `{"linkFault":false,"sensorFault":null,"buzzerStatus":false,"ledStatus":false,"fireStatus":"NORMAL","muted":false,"gatewayOnline":true}` |
-| Subscribe | `lab/actuator/cmd` | QoS 1 | `{"id":17,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true,"muted":false}}` or `{"id":18,"method":"setBuzzer","params":false}` |
+| Publish | `lab/node2/state` | QoS 0, non-retained | `{"linkFault":false,"sensorFault":null,"buzzerStatus":false,"ledStatus":false,"fireStatus":"NORMAL","muted":false,"dismissed":false,"gatewayOnline":true}` |
+| Subscribe | `lab/actuator/cmd` | QoS 1 | `{"id":17,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true,"muted":false}}` or `{"id":18,"method":"setBuzzer","params":false}` or `{"id":19,"method":"dismissAlarm","params":{}}` |
 | Publish | `lab/node2/ack` | QoS 0, non-retained | `{"id":17,"success":true,"buzzerStatus":true,"ledStatus":true}` |
 | Subscribe | `lab/gateway/heartbeat` | QoS 0 | Any payload (arrival refreshes gateway timer) |
 | Publish (LWT) | `lab/node2/status` | QoS 0, **retained** | `online` on connect, `offline` on disconnect |
@@ -122,6 +122,7 @@ Copy [include/secrets.example.h](include/secrets.example.h) to `include/secrets.
 - Publish commands **non-retained**.
 - `id` must be a 64-bit integer or a 1–32 printable ASCII string (explicit `"id": null` is rejected).
 - `setAlarm` accepts optional boolean `muted` to set outputs and mute state atomically.
+- `dismissAlarm` accepts an object `params` (contents ignored). It clears cloud and local alarms and mute; when an alarm was active it resets both smoke counters and sets `dismissed` until the next alarm starts. With no active alarm the counters are unchanged.
 - On success, Node 2 publishes `lab/node2/state` first and emits `lab/node2/ack` only if the state publish succeeds.
 
 ---
@@ -133,9 +134,10 @@ All `POST` requests require `Content-Type: application/json`.
 ### Production Mode
 | Endpoint | Description |
 |---|---|
-| `GET /` | Self-contained HTML status page (polls `/api/status` every 2 s; Mute, Self-Test, Reconfigure) |
-| `GET /api/status` | JSON status (`linkFault`, `sensorFault`, `buzzerStatus`, `ledStatus`, `fireStatus`, `muted`, `gatewayOnline`, `mqttConnected`, `mqttHost`, `ip`, `rssi`, `uptimeS`) |
+| `GET /` | Self-contained HTML status page (polls `/api/status` every 2 s; Mute, Dismiss, Self-Test, Reconfigure) |
+| `GET /api/status` | JSON status (`linkFault`, `sensorFault`, `buzzerStatus`, `ledStatus`, `fireStatus`, `muted`, `dismissed`, `gatewayOnline`, `mqttConnected`, `mqttHost`, `ip`, `rssi`, `uptimeS`) |
 | `POST /api/mute` | Latches mute during an active alarm, cancels any self-test, and wakes MQTT publish |
+| `POST /api/dismiss` | Clears cloud and local alarms and mute, resets both smoke counters when an alarm was active, cancels any self-test, and publishes the changed state |
 | `POST /api/test` | Runs a 2 s buzzer + LED self-test when `fireStatus` is `NORMAL` (returns `409` if alarm active) |
 | `POST /api/setup` | Sets NVS `force` flag and reboots into Setup AP mode |
 
@@ -163,8 +165,14 @@ mosquitto_pub -h 127.0.0.1 -p 8883 --cafile gateway/tls/broker.crt --insecure \
   -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 \
   -m '{"id":1,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true}}'
 
+# Dismiss via MQTT (clears the alarm and re-arms detection)
+mosquitto_pub -h 127.0.0.1 -p 8883 --cafile gateway/tls/broker.crt --insecure \
+  -u gateway -P "$GATEWAY_MQTT_PASSWORD" -t lab/actuator/cmd -q 1 \
+  -m '{"id":4,"method":"dismissAlarm","params":{}}'
+
 # Mute via on-device HTTP API
 curl -s -X POST -H 'Content-Type: application/json' -d '{}' "http://$BOARD_IP/api/mute"
+curl -s -X POST -H 'Content-Type: application/json' -d '{}' "http://$BOARD_IP/api/dismiss"
 ```
 
 Common MQTT CONNACK errors in serial logs: state `4` means wrong username/password; state `5` means unauthorized login.

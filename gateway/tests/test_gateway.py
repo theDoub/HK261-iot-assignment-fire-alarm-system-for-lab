@@ -128,3 +128,13 @@ def test_validate_rpc_command_accepts_legacy_muted_and_revision() -> None:
     assert validate_rpc_command(
         "setAlarm", {"buzzerStatus": True, "ledStatus": False, "muted": "yes"},
     )[0] is False
+
+
+def test_dismiss_command_and_board_flag():
+    assert validate_rpc_command("dismissAlarm", {}) == (True, None)
+    assert validate_rpc_command("dismissAlarm", False)[0] is False
+    state = {"buzzerStatus": False, "ledStatus": False, "fireStatus": "NORMAL",
+             "muted": False, "gatewayOnline": True}
+    assert parse_node2_state(json.dumps(dict(state, dismissed=True))).dismissed is True
+    assert parse_node2_state(json.dumps(dict(state, dismissed=1))).dismissed is False
+    assert parse_node2_state(json.dumps(state)).dismissed is False

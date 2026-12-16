@@ -183,6 +183,21 @@ assert.equal(muteButton.config.settings.oneWayElseTwoWay, false);
 assert.ok(muteButton.config.settings.requestTimeout >= 5000,
   'Mute Buzzer timeout must leave room for the gateway ACK deadline');
 
+const dismissButton = Object.values(widgets).find(
+  (widget) => widget.config.settings && widget.config.settings.buttonText === 'Dismiss Alarm',
+);
+assert.ok(dismissButton);
+assert.equal(dismissButton.typeFullFqn, 'system.control_widgets.rpcbutton');
+assert.equal(aliasDevice(dismissButton.config.targetDevice.entityAliasId), ACTUATOR);
+assert.equal(dismissButton.config.settings.title, 'Reset Fire Alarm');
+assert.equal(dismissButton.config.settings.methodName, 'dismissAlarm');
+assert.equal(dismissButton.config.settings.methodParams, '{}');
+assert.equal(dismissButton.config.settings.oneWayElseTwoWay, false);
+assert.equal(dismissButton.config.settings.requestTimeout, 10000);
+assert.equal(dismissButton.config.settings.styleButton.bgColor, '#DC2626');
+assert.deepEqual(layout[muteButton.id], { sizeX: 4, sizeY: 3, row: 0, col: 17 });
+assert.deepEqual(layout[dismissButton.id], { sizeX: 3, sizeY: 3, row: 0, col: 21 });
+
 // --- Alarm table keeps acknowledging instead of clearing ---------------------
 const alarms = Object.values(widgets).find(
   (widget) => widget.typeFullFqn === 'system.alarm_widgets.alarms_table',

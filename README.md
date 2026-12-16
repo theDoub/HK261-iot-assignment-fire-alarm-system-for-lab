@@ -189,7 +189,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173`. In **Settings**, confirm the API origin is `http://127.0.0.1:8000` (and enter **X-Gateway-Token** if you configured `GATEWAY_API_TOKEN` in `gateway/.env`).
+Open `http://localhost:5173`. In **Settings**, confirm the API origin is `http://127.0.0.1:8000` (and enter **X-Gateway-Token** if you configured `GATEWAY_API_TOKEN` in `gateway/.env`). The dashboard polls every two seconds. **Ack** records acknowledgment; **Mute** requests that Node 2 silence the buzzer while the alarm stays active; **Dismiss** ends the alarm on the board, gateway and CoreIOT and re-arms detection. A fire that persists alarms again after three new readings. See the [gateway API](gateway/README.md#local-http-api) and [CoreIOT guide](CoreIOT/README.md) for the command and reset details.
 
 ---
 

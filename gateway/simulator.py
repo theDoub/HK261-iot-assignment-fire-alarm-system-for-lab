@@ -42,11 +42,19 @@ def apply_command(state: dict[str, Any], payload: bytes) -> dict[str, Any]:
     if not id_ok or not valid:
         return {"id": cmd_id if id_ok else None, "success": False, "error": "Invalid RPC command"}
 
-    if method == "setAlarm":
+    if method == "dismissAlarm":
+        if state["fireStatus"] != "NORMAL":
+            state["dismissed"] = True
+        state.update(buzzerStatus=False, ledStatus=False, muted=False)
+    elif method == "setAlarm":
+        if params["buzzerStatus"] or params["ledStatus"]:
+            state["dismissed"] = False
         state["buzzerStatus"] = params["buzzerStatus"]
         state["ledStatus"] = params["ledStatus"]
         state["muted"] = params.get("muted", False)
     else:
+        if params:
+            state["dismissed"] = False
         state["muted"] = not params and state["fireStatus"] == "FIRE_ALARM"
         state["buzzerStatus"] = params
     buzzer, led = state["buzzerStatus"], state["ledStatus"]
@@ -75,6 +83,7 @@ def main() -> None:
         "fireStatus": "NORMAL",
         "muted": False,
         "gatewayOnline": True,
+        "dismissed": False,
     }
     last_heartbeat = time.monotonic()
 

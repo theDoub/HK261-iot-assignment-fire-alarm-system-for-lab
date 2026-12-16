@@ -25,6 +25,8 @@ def apply_command(state, request):
             revision = params['revision']
             if type(revision) is not int or revision <= 0:
                 return {'success': False, 'error': 'Invalid alarm revision'}
+            if (params['buzzerStatus'] or params['ledStatus']) and revision <= state.get('_dismissed_revision', 0):
+                return {'success': False, 'dismissed': True, 'revision': revision, 'error': 'Alarm already dismissed'}
             previous = state.get('_revision', 0)
             if revision < previous:
                 return {'success': False, 'stale': True, 'error': 'Stale revision ignored'}
@@ -33,6 +35,10 @@ def apply_command(state, request):
                 return {'success': True, **actuator_values(state)}
             state['_revision'] = revision
         state.update(actuator_values(params))
+    elif method == 'dismissAlarm' and isinstance(params, dict):
+        if state.get('_revision', 0):
+            state['_dismissed_revision'] = state['_revision']
+        state.update(buzzerStatus=False, ledStatus=False)
     elif method == 'setBuzzer' and type(params) is bool:
         state['buzzerStatus'] = params
     else:

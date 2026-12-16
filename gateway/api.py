@@ -19,6 +19,7 @@ def create_app(
     state: GatewayState,
     config: GatewayConfig,
     mute: Callable[[], dict[str, object]],
+    dismiss: Callable[[], dict[str, object]],
     pairing: Pairing,
 ) -> FastAPI:
     app = FastAPI(title="Lab Fire Alarm Local IoT Gateway", version="1.0.0")
@@ -106,6 +107,10 @@ def create_app(
     @app.post("/api/mute")
     def mute_buzzer(body: dict) -> dict[str, object]:
         return mute()
+
+    @app.post("/api/dismiss")
+    def dismiss_alarm(body: dict) -> dict[str, object]:
+        return dismiss()
 
     @app.get("/api/pairing")
     def get_pairing(request: Request):

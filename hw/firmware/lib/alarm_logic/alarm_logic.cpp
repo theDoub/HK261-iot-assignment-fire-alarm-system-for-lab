@@ -65,31 +65,34 @@ AlarmCommand::AlarmCommand(const char* payload, size_t len, size_t maxIdLength) 
   // risk, so only the decoded values are validated.
   const JsonString method = doc["method"].as<JsonString>();
   const JsonVariantConst params = doc["params"];
-  isAlarm_ = method == JsonString("setAlarm");
+  if (method == JsonString("setAlarm")) method_ = Method::SetAlarm;
+  else if (method == JsonString("setBuzzer")) method_ = Method::SetBuzzer;
+  else if (method == JsonString("dismissAlarm")) method_ = Method::Dismiss;
   const JsonVariantConst muted = params["muted"];
-  valid_ = idOk && (isAlarm_ ? params.is<JsonObjectConst>() &&
-                                   params["buzzerStatus"].is<bool>() &&
-                                   params["ledStatus"].is<bool>() &&
-                                   (muted.isUnbound() || muted.is<bool>())
-                             : method == JsonString("setBuzzer") && params.is<bool>());
+  valid_ = idOk && ((method_ == Method::SetAlarm && params.is<JsonObjectConst>() &&
+                     params["buzzerStatus"].is<bool>() && params["ledStatus"].is<bool>() &&
+                     (muted.isUnbound() || muted.is<bool>())) ||
+                    (method_ == Method::SetBuzzer && params.is<bool>()) ||
+                    (method_ == Method::Dismiss && params.is<JsonObjectConst>()));
   ack_["success"] = valid_;
   if (!valid_) {
     ack_["error"] = "Invalid RPC command";
     return;
   }
-  if (isAlarm_) {
+  if (method_ == Method::SetAlarm) {
     buzzer_ = params["buzzerStatus"].as<bool>();
     led_ = params["ledStatus"].as<bool>();
     if (!muted.isUnbound()) muted_ = muted.as<bool>() ? Muted::On : Muted::Off;
-  } else {
+  } else if (method_ == Method::SetBuzzer) {
     buzzer_ = params.as<bool>();
   }
 }
 
 bool AlarmCommand::apply(AlarmLogic& logic) const {
   if (!valid_) return false;
-  if (isAlarm_) logic.setAlarm(buzzer_, led_, muted_);
-  else logic.setBuzzer(buzzer_);
+  if (method_ == Method::SetAlarm) logic.setAlarm(buzzer_, led_, muted_);
+  else if (method_ == Method::SetBuzzer) logic.setBuzzer(buzzer_);
+  else logic.dismiss();
   return true;
 }
 
@@ -116,6 +119,7 @@ void AlarmLogic::startFallback() {
   if (!online_ && !localAlarm_ && highCount_ == cfg_.requiredCycles) {
     localAlarm_ = true;
     muted_ = false;
+    dismissed_ = false;
   }
 }
 
@@ -174,13 +178,14 @@ bool AlarmLogic::gatewayOnline(uint32_t) const { return online_; }
 uint8_t AlarmLogic::key() const {
   const Outputs o = outputs();
   return static_cast<uint8_t>(o.buzzer | (o.led << 1) | (muted_ << 2) | (online_ << 3) |
-                              (static_cast<int>(fireStatus()) << 4));
+                              (static_cast<int>(fireStatus()) << 4) | (dismissed_ << 6));
 }
 
 void AlarmLogic::setAlarm(bool buzzer, bool led, Muted mute) {
   const uint8_t before = key();
   cloudBuzzer_ = buzzer;
   cloudLed_ = led;
+  if (buzzer || led) dismissed_ = false;
   // A cloud clear cannot end a local episode or undo its mute during reconciliation.
   switch (mute) {
     case Muted::Keep:
@@ -201,11 +206,25 @@ void AlarmLogic::setBuzzer(bool on) {
   if (on) {
     cloudBuzzer_ = true;
     muted_ = false;
+    dismissed_ = false;
   } else {
     // The latch is read before cloudBuzzer_ clears, because it records silencing an active alarm.
     const bool alarmActive = fireStatus() != FireStatus::Normal;
     cloudBuzzer_ = false;
     muted_ = alarmActive;
   }
+  if (before != key()) revision_++;
+}
+
+void AlarmLogic::dismiss() {
+  const uint8_t before = key();
+  if (fireStatus() != FireStatus::Normal) {
+    interruptSmoke();
+    dismissed_ = true;
+  }
+  cloudBuzzer_ = false;
+  cloudLed_ = false;
+  localAlarm_ = false;
+  muted_ = false;
   if (before != key()) revision_++;
 }

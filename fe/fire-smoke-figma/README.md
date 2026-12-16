@@ -1,6 +1,6 @@
 # Local Web Dashboard (`fe/fire-smoke-figma/`)
 
-React + Vite web dashboard for the Lab Fire Alarm System's local gateway ([gateway/](../../gateway/README.md)). It displays live sensor telemetry, actuator state, device connectivity/freshness, and provides controls for alarm acknowledgment, buzzer muting, and ESP-NOW pairing.
+React + Vite web dashboard for the Lab Fire Alarm System's local gateway ([gateway/](../../gateway/README.md)). It displays live sensor telemetry, actuator state, device connectivity/freshness, and provides controls for alarm acknowledgment, buzzer muting, alarm dismissal, and ESP-NOW pairing.
 
 ---
 
@@ -11,7 +11,10 @@ React + Vite web dashboard for the Lab Fire Alarm System's local gateway ([gatew
 - **Freshness tracking:** Both nodes are marked stale after 15 s without a report (`STALE_AFTER_SEC` in `src/app/api.ts`), and stale values are visually muted. Polling runs serially every 2 s (single-flight); if the gateway becomes unreachable, old readings are cleared instead of shown as live.
 - **Acknowledge (`POST /api/ack`):** Records operator acknowledgment on the gateway without changing physical outputs. Resets when the alarm clears.
 - **Mute Buzzer (`POST /api/mute`):** Queues `setBuzzer(false)` to Node 2 and confirms by polling `/api/state` every 250 ms (up to 2 s) until Node 2 returns a fresh online report with `buzzerStatus: false`.
+- **Dismiss Alarm (`POST /api/dismiss`):** Resets the alarm to NORMAL and re-arms detection. Enabled while Node 2 reports a physical alarm and is online, even after the alarm was acknowledged or muted. Like mute, a `200` only means the gateway **queued** `dismissAlarm`; the UI polls every 250 ms for up to 2 s and confirms only on a fresh, online Node 2 report newer than the command with no physical alarm (normal `fireStatus`, buzzer and LED off, not muted), otherwise it shows “Actuator did not report a cleared alarm”. If smoke or heat is still present, the alarm starts again after three new readings.
 - **ESP-NOW Pairing (`Settings → ESP-NOW pairing`):** Reviews station MACs, approves initial pairing, rotates keys, and confirms delivery using the gateway's pairing API (requires `GATEWAY_API_TOKEN`).
+
+All three actions surface HTTP errors, a wrong/expired token (401), and an unreachable gateway as text on the page, and each button is disabled while any of them is pending. The mute and dismiss confirmation loops share that same in-flight request instead of racing it.
 
 ---
 

@@ -105,6 +105,7 @@ class GatewaySimulator:
             return
         with self.lock:
             result = handle_rpc(self.state, payload)
+            revision = self.state.get('_dismissed_revision')
         if result is None:
             return
         reply, changed = result
@@ -112,6 +113,9 @@ class GatewaySimulator:
         # Same order as the firmware: new state first, then the RPC reply.
         if changed:
             self._send_actuator_state()
+        if revision and ((changed and payload['data'].get('method') == 'dismissAlarm')
+                         or reply['data'].get('dismissed')):
+            self._publish(TELEMETRY_TOPIC, telemetry_message(SENSOR_DEVICE, {'dismissedRevision': revision}))
         self._publish(RPC_TOPIC, reply)
         print('RPC response:', reply, flush=True)
 

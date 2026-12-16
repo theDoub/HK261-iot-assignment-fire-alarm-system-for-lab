@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { incidentAlarmActive, mutedConfirmed, physicalAlarm, formatSmoke, formatAge, formatTime } from '../src/app/sessionState';
+import { incidentAlarmActive, mutedConfirmed, dismissConfirmed, physicalAlarm, deriveAlerts, formatSmoke, formatAge, formatTime } from '../src/app/sessionState';
 
 const base = {
   coreiotConnected: true,
@@ -48,6 +48,40 @@ test('mute needs a fresh online report newer than the command', () => {
   assert.equal(mutedConfirmed({ ...report(0.5), node2: { ...report(0.5).node2, online: false } }, issued, received), false);
   assert.equal(mutedConfirmed(snap({ buzzerStatus: true }), issued, received), false);
   assert.equal(mutedConfirmed(null, issued, received), false);
+});
+
+test('dismiss needs a fresh online normal report newer than the command', () => {
+  const issued = 100_000;
+  const received = 102_000;
+  const report = (secondsAgo: number) => snap({ lastSeenAgoSec: secondsAgo });
+  assert.equal(dismissConfirmed(report(0.5), issued, received), true);
+  assert.equal(dismissConfirmed(report(2.5), issued, received), false); // older than the command
+  assert.equal(dismissConfirmed(report(16), issued, received + 20_000), false); // stale
+  assert.equal(dismissConfirmed({ ...report(0.5), node2: { ...report(0.5).node2, online: false } }, issued, received), false);
+  assert.equal(dismissConfirmed(snap({ buzzerStatus: true }), issued, received), false);
+  assert.equal(dismissConfirmed(snap({ ledStatus: true }), issued, received), false);
+  assert.equal(dismissConfirmed(snap({ fireStatus: 'LOCAL_ALARM' }), issued, received), false);
+  assert.equal(dismissConfirmed(snap({ muted: true }), issued, received), false);
+  assert.equal(dismissConfirmed(null, issued, received), false);
+});
+
+test('dismissing resolves the alert and a new alarm creates a second alert', () => {
+  const started = 1_700_000_000_000;
+  const live = deriveAlerts(snap({ fireStatus: 'FIRE_ALARM', buzzerStatus: true }), [], null, started);
+  assert.equal(live.alerts.length, 1);
+
+  const dismissed = deriveAlerts(snap(), live.alerts, live.incident, started + 2000);
+  assert.equal(dismissed.alerts.length, 1);
+  assert.equal(dismissed.alerts[0].status, 'resolved');
+  assert.equal(dismissed.incident, null);
+
+  const again = deriveAlerts(snap({ fireStatus: 'FIRE_ALARM', buzzerStatus: true }), dismissed.alerts, dismissed.incident, started + 5000);
+  assert.equal(again.alerts.length, 2);
+  assert.equal(again.alerts[0].status, 'active');
+  assert.equal(again.alerts[0].startedAt, started + 5000);
+  assert.notEqual(again.alerts[0].id, dismissed.alerts[0].id);
+  assert.equal(again.alerts[1].id, dismissed.alerts[0].id);
+  assert.equal(again.alerts[1].status, 'resolved');
 });
 
 test('age formatting distinguishes never and elapsed', () => {

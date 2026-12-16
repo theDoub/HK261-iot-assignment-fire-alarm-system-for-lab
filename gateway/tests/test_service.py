@@ -203,7 +203,7 @@ def test_reconcile_on_online_uses_a_fresh_report(gateway):
 
 def test_gateway_restart_reloads_desired_alarm_and_mute(gateway, config):
     _muted_alarm(gateway)
-    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": True, "revision": 0}
+    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": True, "revision": 0, "dismissedRevision": 0}
     restored = Harness(config)
     restored.presence(True)
     restored.node2()
@@ -260,7 +260,7 @@ def test_buzzer_on_clears_mute_and_updates_desired_alarm(gateway, config):
     gateway.ack(gateway.commands[-1])
     gateway.rpc(3, "setBuzzer", True)
     gateway.ack(gateway.commands[-1])
-    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": False, "revision": 0}
+    assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": False, "revision": 0, "dismissedRevision": 0}
     gateway.node2()
     gateway.tick(3)
     assert len(gateway.commands) == 4
@@ -486,3 +486,100 @@ def test_repeat_with_differing_observation_reconciles_the_mute(gateway):
     gateway.rpc(3, "setAlarm", params)
     assert gateway.replies[3]["pending"] is True
     assert gateway.commands[-1]["params"] == {"buzzerStatus": True, "ledStatus": True, "muted": True}
+
+
+def test_dismiss_rpc_repeat_and_new_episode(gateway):
+    on = {"buzzerStatus": True, "ledStatus": True, "revision": 100}
+    gateway.rpc(1, "setAlarm", on)
+    gateway.node2(True, True)
+    gateway.ack(gateway.commands[-1], buzzerStatus=True, ledStatus=True)
+    gateway.rpc(2, "dismissAlarm", {"ignored": True})
+    dismiss = gateway.commands[-1]
+    assert dismiss["method"] == "dismissAlarm" and dismiss["params"] == {}
+    assert 2 not in gateway.replies
+    assert gateway.sensor_records[-1] == {"dismissedRevision": 100}
+    assert gateway.sensor_timestamps[-1] is None
+    gateway.node2(dismissed=True)
+    gateway.ack(dismiss, buzzerStatus=False, ledStatus=False)
+    assert gateway.replies[2] == {"success": True, "buzzerStatus": False, "ledStatus": False}
+    count = len(gateway.commands)
+    gateway.rpc(3, "setAlarm", on)
+    assert len(gateway.commands) == count
+    assert gateway.replies[3] == {"success": False, "dismissed": True, "revision": 100,
+                                   "error": "Alarm already dismissed"}
+    gateway.rpc(4, "setAlarm", dict(on, buzzerStatus=False, ledStatus=False, revision=101))
+    assert len(gateway.commands) == count
+    assert gateway.replies[4]["success"] is True
+    gateway.rpc(5, "setAlarm", on)
+    assert gateway.sensor_records[-1] == {"dismissedRevision": 100}
+    assert gateway.replies[5]["dismissed"] is True
+    gateway.rpc(6, "setAlarm", dict(on, revision=102))
+    assert gateway.commands[-1]["method"] == "setAlarm"
+    assert gateway.service.state.desired_outputs() == (True, True, False)
+
+
+def test_dismiss_rpc_timeout_and_empty_dismiss(gateway):
+    before = gateway.service.state.desired_outputs()
+    gateway.rpc(1, "dismissAlarm", {})
+    assert gateway.sensor_records == []
+    assert gateway.service.state.desired_outputs() == before
+    gateway.tick(5)
+    assert gateway.replies[1] == {"success": False, "error": "Actuator ACK timeout"}
+
+
+def test_board_dismissal_edge_and_reboot(gateway):
+    on = {"buzzerStatus": True, "ledStatus": True, "revision": 100}
+    gateway.rpc(1, "setAlarm", on)
+    gateway.node2(dismissed=True)
+    assert gateway.service.state.desired_outputs() == (True, True, False)
+    gateway.ack(gateway.commands[-1])
+    gateway.node2(dismissed=True)
+    assert gateway.service.state.desired_outputs() == (True, True, False)
+    gateway.node2(True, True, dismissed=False)
+    gateway.node2(dismissed=True)
+    assert gateway.service.state.desired_outputs() == (False, False, False)
+    assert gateway.sensor_records[-1] == {"dismissedRevision": 100}
+    gateway.rpc(2, "setAlarm", dict(on, revision=101))
+    gateway.ack(gateway.commands[-1])
+    count = len(gateway.sensor_records)
+    gateway.node2(dismissed=True)
+    assert len(gateway.sensor_records) == count
+    assert gateway.service.state.desired_outputs() == (True, True, False)
+    gateway.node2(dismissed=False)
+    gateway.tick(3)
+    assert gateway.commands[-1]["method"] == "setAlarm"
+    assert gateway.commands[-1]["params"]["buzzerStatus"] is True
+
+
+def test_dismiss_reconnect_and_local_offline_reconciliation(gateway):
+    gateway.rpc(1, "setAlarm", {"buzzerStatus": True, "ledStatus": True, "revision": 100})
+    gateway.ack(gateway.commands[-1])
+    gateway.node2(True, True)
+    gateway.cloud.disconnect()
+    gateway.local.disconnect()
+    result = gateway.service.dismiss()
+    assert result["queued"] is False
+    gateway.cloud.connect_ok()
+    assert gateway.sensor_records[-1] == {"dismissedRevision": 100}
+    gateway.local.connect_ok()
+    gateway.node2(True, True, status="LOCAL_ALARM")
+    gateway.presence(True)
+    count = len(gateway.commands)
+    gateway.tick(3)
+    assert len(gateway.commands) == count
+    gateway.node2(True, True, status="FIRE_ALARM")
+    gateway.tick(6)
+    assert gateway.commands[-1]["params"] == {"buzzerStatus": False, "ledStatus": False}
+
+
+def test_board_dismissal_on_first_report_after_restart(fake_mqtt, config):
+    from conftest import Harness
+    gateway = Harness(config)
+    gateway.rpc(1, "setAlarm", {"buzzerStatus": True, "ledStatus": True, "revision": 100})
+    restarted = Harness(config)
+    restarted.node2(dismissed=True)
+    assert restarted.service.state.desired_outputs() == (False, False, False)
+    assert restarted.sensor_records[-1] == {"dismissedRevision": 100}
+    again = Harness(config)
+    assert again.service.state.is_dismissed_revision(100)
+    assert again.sensor_records[-1] == {"dismissedRevision": 100}
