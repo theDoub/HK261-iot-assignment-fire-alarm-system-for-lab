@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <PubSubClient.h>
 #include <WiFi.h>
+#include <esp_mac.h>
 #include <esp_now.h>
 #include <esp_wifi.h>
 #include <freertos/semphr.h>
@@ -277,7 +278,12 @@ void peerBegin(uint8_t mac[6]) {
   WiFi.mode(WIFI_STA);
   WiFi.setSleep(false);
   esp_wifi_set_ps(WIFI_PS_NONE);
-  WiFi.macAddress(stationMac);
+  // Read the factory station MAC from eFuse. WiFi.macAddress() can return all zeros until the
+  // station interface finishes starting, and a zero MAC breaks the hello and the ESP-NOW filter.
+  if (esp_read_mac(stationMac, ESP_MAC_WIFI_STA) != ESP_OK) {
+    std::memset(stationMac, 0, sizeof stationMac);
+    Serial.println("pair: could not read the station MAC");
+  }
   std::memcpy(mac, stationMac, sizeof stationMac);
 
   const uint32_t now = millis();
