@@ -6,14 +6,10 @@
 // GPIO driving the MKE-M03 buzzer; confirm against hw/hardware_docs/pin_mapping.
 constexpr int BUZZER_PIN = 5;
 // GPIO driving the LED module on Grove D4-D3 (White/SIG wire = D3 = GPIO6).
-constexpr int LED_RING_PIN = 6;
+constexpr int ALARM_LED_PIN = 6;
 
-// Number of pixels on the WS2812 ring.
-constexpr int NUM_LEDS = 12;
 // Buzzer drive polarity: 1 for active-high modules, 0 for active-low ones.
 constexpr int BUZZER_ACTIVE_HIGH = 1;
-// Ring master brightness, 0-255, capped to keep current draw and heat down.
-constexpr int LED_BRIGHTNESS = 40;
 
 // Uncalibrated provisional local fallback threshold (mV). Do not deploy until both consumers use
 // the threshold measured on Board #1.
@@ -36,7 +32,7 @@ constexpr unsigned long CYCLE_INTERVAL_MS = 5000;
 constexpr int SAFETY_TASK_PRIORITY = 2;
 // Stack of the safety task in bytes.
 constexpr int SAFETY_TASK_STACK_BYTES = 4096;
-// Core the safety and ring tasks run on: the one the Arduino loop task runs on. Sharing the core
+// Core the safety task runs on: the one the Arduino loop task runs on. Sharing the core
 // lets the safety task take over as soon as a network task notifies it.
 constexpr int SAFETY_TASK_CORE = 1;
 // Priority of the MQTT task, which runs separately from the web and safety tasks. Broker, TLS and
@@ -53,12 +49,6 @@ constexpr int WEB_TASK_CORE = 1;
 // Longest sleep between two web-server polls and between two MQTT loop passes, in milliseconds. A
 // mute notification wakes the MQTT task sooner; polling keeps both off the CPU.
 constexpr unsigned long NETWORK_POLL_INTERVAL_MS = 10;
-// Priority of the ring task, which writes the ring. It is below the safety task, so a stalled ring
-// write cannot delay an alarm.
-constexpr int RING_TASK_PRIORITY = 1;
-// Stack of the ring task in bytes. The ring driver keeps its waveform data on the heap.
-constexpr int RING_TASK_STACK_BYTES = 2048;
-constexpr int RING_TASK_CORE = 1;
 // No heartbeat for this long means the gateway is offline, in milliseconds.
 constexpr unsigned long GATEWAY_STALE_MS = 15000;
 // Delay between MQTT reconnect attempts, in milliseconds.

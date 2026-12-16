@@ -229,6 +229,7 @@ void test_to_json_rejects_short_buffer() {
   TEST_ASSERT_TRUE(parse(kValidJson, cfg, err));
   char small[8];
   TEST_ASSERT_EQUAL_UINT32(0, provision::toJson(cfg, small, sizeof small));
+  TEST_ASSERT_EQUAL_STRING("", small);
 }
 
 void test_ap_suffix_formats_last_three_bytes() {
@@ -259,6 +260,7 @@ void test_setup_status_json_rejects_short_buffer() {
   char small[16];
   TEST_ASSERT_EQUAL_UINT32(
       0, provision::setupStatusJson("testing", "", "node2", "a1b2c3", small, sizeof small));
+  TEST_ASSERT_EQUAL_STRING("", small);
 }
 
 }  // namespace

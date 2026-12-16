@@ -1,8 +1,5 @@
 #include "alarm_logic.h"
 
-#include <ArduinoJson.h>
-#include <string.h>
-
 const char* fireStatusName(FireStatus s) {
   switch (s) {
     case FireStatus::FireAlarm:
@@ -45,81 +42,65 @@ bool isAcceptedId(const JsonVariantConst& id, size_t maxLength) {
   return true;
 }
 
-void putId(JsonDocument& ack, JsonVariantConst id) {
-  if (id.isUnbound()) {
-    ack["id"] = nullptr;
-  } else if (id.is<int64_t>()) {
-    ack["id"] = id.as<int64_t>();
-  } else if (id.is<uint64_t>()) {
-    ack["id"] = id.as<uint64_t>();
-  } else {
-    ack["id"] = id.as<JsonString>();
-  }
-}
-
-// Serializes into ackOut and reports whether the whole ack fit.
-bool emit(JsonDocument& ack, char* ackOut, size_t ackCap) {
-  const bool fits = measureJson(ack) < ackCap;  // serializeJson would truncate instead
-  if (fits) {
-    serializeJson(ack, ackOut, ackCap);
-  } else if (ackCap > 0) {
-    ackOut[0] = '\0';
-  }
-  return fits;
-}
-
-bool writeFailure(char* ackOut, size_t ackCap, JsonVariantConst id, const char* error) {
-  JsonDocument ack;
-  putId(ack, id);
-  ack["success"] = false;
-  ack["error"] = error;
-  return emit(ack, ackOut, ackCap);
-}
-
 }  // namespace
 
 AlarmLogic::AlarmLogic(const AlarmConfig& cfg, uint32_t bootMs)
     : cfg_(cfg), lastHeartbeatMs_(bootMs) {}
 
-bool AlarmLogic::handleCommand(const char* payload, size_t len, char* ackOut, size_t ackCap) {
+AlarmCommand::AlarmCommand(const char* payload, size_t len, size_t maxIdLength) {
   CountingReader reader{payload, len};
   JsonDocument doc;
   const DeserializationError err = deserializeJson(doc, reader);
   if (err || !doc.is<JsonObjectConst>() || !isBlank(payload + reader.pos, len - reader.pos)) {
-    writeFailure(ackOut, ackCap, JsonVariantConst(), "Invalid JSON request");
-    return false;
+    ack_["id"] = nullptr;
+    ack_["success"] = false;
+    ack_["error"] = "Invalid JSON request";
+    return;
   }
   const JsonVariantConst id = doc["id"];
-  const bool idOk = isAcceptedId(id, cfg_.maxIdLength);
+  const bool idOk = isAcceptedId(id, maxIdLength);
+  if (idOk && !id.isUnbound()) ack_["id"] = id;
+  else ack_["id"] = nullptr;
   // The parser is lenient (it accepts single-quoted strings and unquoted keys); an accepted
   // risk, so only the decoded values are validated.
   const JsonString method = doc["method"].as<JsonString>();
   const JsonVariantConst params = doc["params"];
-  const bool isAlarm = method == JsonString("setAlarm");
-  const bool isBuzzer = method == JsonString("setBuzzer");
+  isAlarm_ = method == JsonString("setAlarm");
   const JsonVariantConst muted = params["muted"];
-  const bool valid = idOk && (isAlarm ? params.is<JsonObjectConst>() &&
-                                          params["buzzerStatus"].is<bool>() &&
-                                          params["ledStatus"].is<bool>() &&
-                                          (muted.isUnbound() || muted.is<bool>())
-                                    : isBuzzer && params.is<bool>());
-  if (!valid) {
-    writeFailure(ackOut, ackCap, idOk ? id : JsonVariantConst(), "Invalid RPC command");
-    return false;
+  valid_ = idOk && (isAlarm_ ? params.is<JsonObjectConst>() &&
+                                   params["buzzerStatus"].is<bool>() &&
+                                   params["ledStatus"].is<bool>() &&
+                                   (muted.isUnbound() || muted.is<bool>())
+                             : method == JsonString("setBuzzer") && params.is<bool>());
+  ack_["success"] = valid_;
+  if (!valid_) {
+    ack_["error"] = "Invalid RPC command";
+    return;
   }
-
-  if (isAlarm) {
-    setAlarm(params["buzzerStatus"].as<bool>(), params["ledStatus"].as<bool>(),
-             muted.isUnbound() ? Muted::Keep : muted.as<bool>() ? Muted::On : Muted::Off);
+  if (isAlarm_) {
+    buzzer_ = params["buzzerStatus"].as<bool>();
+    led_ = params["ledStatus"].as<bool>();
+    if (!muted.isUnbound()) muted_ = muted.as<bool>() ? Muted::On : Muted::Off;
   } else {
-    setBuzzer(params.as<bool>());
+    buzzer_ = params.as<bool>();
   }
-  JsonDocument ack;
-  putId(ack, id);
-  ack["success"] = true;
-  ack["buzzerStatus"] = outputs().buzzer;
-  ack["ledStatus"] = outputs().led;
-  return emit(ack, ackOut, ackCap);
+}
+
+bool AlarmCommand::apply(AlarmLogic& logic) const {
+  if (!valid_) return false;
+  if (isAlarm_) logic.setAlarm(buzzer_, led_, muted_);
+  else logic.setBuzzer(buzzer_);
+  return true;
+}
+
+bool AlarmCommand::writeAck(Outputs outputs, char* out, size_t cap) {
+  if (valid_) {
+    ack_["buzzerStatus"] = outputs.buzzer;
+    ack_["ledStatus"] = outputs.led;
+  }
+  if (!ack_.overflowed() && serializeJson(ack_, out, cap) < cap) return true;
+  if (cap) out[0] = '\0';
+  return false;
 }
 
 void AlarmLogic::onGatewayHeartbeat(uint32_t nowMs) {

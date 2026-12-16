@@ -4,43 +4,22 @@
 
 #include "config.h"
 
-namespace {
-
-// Buzzer level that actually drives the buzzer, inverted for active-low modules.
-constexpr uint8_t BUZZER_ACTIVE_LEVEL = BUZZER_ACTIVE_HIGH ? HIGH : LOW;
-constexpr uint8_t BUZZER_IDLE_LEVEL = BUZZER_ACTIVE_HIGH ? LOW : HIGH;
-
-int buzzerLevel = -1;
-RingColor shownColor = RingColor::Off;
-
-}  // namespace
-
-void buzzerBegin() {
+void outputsBegin() {
   pinMode(BUZZER_PIN, OUTPUT);
-  digitalWrite(BUZZER_PIN, BUZZER_IDLE_LEVEL);
-  buzzerLevel = BUZZER_IDLE_LEVEL;
+  digitalWrite(BUZZER_PIN, BUZZER_ACTIVE_HIGH ? LOW : HIGH);
+  pinMode(ALARM_LED_PIN, OUTPUT);
+  digitalWrite(ALARM_LED_PIN, LOW);
 }
 
-void ringBegin() {
-  pinMode(LED_RING_PIN, OUTPUT);
-  digitalWrite(LED_RING_PIN, LOW);
-  shownColor = RingColor::Off;
-}
-
-void setBuzzer(bool on) {
-  const uint8_t level = on ? BUZZER_ACTIVE_LEVEL : BUZZER_IDLE_LEVEL;
-  if (level == buzzerLevel) {
-    return;
+void setOutputs(bool buzzer, bool led) {
+  static bool buzzerOn = false;
+  static bool ledOn = false;
+  if (buzzer != buzzerOn) {
+    digitalWrite(BUZZER_PIN, buzzer == BUZZER_ACTIVE_HIGH ? HIGH : LOW);
+    buzzerOn = buzzer;
   }
-  digitalWrite(BUZZER_PIN, level);
-  buzzerLevel = level;
-}
-
-void setRing(RingColor color) {
-  if (color == shownColor) {
-    return;
+  if (led != ledOn) {
+    digitalWrite(ALARM_LED_PIN, led ? HIGH : LOW);
+    ledOn = led;
   }
-  // Single red LED module: turn ON on Red alarm/self-test, OFF otherwise.
-  digitalWrite(LED_RING_PIN, color == RingColor::Red ? HIGH : LOW);
-  shownColor = color;
 }

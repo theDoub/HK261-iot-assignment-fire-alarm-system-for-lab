@@ -9,7 +9,6 @@
 #include <WiFiClientSecure.h>
 #include <esp_system.h>
 #include <freertos/FreeRTOS.h>
-#include <freertos/queue.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 
@@ -53,13 +52,7 @@ static_assert(WEB_TASK_CORE == SAFETY_TASK_CORE, "the web task must run on the s
 static_assert(MQTT_TASK_CORE != ARDUINO_RUNNING_CORE,
               "the MQTT task must not share the loop task's core");
 
-AlarmConfig makeAlarmConfig() {
-  return AlarmConfig{static_cast<int>(LOCAL_SMOKE_THRESHOLD_MV), GATEWAY_STALE_MS,
-                     static_cast<uint8_t>(REQUIRED_CYCLES), static_cast<size_t>(MAX_ID_LENGTH)};
-}
-
-// The MQTT task is the only code that touches the client; its socket and the web server's socket
-// belong to the web task alone.
+// MQTT and HTTP each own their own socket.
 WiFiClientSecure networkClient;
 PubSubClient mqtt(networkClient);
 WebServer server(WEB_PORT);
@@ -68,7 +61,7 @@ WebServer server(WEB_PORT);
 SemaphoreHandle_t stateMutex = nullptr;
 
 // The heartbeat timer starts at boot, when nothing else is running yet.
-AlarmLogic alarmLogic(makeAlarmConfig(), 0);
+AlarmLogic alarmLogic({LOCAL_SMOKE_THRESHOLD_MV, GATEWAY_STALE_MS, REQUIRED_CYCLES}, 0);
 PeerSmoke peerSmoke(alarmLogic, CYCLE_INTERVAL_MS, 0);
 
 bool selfTestActive = false;
@@ -78,17 +71,7 @@ uint32_t selfTestStartedMs = 0;
 uint32_t muteCount = 0;
 
 TaskHandle_t safetyTaskHandle = nullptr;
-TaskHandle_t ringTaskHandle = nullptr;
 TaskHandle_t mqttTaskHandle = nullptr;
-// Carries the colour the safety task wants on the ring to the ring task. Writing never waits: a
-// colour that was not taken yet is replaced by the newer one.
-QueueHandle_t ringColorQueue = nullptr;
-
-// What the safety task has last driven: the buzzer level, and the ring colour last handed over.
-// Only the safety task uses them. The start values differ from the boot-time appearance (buzzer
-// off, ring cleared, gateway online), which forces the first pass to set both.
-bool buzzerDrawn = false;
-RingColor ringColorDrawn = RingColor::Off;
 
 // Written under the state lock by the MQTT task, so the web task reports connectivity without
 // touching the MQTT socket.
@@ -110,9 +93,6 @@ uint32_t lastAttemptMs = 0u - RECONNECT_INTERVAL_MS;
 
 char clientId[20];
 
-// False when the MQTT packet buffer could not be allocated; MQTT then stays off.
-bool mqttEnabled = false;
-
 // Holds the state lock for a scope.
 struct StateLock {
   StateLock() { xSemaphoreTake(stateMutex, portMAX_DELAY); }
@@ -128,7 +108,6 @@ struct Snapshot {
   bool muted;
   bool gatewayOnline;
   PeerHealth peer;
-  bool selfTestActive;
   uint32_t revision;
   uint32_t muteCount;
   bool mqttConnected;
@@ -137,7 +116,7 @@ struct Snapshot {
 // The caller holds the state lock.
 Snapshot snapshotLocked() {
   return {alarmLogic.outputs(), alarmLogic.fireStatus(), alarmLogic.muted(),
-          alarmLogic.gatewayOnline(millis()), peerSmoke.health(), selfTestActive,
+          alarmLogic.gatewayOnline(millis()), peerSmoke.health(),
           alarmLogic.revision(), muteCount, mqttLinkUp};
 }
 
@@ -191,12 +170,6 @@ void addStateKeys(JsonDocument& doc, const Snapshot& state) {
   doc["gatewayOnline"] = state.gatewayOnline;
 }
 
-size_t buildStateJson(const Snapshot& state, char* buf, size_t cap) {
-  JsonDocument doc;
-  addStateKeys(doc, state);
-  return serializeJson(doc, buf, cap);
-}
-
 // The status document adds the network facts to the state document.
 size_t buildStatusJson(const Snapshot& state, char* buf, size_t cap) {
   JsonDocument doc;
@@ -219,9 +192,15 @@ void sendStatus(int code, const Snapshot& state) {
 // revision and mute are recorded only on success, so a state that failed to go out is published
 // again. Runs in the MQTT task only.
 bool publishState(const Snapshot& state) {
-  char buf[MQTT_BUFFER_SIZE];
-  buildStateJson(state, buf, sizeof buf);
-  if (!mqtt.publish(TOPIC_STATE, buf)) {
+  char buf[256];  // Seven fixed keys, booleans and bounded enum names; no user strings.
+  size_t len;
+  {
+    JsonDocument doc;
+    addStateKeys(doc, state);
+    len = doc.overflowed() ? 0 : serializeJson(doc, buf, sizeof buf);
+  }
+  if (!len || len >= sizeof buf ||
+      !mqtt.publish(TOPIC_STATE, reinterpret_cast<const uint8_t*>(buf), len)) {
     Serial.printf("mqtt: publish to %s failed (state %d)\n", TOPIC_STATE, mqtt.state());
     nextPublishMs = millis() + MQTT_PUBLISH_RETRY_MS;
     return false;
@@ -237,18 +216,17 @@ bool publishState(const Snapshot& state) {
 // after every mute. A state that changed twice between two passes is published once, in its latest
 // form. Runs in the MQTT task only.
 void publishStateIfDue() {
-  if (!mqtt.connected()) {
-    return;  // The current state goes out when the next connect succeeds.
+  const uint32_t now = millis();
+  if (static_cast<int32_t>(now - nextPublishMs) < 0) return;
+  Snapshot state;
+  {
+    StateLock lock;
+    const bool changed = alarmLogic.revision() != publishedRevision ||
+                         muteCount != publishedMuteCount || peerSmoke.health() != publishedPeer;
+    if (!changed && now - lastStatePublishMs < CYCLE_INTERVAL_MS) return;
+    state = snapshotLocked();
   }
-  if ((int32_t)(millis() - nextPublishMs) < 0) {
-    return;  // A refused publish is retried after the backoff, not on every pass.
-  }
-  const Snapshot state = takeSnapshot();
-  if (state.revision != publishedRevision || state.muteCount != publishedMuteCount ||
-      state.peer != publishedPeer ||
-      (uint32_t)(millis() - lastStatePublishMs) >= CYCLE_INTERVAL_MS) {
-    publishState(state);
-  }
+  publishState(state);
 }
 
 void logFailure(const char* action, const char* topic, bool ok) {
@@ -276,7 +254,7 @@ void connectMqtt() {
   publishState(takeSnapshot());
 }
 
-// The safety task owns the outputs; ring writes are handed off separately.
+// The safety task owns both GPIO outputs.
 void wakeSafetyTask() { xTaskNotifyGive(safetyTaskHandle); }
 
 void onPairInstalled(uint32_t generation) {
@@ -311,35 +289,6 @@ void onPeerFrame(const rx::Frame& frame, uint32_t generation, uint32_t arrivalMs
   emitRxRecord(frame, arrivalMs, gapMs, ahtNew);
 }
 
-// Applies one MQTT command under the lock and writes its ack, empty when it did not fit. Reports
-// whether the command was applied. A rejected command ends nothing, so a running self-test keeps
-// showing its outputs; an applied one ends the self-test, so the outputs show its effect.
-bool applyCommand(const char* command, size_t length, char* ack, size_t ackCap) {
-  StateLock lock;
-  const bool applied = alarmLogic.handleCommand(command, length, ack, ackCap);
-  if (applied) {
-    selfTestActive = false;
-  }
-  return applied;
-}
-
-// Replaces the outputs in a success ack with those of the snapshot and reports whether the result is
-// complete. The id and success fields are kept; an ack that cannot be parsed, or does not fit the
-// buffer afterwards, stays unpublished rather than going out with stale outputs.
-bool setAckOutputs(char* ack, size_t ackCap, const Snapshot& state) {
-  JsonDocument doc;
-  if (deserializeJson(doc, ack)) {
-    return false;
-  }
-  doc["buzzerStatus"] = state.outputs.buzzer;
-  doc["ledStatus"] = state.outputs.led;
-  if (measureJson(doc) >= ackCap) {  // serializeJson would truncate instead
-    return false;
-  }
-  serializeJson(doc, ack, ackCap);
-  return true;
-}
-
 void onMqttMessage(char* topic, byte* payload, unsigned int length) {
   if (strcmp(topic, TOPIC_PAIR_CONFIG) == 0) {
     pairConfig(payload, length);
@@ -363,30 +312,26 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     return;
   }
 
-  // The callback payload is not null-terminated, so copy it with its length.
-  char command[MAX_COMMAND_PAYLOAD + 1];
-  memcpy(command, payload, length);
-  command[length] = '\0';
-
-  char ack[ACK_SIZE];
-  const bool applied = applyCommand(command, length, ack, sizeof ack);
+  AlarmCommand command(reinterpret_cast<const char*>(payload), length, MAX_ID_LENGTH);
+  {
+    StateLock lock;
+    if (command.apply(alarmLogic)) selfTestActive = false;
+  }
   // Every reply describes the state after the safety pass that services this command, so an alarm
   // that this pass raises appears in the state and in the ack.
   wakeSafetyTask();
   const Snapshot state = takeSnapshot();
   // The ack follows a successful state publish only; otherwise the gateway retry or replay covers
   // the command.
-  if (publishState(state)) {
-    // The ack is empty when it did not fit the buffer.
-    if (ack[0] != '\0') {
-      if (applied && !setAckOutputs(ack, sizeof ack, state)) {
-        Serial.println("mqtt: ack withheld because its outputs could not be updated");
-      } else {
-        logFailure("publish", TOPIC_ACK, mqtt.publish(TOPIC_ACK, ack));
-      }
-    }
-  } else {
+  if (!publishState(state)) {
     Serial.println("mqtt: ack withheld because the state was not published");
+    return;
+  }
+  char ack[ACK_SIZE];
+  if (command.writeAck(state.outputs, ack, sizeof ack)) {
+    logFailure("publish", TOPIC_ACK, mqtt.publish(TOPIC_ACK, ack));
+  } else {
+    Serial.println("mqtt: ack withheld because it could not be encoded");
   }
 }
 
@@ -595,43 +540,11 @@ void registerRoutes() {
   server.onNotFound(routeNotFound);
 }
 
-// Drives the buzzer from one snapshot and hands the ring its colour. The buzzer write only happens
-// on change. The ring colour goes to the ring task without waiting for it, and only on change.
-void render(const Snapshot& state) {
-  const bool buzzer = state.selfTestActive || state.outputs.buzzer;
-  if (buzzer != buzzerDrawn) {
-    setBuzzer(buzzer);
-    buzzerDrawn = buzzer;
-  }
-  const bool healthy = state.gatewayOnline && !state.peer.linkFault &&
-                       state.peer.sensorFault == rx::SmokeFault::None;
-  const RingColor color = (state.selfTestActive || state.outputs.led) ? RingColor::Red
-                          : healthy ? RingColor::Green : RingColor::Yellow;
-  if (color != ringColorDrawn) {
-    xQueueOverwrite(ringColorQueue, &color);
-    ringColorDrawn = color;
-  }
-}
-
-// Lights the ring in the colour the safety task last asked for. The ring driver waits for the end of
-// its data transfer with no timeout, so a stalled ring can freeze only this task. It runs at the
-// priority of the network loop and below the safety task, on the same core. It never writes to Serial.
-void ringTask(void*) {
-  // A stalled ring clear holds only this task; setup already prepared the buzzer.
-  ringBegin();
-  for (;;) {
-    RingColor color;
-    if (xQueueReceive(ringColorQueue, &color, portMAX_DELAY) == pdTRUE) {
-      setRing(color);
-    }
-  }
-}
-
-// Runs decisions and drives the buzzer without radio, network, ring or serial I/O.
+// Runs decisions and drives both GPIOs without radio, network or serial I/O.
 void safetyTask(void*) {
   for (;;) {
     uint32_t waitMs;
-    Snapshot state;
+    Outputs outputs;
     {
       StateLock lock;
       const uint32_t now = millis();
@@ -642,13 +555,13 @@ void safetyTask(void*) {
            alarmLogic.fireStatus() != FireStatus::Normal)) {
         selfTestActive = false;
       }
-      state = snapshotLocked();
+      outputs = selfTestActive ? Outputs{true, true} : alarmLogic.outputs();
       waitMs = std::min<uint32_t>(SAFETY_POLL_MS, peerSmoke.nextDeadlineIn(now));
       if (selfTestActive) {
         waitMs = std::min(waitMs, remainingMs(now, selfTestStartedMs, SELF_TEST_MS));
       }
     }
-    render(state);
+    setOutputs(outputs.buzzer, outputs.led);
     // A notification from a network task ends the wait early; otherwise the next deadline does.
     ulTaskNotifyTake(pdTRUE, std::max<TickType_t>(1, pdMS_TO_TICKS(waitMs)));
   }
@@ -691,29 +604,19 @@ void mqttTask(void*) {
   bool hadWifi = false;
   for (;;) {
     const bool wifiUp = WiFi.status() == WL_CONNECTED;
-    if (!mqttEnabled || !wifiUp) {
-      if (hadWifi && !wifiUp) networkClient.stop();
-      hadWifi = false;
-      {
-        StateLock lock;
-        mqttLinkUp = false;
-      }
-      ulTaskNotifyTake(pdTRUE, idle);
-      continue;
-    }
-    hadWifi = true;
-    if (mqtt.connected()) {
-      if (mqtt.loop()) {
-        pairPoll(mqtt);
-        publishStateIfDue();
-      }
-    } else if ((uint32_t)(millis() - lastAttemptMs) >= RECONNECT_INTERVAL_MS) {
+    if (!wifiUp) {
+      if (hadWifi) networkClient.stop();
+    } else if (mqtt.loop()) {  // loop() already checks the socket before servicing packets.
+      pairPoll(mqtt);
+      publishStateIfDue();
+    } else if (millis() - lastAttemptMs >= RECONNECT_INTERVAL_MS) {
       lastAttemptMs = millis();
       connectMqtt();
     }
-    // The socket can block, including in connected(); never ask while holding the safety lock.
-    const bool connected = mqtt.connected();
-    {
+    hadWifi = wifiUp;
+    // Only this task writes the flag. Avoid a second socket probe and lock on idle polls.
+    const bool connected = wifiUp && mqtt.state() == MQTT_CONNECTED;
+    if (mqttLinkUp != connected) {
       StateLock lock;
       mqttLinkUp = connected;
     }
@@ -732,19 +635,13 @@ void setup() {
   // The alarm work starts first, before anything that can stall: the Wi-Fi association and the boot
   // log. Without it the board would have no local alarm, so a failure restarts the board. The buzzer
   // is ready before any task can drive it.
-  buzzerBegin();
+  outputsBegin();
 
   stateMutex = xSemaphoreCreateMutex();
-  ringColorQueue = xQueueCreate(1, sizeof(RingColor));
-  const bool started = stateMutex != nullptr && ringColorQueue != nullptr &&
-                       xTaskCreatePinnedToCore(safetyTask, "safety", SAFETY_TASK_STACK_BYTES,
-                                               nullptr, SAFETY_TASK_PRIORITY, &safetyTaskHandle,
-                                               SAFETY_TASK_CORE) == pdPASS &&
-                       xTaskCreatePinnedToCore(ringTask, "ring", RING_TASK_STACK_BYTES, nullptr,
-                                               RING_TASK_PRIORITY, &ringTaskHandle,
-                                               RING_TASK_CORE) == pdPASS;
-  if (!started) {
-    Serial.println("boot: could not start the alarm tasks, restarting");
+  if (!stateMutex || xTaskCreatePinnedToCore(safetyTask, "safety", SAFETY_TASK_STACK_BYTES,
+                                            nullptr, SAFETY_TASK_PRIORITY, &safetyTaskHandle,
+                                            SAFETY_TASK_CORE) != pdPASS) {
+    Serial.println("boot: could not start the safety task, restarting");
     ESP.restart();
   }
 
@@ -775,8 +672,8 @@ void setup() {
   mqtt.setServer(provisionConfig().host, BROKER_TLS_PORT);
   mqtt.setCallback(onMqttMessage);
   // Without the buffer the client would write through a null pointer, so MQTT stays off while the
-  // safety task, the ring task and the web server keep running.
-  mqttEnabled = mqtt.setBufferSize(MQTT_BUFFER_SIZE);
+  // safety task and the web server keep running.
+  const bool mqttEnabled = mqtt.setBufferSize(MQTT_BUFFER_SIZE);
   if (!mqttEnabled) {
     Serial.println("boot: mqtt buffer could not be allocated, mqtt disabled");
   }
@@ -787,8 +684,9 @@ void setup() {
   const bool networkStarted =
       xTaskCreatePinnedToCore(webTask, "web", WEB_TASK_STACK_BYTES, nullptr, 1, nullptr,
                               WEB_TASK_CORE) == pdPASS &&
-      xTaskCreatePinnedToCore(mqttTask, "mqtt", MQTT_TASK_STACK_BYTES, nullptr, MQTT_TASK_PRIORITY,
-                              &mqttTaskHandle, MQTT_TASK_CORE) == pdPASS;
+      (!mqttEnabled ||
+       xTaskCreatePinnedToCore(mqttTask, "mqtt", MQTT_TASK_STACK_BYTES, nullptr, MQTT_TASK_PRIORITY,
+                               &mqttTaskHandle, MQTT_TASK_CORE) == pdPASS);
   if (!networkStarted) {
     Serial.println("boot: could not start the network tasks, restarting");
     ESP.restart();
@@ -798,7 +696,7 @@ void setup() {
                 "buzzer_pin=%d led_ring_pin=%d wifi_sleep=%s broker_host=%s broker_port=%d "
                 "tls=certificate_unverified built=%s %s\n",
                 provisionConfig().ssid, resetReasonName(esp_reset_reason()), BUZZER_PIN,
-                LED_RING_PIN, WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on",
+                ALARM_LED_PIN, WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on",
                 provisionConfig().host, BROKER_TLS_PORT, __DATE__, __TIME__);
 }
 

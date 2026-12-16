@@ -41,6 +41,14 @@ int main() {
   assert(encode(sample, false) == prefix + R"(,"ahtMs":4294967295})");
   assert(encode(sample, true) == prefix + R"(,"ahtMs":4294967295,"temperature":-3.25,"humidity":51.50})");
 
+  FireSnapshot warming(1, 2, 3, good, true);
+  warming.temperature = 22.0f;
+  warming.humidity = 60.0f;
+  warming.ahtMs = 2;
+  const std::string warm = R"({"v":1,"boot":"00000001","seq":2,"ms":3,"smokeFault":"warming","ahtMs":2)";
+  assert(encode(warming, false) == warm + "}");
+  assert(encode(warming, true) == warm + R"(,"temperature":22.00,"humidity":60.00})");
+
   for (bool radio : {false, true}) {
     auto fault = [radio](FireBatch batch, bool warming, const char *reason) {
       const FireSnapshot snapshot(UINT32_MAX, UINT32_MAX, UINT32_MAX, batch, warming);

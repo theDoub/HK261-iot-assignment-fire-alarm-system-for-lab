@@ -2,7 +2,7 @@
 
 ## 1. What you are building
 
-Node 1 reads temperature, humidity and smoke, sends encrypted ESP-NOW snapshots to Node 2, and publishes through MQTT TLS to the laptop broker. Node 2 controls a buzzer and LED ring; the gateway sends data to CoreIOT and serves the LAN dashboard. See the [system design](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md). This is a course prototype, not a certified fire alarm; hardware acceptance and calibration are still open.
+Node 1 reads temperature, humidity and smoke, sends encrypted ESP-NOW snapshots to Node 2, and publishes through MQTT TLS to the laptop broker. Node 2 controls a buzzer and a red LED; the gateway sends data to CoreIOT and serves the LAN dashboard. See the [system design](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md). This is a course prototype, not a certified fire alarm; hardware acceptance and calibration are still open.
 
 ## 2. What you need
 
@@ -81,9 +81,9 @@ Open `http://localhost:5173`. In **Settings**, set the API origin to `http://127
 Power off both boards before wiring. Read the [pin map](../hw/hardware_docs/pin_mapping/README.txt), [wiring record](../hw/hardware_docs/wiring_diagram/README.txt) and [calibration procedure](../hw/hardware_docs/calibration/README.txt). All entries marked **TO VERIFY**, including cable order and GPIO-to-header mappings, remain unverified until checked on the actual boards. Connect ground first; use a common ground for any external supply.
 
 - Node 1: AM2301B to 3.3 V, ground and I2C SDA/SCL; GPIO11 and GPIO12 are unverified candidates. Connect SEN0570 to 3.3 V, ground and a free ADC1 GPIO, never 5 V; leave it unassigned in Tasmota. The build defaults to GPIO1/A0, which is still **TO VERIFY** on the header; set `FIRE_ADC_GPIO` in step 9 if you wire another pin.
-- Node 2: buzzer and WS2812 ring to 5 V and ground; GPIO5 for the buzzer and GPIO7 for ring data are **TO VERIFY**. Verify buzzer polarity and ring LED count; set matching values in `hw/firmware/include/config.h`. Keep ring brightness at 40. Avoid boot, USB, flash and PSRAM pins.
+- Node 2: the current build uses a buzzer (GPIO5) and a single active-high red LED module (GPIO6), **not** the WS2812/GPIO7 proposal in the wiring record. Verify the pins, module supply voltages and buzzer polarity before powering on. Avoid boot, USB, flash and PSRAM pins.
 
-For an existing installation, privately back up the matched firmware, wiring and settings and rehearse [rollback](t01-tasmota-sensor-node.md#rollback). With power off, move the SEN0570 to Node 1 before flashing. **Never run the actuator image on the old Node 2 smoke wiring.** Supervise testing: the buzzer and ring are active in Production.
+For an existing installation, privately back up the matched firmware, wiring and settings and rehearse [rollback](t01-tasmota-sensor-node.md#rollback). With power off, move the SEN0570 to Node 1 before flashing. **Never run the actuator image on the old Node 2 smoke wiring.** Supervise testing: the buzzer and LED are active in Production.
 
 ## 9. Node 1: build, flash and provision
 
@@ -125,7 +125,7 @@ The firmware publishes approximately every 5 s. On already-provisioned boards, c
 
 ## 10. Node 2: build and flash the actuator
 
-Set the verified `BUZZER_PIN`, `LED_RING_PIN`, `NUM_LEDS` and `BUZZER_ACTIVE_HIGH` in `hw/firmware/include/config.h`. Use your calibrated `LOCAL_SMOKE_THRESHOLD_MV` if available. The 400 mV default is provisional, not a deployment threshold.
+Set the verified `BUZZER_PIN`, `ALARM_LED_PIN` and `BUZZER_ACTIVE_HIGH` in `hw/firmware/include/config.h`. Use your calibrated `LOCAL_SMOKE_THRESHOLD_MV` if available. The 400 mV default is provisional, not a deployment threshold.
 
 **AP setup (recommended):** no `secrets.h` is needed. Valid settings in NVS or compiled defaults start Production directly; use **Reconfigure (AP mode)** on the production page to change them.
 

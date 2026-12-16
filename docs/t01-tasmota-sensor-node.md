@@ -8,7 +8,7 @@ MQTT contracts that Node 2 and the gateway depend on.
 
 Board #1 carries both sensors: the AM2301B on I2C and the SEN0570 on a free ADC1
 pin. Board #2 receives the encrypted snapshots and drives only the buzzer and
-LED ring; it has no smoke input. Power down before wiring. Complete the
+LED; it has no smoke input. Power down before wiring. Complete the
 supervised physical acceptance in [setup guide section 11](03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance)
 before service; nothing here claims the hardware is verified.
 
@@ -28,6 +28,12 @@ The build kit therefore compiles `USE_AHT2x` in through
 so the running image is identifiable on the web UI.
 
 ## 2. Build
+
+The Node 1 profile keeps the S3 flash layout, web setup, console, rules, I2C,
+MQTT TLS and encrypted ESP-NOW. It omits the general-purpose ESP32 driver
+bundle, Berry scripting, Matter, lighting and unrelated sensors. In particular,
+the ADE7953 driver cannot claim the AM2301B address, and the ESP32 die
+temperature cannot stand in for an unplugged room sensor.
 
 The build clones Tasmota into a cache outside this repository (`$HOME/.cache/firealarm-tasmota`,
 override with `TASMOTA_SRC`), checks the checkout, and builds one environment.
@@ -533,7 +539,7 @@ Use [Node 2's cumulative `stats` counters](03-setup-guide.md#11-esp-now-pairing-
 These are supervised physical tests, not firmware image tests. Run them after
 Node 1 and Node 2 are provisioned and paired directly as in
 [setup guide section 11](03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance), with the laptop broker up. Node 1
-carries both sensors; Node 2 drives only the buzzer and ring. Power down before
+carries both sensors; Node 2 drives only the buzzer and LED. Power down before
 rewiring and restore the previous wiring before either board returns to service.
 No row is a pass until it is recorded here.
 
