@@ -96,7 +96,9 @@ The interactive menu walks you through configuration prompts (GPIO, smoke thresh
  1) Fresh all-in-one   rebuild, new TLS certificate, erase + flash + set up both boards, optional pairing
  2) Build firmware
  3) Deploy local gateway
- 4) Flash and set up boards
+ 4) Flash and set up both boards
+ 4a) Flash and set up Node 1 only (sensors)
+ 4b) Flash and set up Node 2 only (buzzer and LED)
  5) Pair boards
  6) Status
  7) Stop local gateway
@@ -107,6 +109,8 @@ You can also invoke steps directly from the command line or combine them:
 ```bash
 ./deploy.sh fresh          # Full clean setup from scratch
 ./deploy.sh 2,4            # Rebuild firmware, then flash & provision both boards
+./deploy.sh node1          # 4a: flash & provision Node 1 using the image from step 2
+./deploy.sh node2          # 4b: flash & provision Node 2 only
 ./deploy.sh gateway        # Start Mosquitto (8883), Gateway API (8000), and Web Dashboard (5173)
 ./deploy.sh pair           # Run ESP-NOW pairing & confirmation
 ./deploy.sh status         # Check running processes, ports, node health, and CoreIOT status
@@ -114,6 +118,7 @@ You can also invoke steps directly from the command line or combine them:
 ```
 
 > **Notes:**
+> - For separate flashes, start the gateway first. Run `./deploy.sh pair` after both nodes are online if they need pairing.
 > - Background service logs live in `gateway/.run/` (`mosquitto.log`, `gateway.log`, `dashboard.log`).
 > - Services do not auto-start on reboot; after restarting your laptop, reconnect to the hotspot and run `./deploy.sh gateway`.
 > - If your default `python3` is older than 3.11, run `PYTHON=python3.13 ./deploy.sh`.

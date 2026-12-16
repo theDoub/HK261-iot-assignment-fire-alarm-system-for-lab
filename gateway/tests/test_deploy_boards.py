@@ -280,6 +280,33 @@ def test_multiple_unknowns_and_duplicate_roles_offer_rescan(rig, capsys, duplica
     assert rig.commands == []
 
 
+@pytest.mark.parametrize('choice,role', [('4a', 'node1'), ('4b', 'node2')])
+def test_single_node_deploy_with_both_plugged_in(rig, monkeypatch, choice, role):
+    rig.plug(*MACS)
+    rig.app.services.recover = lambda: None
+    monkeypatch.setattr(deploy, 'find_mosquitto', lambda name, env: name)
+    rig.app.setup.secret = lambda prompt: WIFI_SECRET
+    rig.app.state.update(sda_gpio=13, scl_gpio=14)
+    if role == 'node1':
+        monkeypatch.setattr(deploy, 'find_pio', lambda env: None)
+        rig.answers.extend(('lab', '11', '12'))
+    else:
+        config = rig.paths.firmware / 'include' / 'config.h'
+        config.parent.mkdir(parents=True, exist_ok=True)
+        config.write_text('#define LOCAL_SMOKE_THRESHOLD_MV 1500\n')
+        rig.answers.extend(('', 'lab'))
+    rig.answers.extend(('yes', 'yes', '', '192.168.8.1', 'yes'))
+    rig.on_poll = lambda: rig.message(pairing.PREFIX + role + '/hello', hello(role))
+
+    assert deploy.main([choice], app=rig.app) == 0
+    assert len(rig.commands) == 1 and PORTS[role] in rig.commands[0][0]
+    assert rig.logins == [{role}]
+    assert set(rig.app.answers.passwords) == {role}
+    assert not any('Pair the boards' in prompt or 'Plug in' in prompt for prompt in rig.prompts)
+    if role == 'node2':
+        assert (rig.app.state['sda_gpio'], rig.app.state['scl_gpio']) == (13, 14)
+
+
 def test_no_flash_before_confirmation(rig):
     rig.plug(*MACS)
     rig.answers.extend(('no', 'finish'))
@@ -404,7 +431,7 @@ def test_interruption_after_acceptance_names_board_and_option(rig, capsys, failu
     with pytest.raises(usb.BoardError if failure == 'failure' else KeyboardInterrupt) as error:
         rig.boards.configure(board('node2'), PORTS['node2'])
     captured = capsys.readouterr()
-    assert 'node2' in captured.out and 'option 4' in captured.out
+    assert './deploy.sh node2' in captured.out
     assert BROKER_SECRET not in captured.out + captured.err + str(error.value)
 
 

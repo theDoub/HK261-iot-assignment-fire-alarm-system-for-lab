@@ -133,6 +133,7 @@ def make_app(tmp_path, repo, fake_bin, answers=(), secrets=(), runner=None,
 def test_parse_selection_orders_and_rejects():
     assert deploy.parse_selection('4,2') == ('build', 'boards')
     assert deploy.parse_selection('2,4,2') == ('build', 'boards')
+    assert deploy.parse_selection('4b,4a,node2') == ('node1', 'node2')
     assert deploy.parse_selection('gateway, build') == ('build', 'gateway')
     assert deploy.parse_selection('6,2') == ('build', 'status')
     assert deploy.parse_selection('1') == ('fresh',)
@@ -254,7 +255,7 @@ def test_collect_rejects_reserved_and_duplicate_gpios(tmp_path, repo, fake_bin, 
     secrets = ['wifi-secret-1', 'wifi-secret-1', 'node1-secret', 'node1-secret',
                'node2-secret', 'node2-secret']
     app = make_app(tmp_path, repo, fake_bin, answers=answers, secrets=secrets)
-    collected = app.collect_answers(build=True, gateway_step=False, boards_step=True, ask_pair=True)
+    collected = app.collect_answers(build=True, gateway_step=False, roles=('node1', 'node2'), ask_pair=True)
     assert collected.adc_gpio == 2
     assert collected.sda_gpio == 11
     assert collected.scl_gpio == 12
@@ -305,7 +306,7 @@ def test_token_enter_keeps_current(tmp_path, repo, fake_bin, monkeypatch, capsys
 def test_masked_summary_state_and_secrets(tmp_path, repo, fake_bin, monkeypatch, capsys):
     called = []
     monkeypatch.setattr(deploy, 'gateway', lambda app: called.append('gateway'))
-    monkeypatch.setattr(deploy, 'boards', lambda app: called.append('boards'))
+    monkeypatch.setattr(deploy, 'boards', lambda app, roles: called.append(roles))
     monkeypatch.setattr(deploy, 'pair', lambda app: called.append('pair'))
     runner = Runner()
     app = make_app(tmp_path, repo, fake_bin, runner=runner,
@@ -313,7 +314,7 @@ def test_masked_summary_state_and_secrets(tmp_path, repo, fake_bin, monkeypatch,
                    secrets=['coreiot-secret-value', 'dash-secret-value',
                             'wifi-secret-123', 'wifi-secret-123'])
     assert app.run('2,3,4') == 0
-    assert called == ['gateway', 'boards', 'pair']
+    assert called == ['gateway', ('node1', 'node2'), 'pair']
     answers = app.answers
     assert len(answers.passwords) == 3
     secret_values = [answers.coreiot_token, answers.dashboard_token, answers.wpass,
@@ -355,7 +356,7 @@ def test_fresh_summary_and_flow(tmp_path, repo, fake_bin, monkeypatch, capsys):
     app.answers.wpass_status = 'set'
     app.answers.password_status = {'gateway': 'generated', 'node1': 'generated', 'node2': 'generated'}
     app.answers.pair = False
-    app.print_summary(True, True, True, True)
+    app.print_summary(True, True, ('node1', 'node2'), True)
     output = capsys.readouterr().out
     assert 'Erased:' in output and 'Replaced:' in output and 'Kept:' in output
     assert 'pairing journal' in output and 'CoreIOT token' in output
@@ -364,13 +365,13 @@ def test_fresh_summary_and_flow(tmp_path, repo, fake_bin, monkeypatch, capsys):
     monkeypatch.setattr(deploy.Deploy, 'install_dashboard_packages', lambda self: called.append('dashboard'))
     monkeypatch.setattr(deploy.Deploy, 'build_firmware', lambda self: called.append('build'))
     monkeypatch.setattr(deploy, 'gateway', lambda app: called.append('gateway'))
-    monkeypatch.setattr(deploy, 'boards', lambda app: called.append('boards'))
+    monkeypatch.setattr(deploy, 'boards', lambda app, roles: called.append(roles))
     monkeypatch.setattr(deploy, 'pair', lambda app: called.append('pair'))
     app = make_app(tmp_path, repo, fake_bin,
                    answers=['1', '', 'lab-hotspot', '11', '12', 'yes', 'yes', 'yes', '', '192.168.8.1'],
                    secrets=['token-core', 'token-dash', 'wifi-secret-123', 'wifi-secret-123'])
     assert app.run(['fresh']) == 0
-    assert called == ['dashboard', 'build', 'gateway', 'boards', 'pair']
+    assert called == ['dashboard', 'build', 'gateway', ('node1', 'node2'), 'pair']
     assert any('Pair the boards at the end? [yes/no]:' in prompt for prompt in app.prompter.prompts)
 
 
@@ -379,13 +380,13 @@ def test_fresh_skips_pair_when_declined(tmp_path, repo, fake_bin, monkeypatch):
     monkeypatch.setattr(deploy.Deploy, 'install_dashboard_packages', lambda self: called.append('dashboard'))
     monkeypatch.setattr(deploy.Deploy, 'build_firmware', lambda self: called.append('build'))
     monkeypatch.setattr(deploy, 'gateway', lambda app: called.append('gateway'))
-    monkeypatch.setattr(deploy, 'boards', lambda app: called.append('boards'))
+    monkeypatch.setattr(deploy, 'boards', lambda app, roles: called.append(roles))
     monkeypatch.setattr(deploy, 'pair', lambda app: called.append('pair'))
     app = make_app(tmp_path, repo, fake_bin,
                    answers=['1', '', 'lab-hotspot', '11', '12', 'yes', 'no', 'yes', '', '192.168.8.1'],
                    secrets=['token-core', 'token-dash', 'wifi-secret-123', 'wifi-secret-123'])
     assert app.run(['fresh']) == 0
-    assert called == ['dashboard', 'build', 'gateway', 'boards']
+    assert called == ['dashboard', 'build', 'gateway', ('node1', 'node2')]
 
 
 def test_board_prompt_pair_default_has_no_preselected_answer(tmp_path, repo, fake_bin, capsys):
@@ -633,14 +634,14 @@ def test_build_node1_records_input_hash_computed_before_build(
 def test_boards_with_explicit_pair_does_not_ask_and_pairs_once(
         tmp_path, repo, fake_bin, monkeypatch, capsys):
     called = []
-    monkeypatch.setattr(deploy, 'boards', lambda app: called.append('boards'))
+    monkeypatch.setattr(deploy, 'boards', lambda app, roles: called.append(roles))
     monkeypatch.setattr(deploy, 'pair', lambda app: called.append('pair'))
     app = make_app(
         tmp_path, repo, fake_bin, runner=Runner(),
         answers=['', 'lab', '11', '12', 'yes', 'yes', '', '192.168.8.1'],
         secrets=['wifi-secret-1', 'wifi-secret-1'])
     assert app.run('4,5') == 0
-    assert called == ['boards', 'pair']
+    assert called == [('node1', 'node2'), 'pair']
     prompts = app.prompter.prompts
     assert not any('Pair the boards at the end' in prompt for prompt in prompts)
     assert 'Pair the boards at the end' not in capsys.readouterr().out
@@ -656,7 +657,7 @@ def test_boards_only_avoids_adc_from_valid_build_record(tmp_path, repo, fake_bin
     app = make_app(tmp_path, repo, fake_bin,
                    answers=['', 'lab', '4', '11', '11', '12', 'yes'],
                    secrets=['wifi-secret-1', 'wifi-secret-1'])
-    collected = app.collect_answers(build=False, gateway_step=False, boards_step=True, ask_pair=False)
+    collected = app.collect_answers(build=False, gateway_step=False, roles=('node1', 'node2'), ask_pair=False)
     assert collected.sda_gpio == 11
     assert collected.scl_gpio == 12
     output = capsys.readouterr().out
@@ -671,7 +672,7 @@ def test_boards_only_falls_back_to_saved_adc_when_record_invalid(tmp_path, repo,
     app = make_app(tmp_path, repo, fake_bin,
                    answers=['', 'lab', '7', '11', '11', '12', 'yes'],
                    secrets=['wifi-secret-1', 'wifi-secret-1'])
-    collected = app.collect_answers(build=False, gateway_step=False, boards_step=True, ask_pair=False)
+    collected = app.collect_answers(build=False, gateway_step=False, roles=('node1', 'node2'), ask_pair=False)
     assert collected.sda_gpio == 11
     assert collected.scl_gpio == 12
     assert 'already used' in capsys.readouterr().out

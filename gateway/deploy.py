@@ -19,19 +19,22 @@ from dotenv import dotenv_values
 
 from deploy_boards import UNPAIRED, BoardError, Boards
 from deploy_services import ServiceError, Services
+from pairing import ROLES
 from setup_boards import Setup, hotspot_default, valid_field
 
 GATEWAY_DIR = Path(__file__).resolve().parent
 REPO = GATEWAY_DIR.parent
 STATE_FILE = GATEWAY_DIR / '.deploy.json'
 
-ACTIONS = ('fresh', 'build', 'gateway', 'boards', 'pair', 'status', 'stop')
+ACTIONS = ('fresh', 'build', 'gateway', 'boards', *ROLES, 'pair', 'status', 'stop')
 MENU_CHOICES = {'1': 'fresh', '2': 'build', '3': 'gateway', '4': 'boards',
-                '5': 'pair', '6': 'status', '7': 'stop'}
+                '4a': 'node1', '4b': 'node2', '5': 'pair', '6': 'status', '7': 'stop'}
 MENU_TEXT = ''' 1) Fresh all-in-one   rebuild, new TLS certificate, erase + flash + set up both boards, optional pairing
  2) Build firmware
  3) Deploy local gateway
- 4) Flash and set up boards
+ 4) Flash and set up both boards
+ 4a) Flash and set up Node 1 only (sensors)
+ 4b) Flash and set up Node 2 only (buzzer and LED)
  5) Pair boards
  6) Status
  7) Stop local gateway
@@ -389,11 +392,17 @@ def parse_selection(text):
     for token in tokens:
         action = MENU_CHOICES.get(token, token)
         if action not in ACTIONS:
-            raise ValueError('Unknown choice. Use numbers 1-7, names fresh/build/gateway/boards/pair/status/stop, or q to quit.')
+            raise ValueError(f'Unknown choice. Use 1-7, 4a, 4b, {"/".join(ACTIONS)}, or q to quit.')
         chosen.add(action)
     if 'fresh' in chosen and len(chosen) > 1:
         raise ValueError("'fresh' cannot be combined with other steps.")
     return tuple(action for action in ACTIONS if action in chosen)
+
+
+def _board_roles(steps):
+    if 'fresh' in steps or 'boards' in steps:
+        return ROLES
+    return tuple(role for role in ROLES if role in steps)
 
 
 class Deploy:
@@ -532,7 +541,7 @@ class Deploy:
             return None
         return adc
 
-    def collect_answers(self, build, gateway_step, boards_step, ask_pair):
+    def collect_answers(self, build, gateway_step, roles, ask_pair):
         answers = Answers()
         state = self.state
         env = self._env_values() if gateway_step else {}
@@ -540,7 +549,7 @@ class Deploy:
         saved_adc = self._saved_gpio('adc_gpio', 1, 10, 1)
         if build:
             answers.adc_gpio = self._ask_gpio('Smoke sensor ADC GPIO (1-10)', saved_adc, 1, 10)
-        if build or boards_step:
+        if build or 'node2' in roles:
             answers.threshold_default = smoke_threshold_default(self.paths.root)
             answers.threshold_mv = self._ask_threshold(answers.threshold_default)
         if gateway_step:
@@ -548,13 +557,14 @@ class Deploy:
             answers.coreiot_token, answers.coreiot_status = self._ask_token('CoreIOT gateway token', current)
             current = env.get('GATEWAY_API_TOKEN', '').strip()
             answers.dashboard_token, answers.dashboard_status = self._ask_token('Dashboard access token', current)
-        if boards_step:
+        if roles:
             saved_ssid = state.get('ssid')
             if not isinstance(saved_ssid, str) or not valid_field('ssid', saved_ssid):
                 saved_ssid = ''
             answers.ssid = self.setup.field('ssid', 'Hotspot SSID', saved_ssid)
             answers.wpass = self.setup.password('wpass', 'Wi-Fi password')
             answers.wpass_status = 'set' if answers.wpass else 'empty'
+        if 'node1' in roles:
             effective_adc = answers.adc_gpio if build else (self._record_adc() or saved_adc)
             default_sda = self._saved_gpio('sda_gpio', 1, 48, 11, {effective_adc})
             answers.sda_gpio = self._ask_gpio('I2C SDA GPIO', default_sda, 1, 48, {effective_adc})
@@ -564,8 +574,7 @@ class Deploy:
         logins = []
         if gateway_step:
             logins.append('gateway')
-        if boards_step:
-            logins.extend(('node1', 'node2'))
+        logins.extend(roles)
         if logins:
             auto = self.setup.choice(
                 'Generate broker passwords automatically? [yes/no] (default yes): ',
@@ -582,19 +591,21 @@ class Deploy:
             answers.pair = self.setup.choice('Pair the boards at the end? [yes/no]: ', ('yes', 'no')) == 'yes'
         return answers
 
-    def print_summary(self, build, gateway_step, boards_step, ask_pair):
+    def print_summary(self, build, gateway_step, roles, ask_pair):
         answers = self.answers
         print('\nSummary:')
         if build:
             print(f'  Smoke sensor ADC GPIO: {answers.adc_gpio}')
-        if build or boards_step:
+        if build or 'node2' in roles:
             print(f'  Node 2 smoke threshold: {answers.threshold_mv} mV')
         if gateway_step:
             print(f'  CoreIOT gateway token: {answers.coreiot_status}')
             print(f'  Dashboard access token: {answers.dashboard_status}')
-        if boards_step:
+        if roles:
+            print(f'  Flash and set up: {", ".join(roles)}')
             print(f'  Hotspot SSID: {answers.ssid}')
             print(f'  Hotspot password: {answers.wpass_status}')
+        if 'node1' in roles:
             print(f'  I2C SDA GPIO: {answers.sda_gpio}')
             print(f'  I2C SCL GPIO: {answers.scl_gpio}')
         if answers.password_status:
@@ -611,12 +622,13 @@ class Deploy:
             print('  Kept: unrelated broker logins, every other gateway/.env value (including the CoreIOT token), '
                   'and the pairing journal.')
 
-    def _save_non_secret_answers(self):
+    def _save_non_secret_answers(self, build, roles):
         answers = self.answers
-        if self._need_build:
+        if build:
             self.state['adc_gpio'] = answers.adc_gpio
-        if self._need_boards:
+        if roles:
             self.state['ssid'] = answers.ssid
+        if 'node1' in roles:
             self.state['sda_gpio'] = answers.sda_gpio
             self.state['scl_gpio'] = answers.scl_gpio
         self.save_state()
@@ -678,7 +690,7 @@ class Deploy:
         fresh = 'fresh' in steps
         build = fresh or 'build' in steps
         gateway_step = fresh or 'gateway' in steps
-        boards_step = fresh or 'boards' in steps
+        roles = _board_roles(steps)
         external = []
         if build:
             external.append('git')
@@ -691,7 +703,7 @@ class Deploy:
             print('Install the missing tools and run again.')
             return False
 
-        if build or boards_step:
+        if build or 'node2' in roles:
             if find_pio(self.env) is None:
                 penv = self._home() / PLATFORMIO_PENV
                 answer = self.setup.choice(
@@ -713,7 +725,7 @@ class Deploy:
                     print('PlatformIO was installed but pio was not found at ~/.platformio/penv/bin/pio.')
                     return False
 
-        if gateway_step or boards_step:
+        if gateway_step or roles:
             broker = find_mosquitto('mosquitto', env=self.env)
             passwd = find_mosquitto('mosquitto_passwd', env=self.env)
             if not broker or not passwd:
@@ -874,35 +886,33 @@ class Deploy:
         self.fresh = fresh
         build = fresh or 'build' in steps
         gateway_step = fresh or 'gateway' in steps
-        boards_step = fresh or 'boards' in steps
+        roles = _board_roles(steps)
         pair_step = 'pair' in steps
-        ask_pair = fresh or ('boards' in steps and not pair_step)
-        self._need_build = build
-        self._need_boards = boards_step
+        ask_pair = roles == ROLES and not pair_step
         try:
-            if gateway_step or boards_step:
+            if gateway_step or roles:
                 self.current_step = 'Recover local gateway'
                 self.services.recover()
-            if build or gateway_step or boards_step or ask_pair:
+            if build or gateway_step or roles:
                 self.current_step = 'Questions'
-                self.answers = self.collect_answers(build, gateway_step, boards_step, ask_pair)
+                self.answers = self.collect_answers(build, gateway_step, roles, ask_pair)
                 self.current_step = 'Tool checks'
                 if not self.check_tools(steps):
                     self._run_undo()
                     return 1
                 self.current_step = 'Summary'
-                self.print_summary(build, gateway_step, boards_step, ask_pair)
+                self.print_summary(build, gateway_step, roles, ask_pair)
                 if self.setup.choice('Continue? [yes/no] (default no): ', ('yes', 'no'), 'no') != 'yes':
                     print('Cancelled.')
                     return 0
-                self._save_non_secret_answers()
+                self._save_non_secret_answers(build, roles)
 
             if gateway_step:
                 self.current_step = 'Dashboard packages'
                 self.install_dashboard_packages()
             if build:
                 self.build_firmware()
-            if gateway_step or boards_step:
+            if gateway_step or roles:
                 self.current_step = 'Hotspot address'
                 self.ask('Join the hotspot on this laptop, then press Enter: ')
                 self.ask_address()
@@ -910,13 +920,13 @@ class Deploy:
             if gateway_step:
                 self.current_step = 'Deploy local gateway'
                 gateway(self)
-            if boards_step:
-                self.current_step = 'Flash and set up boards'
-                boards(self)
+            if roles:
+                self.current_step = 'Flash and set up ' + ', '.join(roles)
+                boards(self, roles)
             if pair_step or (ask_pair and self.answers.pair):
                 self.current_step = 'Pair boards'
                 pair(self)
-            elif ask_pair:
+            elif roles:
                 print(UNPAIRED)
             if 'status' in steps:
                 self.current_step = 'Status'
@@ -944,8 +954,8 @@ def gateway(app):
     app.services.deploy(app)
 
 
-def boards(app):
-    Boards(app).run()
+def boards(app, roles):
+    Boards(app).run(roles)
 
 
 def pair(app):

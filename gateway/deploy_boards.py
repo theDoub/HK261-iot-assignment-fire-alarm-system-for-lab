@@ -80,7 +80,7 @@ def settings_line(answers, role):
     fields = dict(ssid=answers.ssid, wpass=answers.wpass, host=answers.address,
                   user=role, mpass=answers.passwords[role])
     if any(char in fields['mpass'] for char in '\r\n\0'):
-        raise BoardError(f'{role} MQTT password must be a single line. Run option 4 to enter it again.')
+        raise BoardError(f'{role} MQTT password must be a single line. Run ./deploy.sh {role} to enter it again.')
     line = 'FireProvision ' + json.dumps(fields, ensure_ascii=True)
     if len(line) > 799:
         longest = sorted(fields, key=lambda field: len(json.dumps(fields[field])), reverse=True)
@@ -544,7 +544,7 @@ class Boards:
     @staticmethod
     def login_recovery(board):
         print(f'{board.role} may have accepted its settings before the broker login was updated. '
-              'Run option 4 again to fix this board.')
+              f'Run ./deploy.sh {board.role} again to fix this board.')
 
     def verify(self, usb, board):
         hello = f'{pairing.PREFIX}{board.role}/hello'
@@ -664,10 +664,10 @@ class Boards:
         return self.app.setup.choice(f'Plug in {roles}, then choose {action} or finish (default finish): ',
                                      (action, 'finish'), 'finish') == action
 
-    def run(self):
-        wanted = set(pairing.ROLES)
+    def run(self, roles=pairing.ROLES):
+        wanted = set(roles)
         done = set()
-        for role in pairing.ROLES:
+        for role in roles:
             settings_line(self.answers, role)
         try:
             while wanted:
