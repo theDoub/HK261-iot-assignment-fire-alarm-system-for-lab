@@ -55,8 +55,7 @@ Both boards are **YoloUNO (ESP32-S3)**. Always power off boards before wiring an
 │   ├── fire-smoke-figma/   # Local LAN React + Vite web dashboard (port 5173)
 │   └── src/                # Optional React Native (Expo SDK 54) mobile app
 ├── be/                     # Optional Spring Boot 3.4 + PostgreSQL backend (port 8080)
-├── CoreIOT/                # ThingsBoard/CoreIOT rule chain, dashboard JSON, and test scripts
-└── docs/                   # Detailed setup guide and Node 1 technical reference
+└── CoreIOT/                # ThingsBoard/CoreIOT rule chain, dashboard JSON, and test scripts
 ```
 
 ---
@@ -364,8 +363,7 @@ node CoreIOT/test_dashboard.js
 
 ## Further Documentation
 
-- [End-to-End Setup Guide](docs/03-setup-guide.md) — full hardware bring-up, provisioning, and acceptance workflow
-- [Node 1 (Tasmota Sensor Node) Guide](docs/t01-tasmota-sensor-node.md) — Tasmota build kit, I2C/ADC configuration, and diagnostics
+- [Node 1 (Tasmota Sensor Firmware) Reference](hw/tasmota/README.md) — custom Tasmota v16.0.0 build kit, wiring, provisioning, and telemetry contract
 - [Node 2 (Actuator Firmware) Reference](hw/firmware/README.md) — RTOS tasks, MQTT/HTTP contracts, local fallback rules, and `FireProvision` protocol
 - [Gateway Reference](gateway/README.md) — environment variables, Mosquitto TLS/ACL details, and ESP-NOW pairing runbook
 - [CoreIOT Guide](CoreIOT/README.md) — rule chain logic, simulators, and notification setup
