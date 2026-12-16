@@ -86,6 +86,8 @@ For an existing installation, privately back up the matched firmware, wiring and
 
 ## 9. Node 1: build, flash and provision
 
+This is the serial path. To provision without serial or `secrets.h`, use [step 10a](#10a-ap-setup-no-serial) after the build and flash below.
+
 From the repository root, substitute the verified free ADC1 GPIO and serial port. Record the image and patch hashes printed by the build.
 
 ```sh
@@ -123,14 +125,14 @@ Restart 1
 
 ## 10. Node 2: prepare the actuator image
 
-Prepare the actuator now, but flash it only after bench acceptance. From the repository root:
+Prepare the actuator now, but flash it only after bench acceptance. This is the serial/secrets.h path; to provision without serial or `secrets.h`, use [step 10a](#10a-ap-setup-no-serial) after the build below. From the repository root:
 
 ```sh
 cd hw/firmware
 cp include/secrets.example.h include/secrets.h
 ```
 
-Edit `hw/firmware/include/secrets.h`: set `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_HOST_DEFAULT` to the recorded numeric laptop IP, `MQTT_USERNAME` to `node2`, and `MQTT_PASSWORD` to its broker password; keep `MQTT_PORT` at 8883. Never commit this gitignored file. Set the verified `BUZZER_PIN`, `LED_RING_PIN`, `NUM_LEDS` and `BUZZER_ACTIVE_HIGH` in `hw/firmware/include/config.h`. The 400 mV default is provisional; after the calibration in step 11, set `LOCAL_SMOKE_THRESHOLD_MV` and the cloud `SMOKE_THRESHOLD` to the same measured value, re-import the chain and rebuild before flashing. Validate the temperature threshold separately. From `hw/firmware`:
+Edit `hw/firmware/include/secrets.h`: set `WIFI_SSID`, `WIFI_PASSWORD`, `MQTT_HOST_DEFAULT` to the recorded numeric laptop IP, `MQTT_USERNAME` to `node2`, and `MQTT_PASSWORD` to its broker password. The broker port is fixed at 8883 in firmware. Never commit this gitignored file. Set the verified `BUZZER_PIN`, `LED_RING_PIN`, `NUM_LEDS` and `BUZZER_ACTIVE_HIGH` in `hw/firmware/include/config.h`. The 400 mV default is provisional; after the calibration in step 11, set `LOCAL_SMOKE_THRESHOLD_MV` and the cloud `SMOKE_THRESHOLD` to the same measured value, re-import the chain and rebuild before flashing. Validate the temperature threshold separately. From `hw/firmware`:
 
 ```sh
 pio run -e yolo_uno
@@ -144,6 +146,27 @@ pio device monitor -b 115200
 ```
 
 The boot log reports pins, broker and the board IP when Wi-Fi connects. Open `http://<YOLOUNO_2_IP>/api/status`; a missing peer or heartbeat can cause a fault or fallback until pairing finishes. See the [actuator guide](../hw/firmware/README.md).
+
+## 10a. AP setup (no serial)
+
+**Maintenance only:** Node 1 stops sensor reporting and Node 2 stops receiving peer and MQTT alarms while in setup. Use a trusted location: both APs are open and HTTP does not encrypt passwords. After activation, verify MQTT and the alarm path before relying on the system.
+
+Alternative to the serial commands in steps 9–10 once both images are built and flashed and the broker from step 4 is running. No `secrets.h` edit or reflash is needed to change Wi-Fi, the broker host or credentials.
+
+Repeat for each board, one at a time:
+
+| Board | Setup Wi-Fi (suffix from MAC) | MQTT login | When the AP opens |
+|---|---|---|---|
+| Node 1, custom Tasmota | `FireAlarm-Node1-xxxxxx` | `node1` | Both Wi-Fi slots empty or reconfiguration requested |
+| Node 2, actuator | `FireAlarm-Node2-xxxxxx` | `node2` | No valid saved or compiled settings, or reconfiguration requested |
+
+1. Join the board's AP and open `http://192.168.4.1`. Stay connected even if your phone reports no Internet.
+2. Enter the hotspot SSID and password, broker host `<HOTSPOT_IP>` and the board's login and password from step 4. TLS port `8883` is fixed.
+3. Select **Save & Test Wi-Fi**. The AP may change channels; rejoin and reopen the same address if needed. Wait for **connected** and note the displayed IP. If the test fails or the connection drops, correct the settings and retry. This tests Wi-Fi, not MQTT.
+4. Select **Switch to Production** while connected. Rebooting before this step returns to setup; re-enter the settings and test again. Rejoin the hotspot after activation.
+5. **Node 1:** the firmware sets topic/client `lab_node1` and `TelePeriod 10`. Use the Tasmota console at the board IP to complete step 9's GPIO/I2C, `SetOption2 0` and rule commands. Verify `tele/lab_node1/SENSOR`. **Node 2:** check `http://<YOLOUNO_2_IP>/api/status`.
+
+To change settings later, select **Reconfigure (AP mode)** on the board's production page before changing the hotspot. Wi-Fi loss alone does not open setup. Anyone with access to an unprotected production page can request a setup reboot; keep the LAN private.
 
 ## 11. ESP-NOW bench acceptance and supervised cutover
 
@@ -208,14 +231,15 @@ The boot log reports pins, broker and the board IP when Wi-Fi connects. Open `ht
 
 Start the hotspot on the recorded channel, then Mosquitto from the repository root, the gateway from `gateway/` with its virtual environment active, and the dashboard from `fe/fire-smoke-figma/` using the commands above. Power both paired boards and allow warm-up. Check health, readings and outputs. Stop each process with Ctrl-C and power off the boards when finished.
 
-If the hotspot IP changes, stop Mosquitto, run `bash gateway/create-tls.sh <NEW_HOTSPOT_IP>`, update Node 1 with `MqttHost <LAPTOP_IP>` over private serial, update `MQTT_HOST_DEFAULT` in Node 2's private header and reflash it, then restart the broker. The certificate is reused. If the channel changes, use the new channel for supervised pairing or rotation and repeat channel recovery checks; the installed pair stores its channel. Rotate exposed broker credentials, re-provision affected boards and restart the broker to disconnect retired clients. For replacement, revoke the retired login, verify both addresses and run `python pairing.py rotate --channel <CHANNEL>`. See [gateway pairing](../gateway/README.md#esp-now-bench-pairing-phase-15).
+If the hotspot IP or Wi-Fi changes, stop Mosquitto, run `bash gateway/create-tls.sh <NEW_HOTSPOT_IP>`, restart the broker, then update both boards without reflashing. Node 1: change Wi-Fi in its web UI or `MqttHost`/settings in **Configuration → Configure MQTT** (or `MqttHost <LAPTOP_IP>` over serial). Node 2: select **Reconfigure (AP mode)** on its production page, join its setup AP, enter the new Wi-Fi and MQTT host, **Save & Test Wi-Fi**, wait for `ok`, then **Switch to Production**. The certificate is reused. If the channel changes, use the new channel for supervised pairing or rotation and repeat channel recovery checks; the installed pair stores its channel. Rotate exposed broker credentials, re-provision affected boards (same flow, or step 9–10 serial path) and restart the broker to disconnect retired clients. For replacement, revoke the retired login, verify both addresses and run `python pairing.py rotate --channel <CHANNEL>`. See [gateway pairing](../gateway/README.md#esp-now-bench-pairing-phase-15).
 
 ## 14. Troubleshooting
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
 | Node 1 build stops | `FIRE_ADC_GPIO` missing or outside ADC1 | Verify a free GPIO1–GPIO10 and rebuild using step 9. |
-| Node 2 build fails | Private `secrets.h` or MQTT login missing | Copy the template and fill required fields in step 10. |
+| Node 2 stays in setup AP | Unprovisioned board (no valid NVS or `secrets.h` config) or `force` flag set | Join `FireAlarm-Node2-xxxxxx`, complete [step 10a](#10a-ap-setup-no-serial), then **Switch to Production**. |
+| Node 1 or 2 cannot reach MQTT | Wrong login, password, host or port | Confirm the `node1`/`node2` broker logins and `<HOTSPOT_IP>`; reconfigure over the setup AP ([step 10a](#10a-ap-setup-no-serial)) or the Tasmota web UI. |
 | MQTT refused | Wrong login, password or listener port | Check private credentials, ACL and port 8883; see the [broker guide](../gateway/README.md#broker-authentication-and-listener). |
 | Smoke unavailable | `smokeFault` is `warming`, `invalid` or `saturated` | Allow warm-up, inspect wiring and supply, or address clipping; follow [calibration](../hw/hardware_docs/calibration/README.txt). |
 | Node 2 stays in local fallback | No token or unhealthy cloud connection means no heartbeat | Set the token privately and check CoreIOT connectivity. |

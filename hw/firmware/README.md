@@ -15,9 +15,10 @@ A lost gateway falls back to the local smoke rule, which still depends on Node 1
   applied or rejected command on `lab/node2/ack`.
 - Treats the gateway as alive only while heartbeats keep arriving on `lab/gateway/heartbeat`. Without
   them it raises its own alarm from the smoke rule, and with no alarm it shows the ring dim yellow.
-- Serves a self-contained page on port 80 (status, mute, 2 s self-test). No external assets, because
-  the hotspot may have no internet. The page cannot change the broker host or the credentials: both
-  are fixed in `secrets.h`, so a hotspot user can never redirect the node's login to another host.
+- Serves a self-contained page on port 80 (status, mute, 2 s self-test, Reconfigure (AP mode)). No
+  external assets, because the hotspot may have no internet. The production page cannot change the
+  broker host or credentials; those are accepted only over the open setup AP described in [Setup](#setup),
+  so a hotspot user can never redirect the node's login to another host.
 
 ### Tasks
 
@@ -62,18 +63,53 @@ the "TO VERIFY" lines and the current physical wiring order live in [`../hardwar
 
 ## Setup
 
-1. `cp include/secrets.example.h include/secrets.h`, then set `WIFI_SSID`, `WIFI_PASSWORD`,
-   `MQTT_HOST_DEFAULT` (the numeric hotspot IPv4 address of the laptop), keep
-   `MQTT_PORT` at `8883`, and set `MQTT_USERNAME` (`node2`) and `MQTT_PASSWORD` (the matching broker
-   password). Create that login using [`gateway/mosquitto.conf`](../../gateway/mosquitto.conf) and
-   flash the board before switching the broker to authenticated mode. The gitignored `secrets.h`
-   and both MQTT credential settings are required at build time. An empty username connects
-   anonymously, which this broker rejects. The broker host is fixed at build time, so the board never
-   sends its login to a host chosen at runtime.
+`include/secrets.h` is optional. When present, its macros are fallback defaults; when absent, a
+fresh board has no config and starts in setup mode. Build-time defaults never override an NVS config.
+
+1. Create the `node2` broker login using [`gateway/mosquitto.conf`](../../gateway/mosquitto.conf)
+   before switching the broker to authenticated mode. Provision Wi-Fi and MQTT through the AP flow
+   below, or bake defaults: `cp include/secrets.example.h include/secrets.h`, then set `WIFI_SSID`,
+   `WIFI_PASSWORD`, `MQTT_HOST_DEFAULT` (the numeric hotspot IPv4 address of the laptop), and set
+   `MQTT_USERNAME` (`node2`) and `MQTT_PASSWORD` (the matching broker password). The broker port is
+   fixed at `8883` by `BROKER_TLS_PORT` in `include/config.h`; it is not a header or page setting.
+   The gitignored `secrets.h` is never committed. An empty username connects anonymously,
+   which this broker rejects.
 2. Adjust `include/config.h` for the hardware: pins, `NUM_LEDS`, `BUZZER_ACTIVE_HIGH`,
    `LOCAL_SMOKE_THRESHOLD_MV`, `LED_BRIGHTNESS`. TCP connect and socket timeouts and the MQTT buffer
    size are there too.
-3. Changing Wi-Fi, the broker host, or the MQTT credentials needs a reflash.
+3. Changing Wi-Fi, the broker host, or the MQTT credentials needs no reflash: reboot into setup mode
+   from the production page (**Reconfigure (AP mode)**) and re-enter them.
+
+### Modes and boot decision
+
+Config lives in NVS namespace `cfg` (`ssid`, `wpass`, `host`, `user`, `mpass`, `force`); it is
+loaded once in `setup()` and is immutable until reboot. NVS wins when `valid()` (non-empty `ssid`,
+`host`, `user`, `mpass`; `wpass` may be empty for open Wi-Fi), else `secrets.h` defaults when
+present and valid, else setup mode.
+
+| Mode | When | Behavior |
+|---|---|---|
+| `setup` | NVS `force` flag set, or no valid config | Open AP `FireAlarm-Node2-<last 3 MAC bytes hex>` (e.g. `FireAlarm-Node2-a1b2c3`) at `192.168.4.1`; ESP-NOW and MQTT tasks skipped; web server runs without a station connection |
+| `production` | Valid config and no `force` flag | Normal paired operation. Wi-Fi loss never falls back to setup mode; the ESP-NOW dwell/pairing contract is unchanged |
+
+### AP provisioning flow
+
+1. Flash once and power the unprovisioned board. Join the open `FireAlarm-Node2-xxxxxx` AP from a
+   phone or laptop.
+2. Open `http://192.168.4.1` and enter: SSID (1–32 chars), Wi-Fi password (empty, or 8–63 for WPA2),
+   MQTT host (numeric IPv4 of the laptop, 1–63 chars, no whitespace), MQTT username (1–32 chars,
+   prefilled `node2`) and MQTT password (1–64 chars). Port is fixed at `8883`, TLS only.
+3. Select **Save & Test Wi-Fi**. The board sets the setup flag before saving credentials, so a
+   restart before activation returns to setup. Each attempt starts a fresh 20 s Wi-Fi test;
+   the page polls status every 2 s. The AP follows the hotspot channel during the test, so the phone
+   may briefly drop the setup AP — rejoin it and reopen the page.
+4. While the tested network is still **connected**, select **Switch to Production**. The board clears the `force` flag and
+   reboots into production mode.
+5. To reconfigure later, select **Reconfigure (AP mode)** on the production page: the board sets
+   `force` and reboots into setup mode. Join the setup AP and repeat.
+
+Both setup APs are open. Anyone in radio range can provision an unprovisioned board or
+one rebooted into setup mode. Production never accepts config changes from the hotspot LAN.
 
 ## TLS
 
@@ -84,8 +120,9 @@ MQTT passwords or ESP-NOW pairing keys. Keep the hotspot isolated and use a stro
 There is no plaintext fallback or time synchronization requirement for MQTT.
 
 Create the broker identity and listener using [`gateway/README.md`](../../gateway/README.md).
-Set `MQTT_HOST_DEFAULT` to a reachable numeric IPv4 address of the laptop on the hotspot; a new
-address requires a listener update and a board reflash, but no certificate regeneration.
+Set the MQTT host to a reachable numeric IPv4 address of the laptop on the hotspot (build-time
+default or setup AP); a new address requires a listener update and re-provisioning through
+**Reconfigure (AP mode)**, but no certificate regeneration or reflash.
 
 Time and stall limits: Wi-Fi association is asynchronous; a TCP connect or a later socket read/write
 uses `MQTT_CONNECT_TIMEOUT_MS` (1 s), and the TLS handshake uses `MQTT_TLS_HANDSHAKE_TIMEOUT_S`
@@ -105,10 +142,11 @@ PlatformIO is at `~/.platformio/penv/bin/pio` (not on `PATH`).
 | Flash | `~/.platformio/penv/bin/pio run -e yolo_uno -t upload` |
 | Monitor (115200 baud) | `~/.platformio/penv/bin/pio device monitor -b 115200` |
 
-The `native` environment runs `test/test_alarm_logic` and `test/test_peer_smoke` with Unity and the
-same ArduinoJson version as the device. The boot log prints the reset reason, pins, broker host and
-build time, and the IP once Wi-Fi is up (`wifi: connected ip=... broker_host=...`). USB CDC is on at
-boot, so the monitor follows the native USB port.
+The `native` environment runs `test/test_alarm_logic`, `test/test_peer_smoke` and
+`test/test_provision` with Unity and the same ArduinoJson version as the device. The boot log prints
+the reset reason, pins, broker host, build time, `mode=setup|production` and the SSID, and the IP
+once Wi-Fi is up (`wifi: connected ip=... broker_host=...`). USB CDC is on at boot, so the monitor
+follows the native USB port.
 
 ## Ring colours
 
@@ -229,12 +267,25 @@ The page and the API share port 80. Every response is `Content-Type: application
 | `GET /api/status` | — | 200: `{"linkFault","sensorFault","buzzerStatus","ledStatus","fireStatus","muted","gatewayOnline","mqttConnected","mqttHost","ip","rssi","uptimeS"}` |
 | `POST /api/mute` | `Content-Type: application/json`, any JSON body | 200 status JSON after the safety pass; cancels a running self-test; the MQTT task publishes `lab/node2/state` as soon as it is connected |
 | `POST /api/test` | `Content-Type: application/json`, any JSON body | 200 status JSON, or 409 `{"error":"alarm active"}` unless `fireStatus` is `NORMAL`. Buzzer on and ring red for 2 s; not published as state |
+| `POST /api/setup` | `Content-Type: application/json`, any JSON body | 200 `{"rebooting":true}`: sets the NVS `force` flag, flushes and restarts into setup mode |
 | Wrong method on a known path | — | 405 with an `Allow` header and `{"error":"method not allowed"}` |
 | Missing `Content-Type: application/json` on a POST | — | 415 `{"error":"unsupported media type"}` |
 | Unknown path | — | 404 `{"error":"not found"}` |
 
 The self-test ends after 2 s, earlier when an alarm starts, and at once when an accepted command or a
 mute arrives. A rejected command changes nothing, so it cannot cancel the self-test.
+
+### Setup-mode routes
+
+Only reachable in setup mode on the open setup AP. Every POST requires
+`Content-Type: application/json`; bodies are at most 512 bytes.
+
+| Method and path | Request | Response |
+|---|---|---|
+| `GET /` | — | 200 `text/html`: setup page (fields, Save & Test Wi-Fi, status line, Switch to Production) |
+| `POST /api/config` | JSON with `ssid`, `wpass`, `host`, `user`, `mpass` | Validates, saves to NVS without clearing `force`, starts the Wi-Fi test (AP+STA, 20 s timeout); 200 `{"saved":true}` or 400 with a field error |
+| `GET /api/setup-status` | — | 200 `{"wifi":"idle"\|"testing"\|"ok"\|"fail","ip":"<sta ip or empty>"}` |
+| `POST /api/production` | `Content-Type: application/json`, any JSON body | Only after the test reached `ok`: clears `force`, 200 `{"rebooting":true}`, restarts into production; otherwise 409 |
 
 ## Test recipes
 
@@ -325,11 +376,12 @@ Fallback tests:
 
 1. Power the board and open the serial monitor: the boot log prints `broker_host` and, once Wi-Fi is
    up, `wifi: connected ip=<board-ip>`.
-2. If the hotspot changed, the Wi-Fi credentials changed too — reflash with the new `secrets.h`
-   (`pio run -e yolo_uno -t upload`).
-3. If the laptop's address changed, update `MQTT_HOST_DEFAULT` in `secrets.h` and the broker
-   listener (`gateway/README.md`) and reflash; the page has no broker field, so
-   nothing reachable over the hotspot can redirect the node's login.
+2. If the hotspot or its Wi-Fi password changed, press **Reconfigure (AP mode)** on the production
+   page, join the setup AP, enter the new credentials, **Save & Test Wi-Fi**, then **Switch to
+   Production**. No reflash.
+3. If the laptop's address changed, update the broker listener (`gateway/README.md`) and enter the
+   new MQTT host the same way (Reconfigure (AP mode) → setup AP). The production page has no broker
+   field, so nothing reachable over the hotspot can redirect the node's login.
 4. Check the page: peer health is good, the gateway is online, the broker is connected, and the ring is green.
 5. Start the heartbeat simulator if the gateway is not running; otherwise the node is in local mode
    and can alarm from fresh Node 1 smoke readings.
@@ -340,14 +392,15 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
 
 | State | Meaning |
 |---|---|
-| `4` | Bad username or password; check the flashed `node2` credentials against the broker login. |
+| `4` | Bad username or password; check the configured `node2` credentials (Reconfigure (AP mode)) against the broker login. |
 | `5` | Not authorized to connect; check that the username is not empty and the broker accepts the `node2` login. |
 
 ## Security notes
 
-- The HTTP API has **no authentication**. Anyone on the hotspot can mute, run the self-test and read
-  the status. Accepted for an isolated classroom demo. It cannot change the broker host or the
-  credentials: those live only in the flashed `secrets.h`.
+- The production HTTP API has **no authentication**. Anyone on the hotspot can mute, run the self-test
+  and read the status. Accepted for an isolated classroom demo. It cannot change the broker host or
+  the credentials; those are accepted only over the open setup AP. Anyone in radio range can
+  provision an unprovisioned board or one rebooted into setup mode.
 - Run it on the hotspot only, never on a shared or campus network.
 - The `Content-Type: application/json` guard on every POST blocks drive-by form posts from a page a
   hotspot user opens; it is not a substitute for authentication. The page renders every value with
@@ -371,8 +424,11 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
   working.
 - A board reset drops the cloud outputs; recovery relies on the gateway replay of `setAlarm` with its
   `muted` flag, so a muted alarm comes back silent.
-- The broker host is a build-time constant; pointing the board at a new laptop needs a reflash and
-  an updated broker listener.
+- Wi-Fi loss never enters setup mode; the board keeps its paired ESP-NOW channel dwell until Wi-Fi
+  returns or someone explicitly selects **Reconfigure (AP mode)**.
+- The broker host and credentials live in NVS (or build-time `secrets.h` defaults) and are immutable
+  until reboot; pointing the board at a new laptop needs an updated broker listener and
+  re-provisioning through the setup AP (**Reconfigure (AP mode)**), not a reflash.
 - TLS needs roughly 40 KB of heap during the handshake, allocated when the MQTT task connects and
   released after `stop()`. If the handshake fails for lack of memory the node logs the failure and
   keeps retrying; the alarm path is unchanged.

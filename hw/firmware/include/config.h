@@ -1,5 +1,7 @@
 #pragma once
 
+#include <stdint.h>
+
 // Compile-time settings for the actuator node. Header-only and Arduino-free for native tests.
 // GPIO driving the MKE-M03 buzzer; confirm against hw/hardware_docs/pin_mapping.
 constexpr int BUZZER_PIN = 5;
@@ -76,6 +78,9 @@ constexpr unsigned int MQTT_KEEPALIVE_S = 5;
 // Delay before retrying a state publish the broker refused, in milliseconds, so a half-open socket
 // is not spun on every pass. A successful publish or a reconnect resets it.
 constexpr unsigned long MQTT_PUBLISH_RETRY_MS = 250;
+// The broker listener is TLS-only. The port is a firmware constant, never a config field, so no
+// private header or saved config can point the login at a plaintext listener.
+constexpr uint16_t BROKER_TLS_PORT = 8883;
 
 // Consecutive high or normal cycles needed to set or clear the local alarm.
 constexpr int REQUIRED_CYCLES = 3;

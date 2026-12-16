@@ -1,10 +1,6 @@
 // Actuator firmware. The safety task evaluates peer smoke snapshots and drives the buzzer. Radio
 // service, the web page, and MQTT run outside that task so a stalled network call cannot delay it.
 
-#if !__has_include("secrets.h")
-#error "secrets.h is missing: copy include/secrets.example.h to include/secrets.h and fill in the values"
-#endif
-
 #include <Arduino.h>
 #include <ArduinoJson.h>
 #include <PubSubClient.h>
@@ -21,25 +17,14 @@
 #include <string.h>
 
 #include "alarm_logic.h"
-#include "secrets.h"
 #include "config.h"
 #include "hardware_io.h"
 #include "peer_smoke.h"
 #include "peer_transport.h"
+#include "provision.h"
+#include "setup_page.h"
+#include "setup_wifi.h"
 #include "web_page.h"
-
-#if !defined(MQTT_USERNAME) || !defined(MQTT_PASSWORD)
-#error "secrets.h must define MQTT_USERNAME and MQTT_PASSWORD: see include/secrets.example.h"
-#endif
-#if MQTT_PORT != 8883
-#error "MQTT_PORT must be 8883: TLS is required and the broker certificate is not verified"
-#endif
-
-constexpr bool sameString(const char* left, const char* right) {
-  return *left == *right && (*left == '\0' || sameString(left + 1, right + 1));
-}
-static_assert(sameString(MQTT_USERNAME, "node2") && sizeof(MQTT_PASSWORD) > 1,
-              "Configure the production node2 broker login in secrets.h");
 
 // Web server port and the serial monitor baud rate.
 constexpr uint16_t WEB_PORT = 80;
@@ -47,6 +32,10 @@ constexpr unsigned long SERIAL_BAUD = 115200;
 
 // Length of the buzzer and LED self-test started from the web page, in milliseconds.
 constexpr unsigned long SELF_TEST_MS = 2000;
+// Longest config body accepted on the setup AP, in bytes.
+constexpr size_t MAX_CONFIG_BODY = 512;
+// Time allowed for the reboot response to leave the socket before restarting.
+constexpr unsigned long REBOOT_FLUSH_MS = 300;
 
 constexpr char JSON_CONTENT_TYPE[] = "application/json";
 // Room for the status document, the largest JSON the server sends.
@@ -67,8 +56,8 @@ AlarmConfig makeAlarmConfig() {
                      static_cast<uint8_t>(REQUIRED_CYCLES), static_cast<size_t>(MAX_ID_LENGTH)};
 }
 
-// The broker host is fixed at build time, and the MQTT task is the only code that touches the client,
-// its socket and the web server's socket belongs to the web task alone.
+// The MQTT task is the only code that touches the client; its socket and the web server's socket
+// belong to the web task alone.
 WiFiClientSecure networkClient;
 PubSubClient mqtt(networkClient);
 WebServer server(WEB_PORT);
@@ -102,6 +91,10 @@ RingColor ringColorDrawn = RingColor::Off;
 // Written under the state lock by the MQTT task, so the web task reports connectivity without
 // touching the MQTT socket.
 bool mqttLinkUp = false;
+
+// Boot mode and setup-AP Wi-Fi test state. Web task owns the test state.
+bool setupMode = false;
+SetupWifi wifiTest;
 
 // The MQTT task's own copy of the publish bookkeeping: the revision and mute last accepted, when, and
 // the earliest retry after a refused publish.
@@ -207,7 +200,7 @@ size_t buildStatusJson(const Snapshot& state, char* buf, size_t cap) {
   JsonDocument doc;
   addStateKeys(doc, state);
   doc["mqttConnected"] = state.mqttConnected;
-  doc["mqttHost"] = MQTT_HOST_DEFAULT;
+  doc["mqttHost"] = provisionConfig().host;
   doc["ip"] = WiFi.localIP().toString();
   doc["rssi"] = WiFi.RSSI();
   doc["uptimeS"] = millis() / 1000;
@@ -264,13 +257,14 @@ void logFailure(const char* action, const char* topic, bool ok) {
 
 // Connects to the broker.
 void connectMqtt() {
-  if (!mqtt.connect(clientId, MQTT_USERNAME, MQTT_PASSWORD, TOPIC_STATUS, 0, true, "offline",
+  const provision::Config& cfg = provisionConfig();
+  if (!mqtt.connect(clientId, cfg.user, cfg.mpass, TOPIC_STATUS, 0, true, "offline",
                     true)) {
     // -2 is a failed TCP connect and -4 a CONNACK that did not arrive in time.
-    Serial.printf("mqtt: connect to %s failed (state %d)\n", MQTT_HOST_DEFAULT, mqtt.state());
+    Serial.printf("mqtt: connect to %s failed (state %d)\n", cfg.host, mqtt.state());
     return;
   }
-  Serial.printf("mqtt: connected to %s\n", MQTT_HOST_DEFAULT);
+  Serial.printf("mqtt: connected to %s\n", cfg.host);
   logFailure("subscribe", TOPIC_COMMAND, mqtt.subscribe(TOPIC_COMMAND, 1));
   logFailure("subscribe", TOPIC_GATEWAY_HEARTBEAT, mqtt.subscribe(TOPIC_GATEWAY_HEARTBEAT));
   logFailure("publish", TOPIC_STATUS, mqtt.publish(TOPIC_STATUS, "online", true));
@@ -476,16 +470,111 @@ void routeTest() {
 
 void routeNotFound() { sendError(404, "not found"); }
 
+// Sends the reboot ack, lets it leave the socket, then restarts.
+void respondRebooting() {
+  server.send(200, JSON_CONTENT_TYPE, "{\"rebooting\":true}");
+  server.client().flush();
+  delay(REBOOT_FLUSH_MS);
+  ESP.restart();
+}
+
+// Setup-mode routes only.
+
+void routeSetupRoot() {
+  if (server.method() != HTTP_GET) {
+    return rejectMethod("GET");
+  }
+  server.send_P(200, "text/html", SETUP_PAGE_HTML);
+}
+
+void routeConfig() {
+  if (server.method() != HTTP_POST) {
+    return rejectMethod("POST");
+  }
+  if (!acceptJsonPost()) {
+    return;
+  }
+  const String body = server.hasArg("plain") ? server.arg("plain") : String();
+  if (body.length() > MAX_CONFIG_BODY) {
+    return sendError(413, "payload too large");
+  }
+  wifiTest.invalidate();
+  provision::Config cfg;
+  char err[64];
+  if (!provision::fromJson(body.c_str(), body.length(), cfg, err, sizeof err)) {
+    return sendError(400, err);
+  }
+  if (!provisionSaveConfig(cfg)) {
+    return sendError(500, "save failed");
+  }
+  // Ack before the mode switch: joining the hotspot can move the AP channel and drop the client.
+  server.send(200, JSON_CONTENT_TYPE, "{\"saved\":true}");
+  wifiTest.start(cfg);
+}
+
+void routeSetupStatus() {
+  if (server.method() != HTTP_GET) {
+    return rejectMethod("GET");
+  }
+  server.send(200, JSON_CONTENT_TYPE, wifiTest.statusJson());
+}
+
+void routeProduction() {
+  if (server.method() != HTTP_POST) {
+    return rejectMethod("POST");
+  }
+  if (!acceptJsonPost()) {
+    return;
+  }
+  if (!wifiTest.connected()) {
+    return sendError(409, "wifi test not ok");
+  }
+  if (!provisionSetForce(false)) {
+    return sendError(500, "save failed");
+  }
+  respondRebooting();
+}
+
+// Production-mode route: reboot into setup mode without accepting any credential from the LAN.
+
+void routeSetup() {
+  if (server.method() != HTTP_POST) {
+    return rejectMethod("POST");
+  }
+  if (!acceptJsonPost()) {
+    return;
+  }
+  if (!provisionSetForce(true)) {
+    return sendError(500, "save failed");
+  }
+  respondRebooting();
+}
+
 void registerRoutes() {
   // Only the collected header is available to the handlers.
   const char* headerKeys[] = {"Content-Type"};
   server.collectHeaders(headerKeys, 1);
 
   // One handler per path, so each can answer other methods with 405 itself.
-  server.on("/", HTTP_ANY, routeRoot);
-  server.on("/api/status", HTTP_ANY, routeStatus);
-  server.on("/api/mute", HTTP_ANY, routeMute);
-  server.on("/api/test", HTTP_ANY, routeTest);
+  if (setupMode) {
+    // AP+STA listens on both interfaces during a test. Never serve setup over the LAN.
+    auto apOnly = [](void (*handler)()) {
+      return [handler]() {
+        if (server.client().localIP() != WiFi.softAPIP()) return routeNotFound();
+        handler();
+      };
+    };
+    server.on("/", HTTP_ANY, apOnly(routeSetupRoot));
+    server.on("/api/config", HTTP_ANY, apOnly(routeConfig));
+    server.on("/api/setup-status", HTTP_ANY, apOnly(routeSetupStatus));
+    server.on("/api/production", HTTP_ANY, apOnly(routeProduction));
+  } else {
+    server.on("/", HTTP_ANY, routeRoot);
+    server.on("/api/status", HTTP_ANY, routeStatus);
+    server.on("/api/mute", HTTP_ANY, routeMute);
+    server.on("/api/test", HTTP_ANY, routeTest);
+    server.on("/api/setup", HTTP_ANY, routeSetup);
+  }
   server.onNotFound(routeNotFound);
 }
 
@@ -553,13 +642,24 @@ void safetyTask(void*) {
 void webTask(void*) {
   bool started = false;
   for (;;) {
-    if (!started && WiFi.status() == WL_CONNECTED) {
+    if (!started && (setupMode || WiFi.status() == WL_CONNECTED)) {
+      if (setupMode && !WiFi.softAP(provisionApSsid().c_str(), nullptr, 1, 0, 4)) {
+        Serial.println("setup: softAP start failed; retrying");
+        vTaskDelay(pdMS_TO_TICKS(1000));
+        continue;
+      }
       started = true;
       server.begin();
-      Serial.printf("wifi: connected ip=%s broker_host=%s\n", WiFi.localIP().toString().c_str(),
-                    MQTT_HOST_DEFAULT);
+      if (setupMode) {
+        Serial.printf("setup: ap_ssid=%s ip=%s\n", provisionApSsid().c_str(),
+                      WiFi.softAPIP().toString().c_str());
+      } else {
+        Serial.printf("wifi: connected ip=%s broker_host=%s\n",
+                      WiFi.localIP().toString().c_str(), provisionConfig().host);
+      }
     }
     if (started) {
+      if (setupMode) wifiTest.connected();
       server.handleClient();
     }
     vTaskDelay(pdMS_TO_TICKS(NETWORK_POLL_INTERVAL_MS));
@@ -607,6 +707,8 @@ void mqttTask(void*) {
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
+  provisionBegin();
+  setupMode = provisionIsSetupMode();
 
   // The alarm work starts first, before anything that can stall: the Wi-Fi association and the boot
   // log. Without it the board would have no local alarm, so a failure restarts the board. The buzzer
@@ -627,6 +729,23 @@ void setup() {
     ESP.restart();
   }
 
+  if (setupMode) {
+    WiFi.persistent(false);
+    WiFi.setAutoReconnect(false);
+    WiFi.mode(WIFI_AP);
+    const String apSsid = provisionApSsid();
+    registerRoutes();
+    const bool webStarted =
+        xTaskCreatePinnedToCore(webTask, "web", WEB_TASK_STACK_BYTES, nullptr, 1, nullptr,
+                                WEB_TASK_CORE) == pdPASS;
+    if (!webStarted) {
+      Serial.println("boot: could not start the web task, restarting");
+      ESP.restart();
+    }
+    Serial.printf("boot: mode=setup wifi_ssid=%s built=%s %s\n", apSsid.c_str(), __DATE__, __TIME__);
+    return;
+  }
+
   uint8_t mac[6];
   peerBegin(mac);  // Load the installed pair and start listening before any AP or TLS attempt.
   snprintf(clientId, sizeof clientId, "node2-%02x%02x%02x%02x%02x%02x", mac[0], mac[1], mac[2],
@@ -634,7 +753,7 @@ void setup() {
   networkClient.setInsecure();
   networkClient.setHandshakeTimeout(MQTT_TLS_HANDSHAKE_TIMEOUT_S);
   networkClient.setTimeout(MQTT_CONNECT_TIMEOUT_MS);
-  mqtt.setServer(MQTT_HOST_DEFAULT, MQTT_PORT);
+  mqtt.setServer(provisionConfig().host, BROKER_TLS_PORT);
   mqtt.setCallback(onMqttMessage);
   // Without the buffer the client would write through a null pointer, so MQTT stays off while the
   // safety task, the ring task and the web server keep running.
@@ -656,14 +775,15 @@ void setup() {
     ESP.restart();
   }
 
-  Serial.printf("boot: reset_reason=%s smoke_source=peer buzzer_pin=%d led_ring_pin=%d "
-                "wifi_sleep=%s broker_host=%s broker_port=%d tls=certificate_unverified built=%s %s\n",
-                resetReasonName(esp_reset_reason()), BUZZER_PIN, LED_RING_PIN,
-                WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on", MQTT_HOST_DEFAULT, MQTT_PORT,
-                __DATE__, __TIME__);
+  Serial.printf("boot: mode=production wifi_ssid=%s reset_reason=%s smoke_source=peer "
+                "buzzer_pin=%d led_ring_pin=%d wifi_sleep=%s broker_host=%s broker_port=%d "
+                "tls=certificate_unverified built=%s %s\n",
+                provisionConfig().ssid, resetReasonName(esp_reset_reason()), BUZZER_PIN,
+                LED_RING_PIN, WiFi.getSleep() == WIFI_PS_NONE ? "off" : "on",
+                provisionConfig().host, BROKER_TLS_PORT, __DATE__, __TIME__);
 }
 
 void loop() {
-  peerPoll();
+  if (!setupMode) peerPoll();
   vTaskDelay(pdMS_TO_TICKS(NETWORK_POLL_INTERVAL_MS));
 }

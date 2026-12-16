@@ -15,7 +15,7 @@
 #include <enrollment.h>
 #include <peer_smoke.h>
 
-#include "secrets.h"
+#include "provision.h"
 #include "config.h"
 
 namespace {
@@ -144,12 +144,14 @@ void serviceLink(uint32_t now, uint8_t channel) {
         enterDwell(now, channel);
       }
       return;
-    case Link::Dwell:
-      if (now - linkAt < kDwellMs || WIFI_SSID[0] == '\0') return;
+    case Link::Dwell: {
+      const provision::Config& cfg = provisionConfig();
+      if (now - linkAt < kDwellMs || cfg.ssid[0] == '\0') return;
       stationLink = Link::Associating;
       linkAt = now;
-      WiFi.begin(WIFI_SSID, WIFI_PASSWORD, channel);
+      WiFi.begin(cfg.ssid, cfg.wpass, channel);
       return;
+    }
   }
 }
 

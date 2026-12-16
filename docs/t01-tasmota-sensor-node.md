@@ -161,9 +161,13 @@ and starts its own access point.
 
 ## 4. Wi-Fi setup via the AP portal
 
-On first boot the board raises an open access point named `tasmota-XXXXXX`.
-Join it, open `http://192.168.4.1`, select the hotspot, and enter its password.
-The board reboots and joins the network.
+With both Wi-Fi slots empty, the custom image opens `FireAlarm-Node1-xxxxxx`.
+Join it, open `http://192.168.4.1`, enter the hotspot and MQTT settings from
+[step 10a](03-setup-guide.md#10a-ap-setup-no-serial), and select **Save & Test Wi-Fi**.
+Wait for **connected**, then select **Switch to Production**. The board only
+saves these settings on activation. A power cycle during the test returns to setup.
+Use **Reconfigure (AP mode)** on the production page to reopen the portal.
+Sensor reporting is suspended during setup.
 
 Do this where nobody else is watching: the access point is unencrypted, and
 anyone can connect while it is up. Section 11 gives the private serial route.
@@ -214,7 +218,8 @@ Give the sensor a few seconds after a restart; the first read is slow.
 ## 7. MQTT and the 5 s rule
 
 Use the TLS listener and `node1` login from [gateway setup](../gateway/README.md).
-Follow step 5 in [setup-commands.txt](../hw/tasmota/setup-commands.txt) over
+If provisioned by AP, skip the credential commands below and continue with the rule.
+Otherwise follow step 5 in [setup-commands.txt](../hw/tasmota/setup-commands.txt) over
 private USB serial. Disable forwarding, send `MqttUser node1` and
 `MqttPassword2 <NODE1_MQTT_PASSWORD>` separately, then set the numeric laptop
 IPv4, `MqttPort 8883`, topic, client ID and `TelePeriod 10`.

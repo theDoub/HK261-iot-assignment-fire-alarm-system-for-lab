@@ -16,6 +16,7 @@ PATCHES = [
     KIT_DIR / "patches/aht2x-fresh-sample.patch",
     KIT_DIR / "patches/firealarm-node.patch",
     KIT_DIR / "patches/mqtt-tls.patch",
+    KIT_DIR / "patches/ap-setup.patch",
 ]
 
 

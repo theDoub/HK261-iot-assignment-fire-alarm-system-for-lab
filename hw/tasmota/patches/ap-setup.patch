@@ -1,0 +1,38 @@
+diff --git a/tasmota/tasmota.ino b/tasmota/tasmota.ino
+--- a/tasmota/tasmota.ino
++++ b/tasmota/tasmota.ino
+@@ -419,2 +419,4 @@
+ 
++bool fireSetupActive = false;
++
+ void setup(void) {
+@@ -746,3 +748,3 @@
+   SetPowerOnState();             // FUNC_SET_POWER -> FUNC_SET_DEVICE_POWER
+-  WifiConnect();
++  if (!fireSetupActive) { WifiConnect(); }
+ 
+diff --git a/tasmota/tasmota_support/support_tasmota.ino b/tasmota/tasmota_support/support_tasmota.ino
+--- a/tasmota/tasmota_support/support_tasmota.ino
++++ b/tasmota/tasmota_support/support_tasmota.ino
+@@ -1645,3 +1645,4 @@
+   case 2:                                                 // Every x.5 second
++    if (fireSetupActive) { break; }
+     if (Settings->flag4.network_wifi) {
+       WifiCheck(TasmotaGlobal.wifi_state_flag);
+@@ -1653,3 +1654,4 @@
+   case 3:
++    if (fireSetupActive) { break; }
+     {
+       if (!TasmotaGlobal.global_state.network_down) {
+diff --git a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
+--- a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
++++ b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
+@@ -275,4 +275,8 @@
+ 
++#include FIRE_SETUP_HEADER
++
+ bool Xdrv98(uint32_t function) {
++  if (function == FUNC_PRE_INIT) { fireSetupActive = fire_setup::begin(); }
++  if (fire_setup::handle(function)) { return function == FUNC_ACTIVE; }
+   switch (function) {
+     case FUNC_INIT:

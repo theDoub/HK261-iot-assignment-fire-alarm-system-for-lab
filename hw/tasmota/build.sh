@@ -22,7 +22,7 @@ TASMOTA_SRC="${TASMOTA_SRC:-$HOME/.cache/firealarm-tasmota}"
 PIO_CORE="${TASMOTA_PIO_CORE:-$HOME/.cache/firealarm-tasmota-pio-core}"
 DIST_DIR="$KIT_DIR/dist"
 FIRMWARE_NAME="tasmota32s3.factory.bin"
-PATCHES=("$KIT_DIR/patches/aht2x-fresh-sample.patch" "$KIT_DIR/patches/firealarm-node.patch" "$KIT_DIR/patches/mqtt-tls.patch")
+PATCHES=("$KIT_DIR/patches/aht2x-fresh-sample.patch" "$KIT_DIR/patches/firealarm-node.patch" "$KIT_DIR/patches/mqtt-tls.patch" "$KIT_DIR/patches/ap-setup.patch")
 
 die() { echo "error: $*" >&2; exit 1; }
 
@@ -50,6 +50,7 @@ done
 [ "$PIO_CORE" != "$TASMOTA_SRC" ] || die "TASMOTA_PIO_CORE must not be TASMOTA_SRC"
 
 export FIRE_PAIR_HEADER="$KIT_DIR/fire-pair.h"
+export FIRE_SETUP_HEADER="$KIT_DIR/fire-setup.h"
 PIO_BIN="$(command -v pio || true)"
 [ -n "$PIO_BIN" ] || PIO_BIN="$HOME/.platformio/penv/bin/pio"
 [ -x "$PIO_BIN" ] || die "PlatformIO not found on PATH or at ~/.platformio/penv/bin/pio"

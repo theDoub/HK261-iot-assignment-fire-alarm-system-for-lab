@@ -46,6 +46,7 @@ button:disabled{opacity:.5}
 <div class="row">
 <button id="mute">Mute Buzzer</button>
 <button id="test">Test Buzzer/LED (2s)</button>
+<button id="reconfig">Reconfigure (AP mode)</button>
 </div>
 <p id="msg" role="status"></p>
 <script>
@@ -109,12 +110,13 @@ async function post(path, body, done) {
   buttons.forEach(b => b.disabled = true);
   try {
     const r = await fetch(path, {method: "POST", headers: {"Content-Type": "application/json"}, body: JSON.stringify(body)});
+    const j = await r.json();
     if (r.ok) {
-      show(await r.json());
+      if (path !== "/api/setup") show(j);
       $("msg").textContent = done;
     } else {
       $("msg").textContent = r.status === 409 ? "alarm active, test refused"
-        : "Request failed (HTTP " + r.status + ")";
+        : (j && j.error) ? j.error : "Request failed (HTTP " + r.status + ")";
     }
   } catch (e) {
     unreachable();
@@ -125,6 +127,11 @@ async function post(path, body, done) {
 
 $("mute").onclick = () => post("/api/mute", {}, "Buzzer muted");
 $("test").onclick = () => post("/api/test", {}, "Testing buzzer and LED for 2 s");
+$("reconfig").onclick = () => {
+  if (confirm("Open setup Wi-Fi? Node 2 will stop receiving alarms until you switch back to Production.")) {
+    post("/api/setup", {}, "Rebooting into AP setup mode");
+  }
+};
 poll();
 </script>
 </body>
