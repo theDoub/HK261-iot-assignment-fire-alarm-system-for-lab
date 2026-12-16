@@ -31,8 +31,13 @@ canonical_path() {
   python3 -c 'import os, sys; print(os.path.realpath(os.path.abspath(os.path.expanduser(sys.argv[1]))))' "$1"
 }
 
-# Set only after verifying the board header. Leave this GPIO unassigned in Tasmota.
-case "${FIRE_ADC_GPIO:-}" in
+# Smoke ADC pin. Defaults to GPIO1 (header A0 in the pin map); override with
+# FIRE_ADC_GPIO. Leave this GPIO unassigned in Tasmota.
+if [[ -z "${FIRE_ADC_GPIO:-}" ]]; then
+  FIRE_ADC_GPIO=1
+  echo "FIRE_ADC_GPIO not set; using default GPIO1" >&2
+fi
+case "$FIRE_ADC_GPIO" in
   [1-9]|10) ;;
   *) die "set FIRE_ADC_GPIO to a verified free ESP32-S3 ADC1 GPIO (1-10)" ;;
 esac

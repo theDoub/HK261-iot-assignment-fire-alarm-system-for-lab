@@ -229,6 +229,38 @@ void test_to_json_rejects_short_buffer() {
   TEST_ASSERT_TRUE(parse(kValidJson, cfg, err));
   char small[8];
   TEST_ASSERT_EQUAL_UINT32(0, provision::toJson(cfg, small, sizeof small));
+  TEST_ASSERT_EQUAL_STRING("", small);
+}
+
+void test_ap_suffix_formats_last_three_bytes() {
+  const uint8_t mac[6] = {0x11, 0x22, 0x33, 0xa1, 0xb2, 0xc3};
+  char out[7] = {};
+  provision::apSuffix(mac, out);
+  TEST_ASSERT_EQUAL_STRING("a1b2c3", out);
+  const uint8_t zeros[6] = {0, 0, 0, 0x00, 0x0a, 0xff};
+  provision::apSuffix(zeros, out);
+  TEST_ASSERT_EQUAL_STRING("000aff", out);
+  const uint8_t empty[6] = {};
+  provision::apSuffix(empty, out);
+  TEST_ASSERT_EQUAL_STRING("000000", out);
+}
+
+void test_setup_status_json_exact() {
+  char buf[128];
+  size_t len = provision::setupStatusJson("testing", "", "node2", "a1b2c3", buf, sizeof buf);
+  TEST_ASSERT_EQUAL_STRING("{\"wifi\":\"testing\",\"ip\":\"\",\"role\":\"node2\",\"id\":\"a1b2c3\"}", buf);
+  TEST_ASSERT_EQUAL_UINT32(strlen(buf), len);
+  len = provision::setupStatusJson("ok", "192.168.8.2", "node1", "0a0b0c", buf, sizeof buf);
+  TEST_ASSERT_EQUAL_STRING(
+      "{\"wifi\":\"ok\",\"ip\":\"192.168.8.2\",\"role\":\"node1\",\"id\":\"0a0b0c\"}", buf);
+  TEST_ASSERT_EQUAL_UINT32(strlen(buf), len);
+}
+
+void test_setup_status_json_rejects_short_buffer() {
+  char small[16];
+  TEST_ASSERT_EQUAL_UINT32(
+      0, provision::setupStatusJson("testing", "", "node2", "a1b2c3", small, sizeof small));
+  TEST_ASSERT_EQUAL_STRING("", small);
 }
 
 }  // namespace
@@ -276,5 +308,8 @@ int main(int, char**) {
   RUN_TEST(test_json_roundtrip);
   RUN_TEST(test_roundtrip_preserves_empty_wpass);
   RUN_TEST(test_to_json_rejects_short_buffer);
+  RUN_TEST(test_ap_suffix_formats_last_three_bytes);
+  RUN_TEST(test_setup_status_json_exact);
+  RUN_TEST(test_setup_status_json_rejects_short_buffer);
   return UNITY_END();
 }

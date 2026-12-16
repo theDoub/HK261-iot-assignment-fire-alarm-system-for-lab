@@ -2,7 +2,7 @@
 
 ## 1. What you are building
 
-Node 1 reads temperature, humidity and smoke, sends encrypted ESP-NOW snapshots to Node 2, and publishes through MQTT TLS to the laptop broker. Node 2 controls a buzzer and LED ring; the gateway sends data to CoreIOT and serves the LAN dashboard. See the [system design](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md). This is a course prototype, not a certified fire alarm; hardware acceptance and calibration are still open.
+Node 1 reads temperature, humidity and smoke, sends encrypted ESP-NOW snapshots to Node 2, and publishes through MQTT TLS to the laptop broker. Node 2 controls a buzzer and a red LED; the gateway sends data to CoreIOT and serves the LAN dashboard. See the [system design](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md). This is a course prototype, not a certified fire alarm; hardware acceptance and calibration are still open.
 
 ## 2. What you need
 
@@ -80,19 +80,18 @@ Open `http://localhost:5173`. In **Settings**, set the API origin to `http://127
 
 Power off both boards before wiring. Read the [pin map](../hw/hardware_docs/pin_mapping/README.txt), [wiring record](../hw/hardware_docs/wiring_diagram/README.txt) and [calibration procedure](../hw/hardware_docs/calibration/README.txt). All entries marked **TO VERIFY**, including cable order and GPIO-to-header mappings, remain unverified until checked on the actual boards. Connect ground first; use a common ground for any external supply.
 
-- Node 1: AM2301B to 3.3 V, ground and I2C SDA/SCL; GPIO11 and GPIO12 are unverified candidates. Connect SEN0570 to 3.3 V, ground and a verified free ADC1 GPIO, never 5 V. Record it as `<VERIFIED_ADC1_GPIO>` and leave it unassigned in Tasmota. GPIO1/A0 is **TO VERIFY**.
-- Node 2: buzzer and WS2812 ring to 5 V and ground; GPIO5 for the buzzer and GPIO7 for ring data are **TO VERIFY**. Verify buzzer polarity and ring LED count; set matching values in `hw/firmware/include/config.h`. Keep ring brightness at 40. Avoid boot, USB, flash and PSRAM pins.
+- Node 1: AM2301B to 3.3 V, ground and I2C SDA/SCL; GPIO11 and GPIO12 are unverified candidates. Connect SEN0570 to 3.3 V, ground and a free ADC1 GPIO, never 5 V; leave it unassigned in Tasmota. The build defaults to GPIO1/A0, which is still **TO VERIFY** on the header; set `FIRE_ADC_GPIO` in step 9 if you wire another pin.
+- Node 2: the current build uses a buzzer (GPIO5) and a single active-high red LED module (GPIO6), **not** the WS2812/GPIO7 proposal in the wiring record. Verify the pins, module supply voltages and buzzer polarity before powering on. Avoid boot, USB, flash and PSRAM pins.
 
-For an existing installation, privately back up the matched firmware, wiring and settings and rehearse [rollback](t01-tasmota-sensor-node.md#rollback). With power off, move the SEN0570 to Node 1 before flashing. **Never run the actuator image on the old Node 2 smoke wiring.** Supervise testing: the buzzer and ring are active in Production.
+For an existing installation, privately back up the matched firmware, wiring and settings and rehearse [rollback](t01-tasmota-sensor-node.md#rollback). With power off, move the SEN0570 to Node 1 before flashing. **Never run the actuator image on the old Node 2 smoke wiring.** Supervise testing: the buzzer and LED are active in Production.
 
 ## 9. Node 1: build, flash and provision
 
 Flash the custom image below. **For AP setup, skip the serial commands**, flash Node 2 in step 10 and continue to [step 10a](#10a-ap-setup-no-serial).
 
-From the repository root, substitute the verified free ADC1 GPIO and serial port. Record the image and patch hashes printed by the build.
+From the repository root, substitute the serial port. The smoke ADC pin defaults to GPIO1 (header A0); prefix the build with `FIRE_ADC_GPIO=<ADC1_GPIO>` for another free GPIO1–GPIO10. Record the image and patch hashes printed by the build.
 
 ```sh
-export FIRE_ADC_GPIO=<VERIFIED_ADC1_GPIO>
 ./hw/tasmota/build.sh
 python3 -m esptool --chip esp32s3 --port <PORT> write_flash 0x0 hw/tasmota/dist/tasmota32s3.factory.bin
 ```
@@ -117,16 +116,16 @@ MqttUser node1
 MqttPassword2 <NODE1_MQTT_PASSWORD>
 WebLog 2
 Backlog MqttHost <LAPTOP_IP>; MqttPort 8883; Topic lab_node1; MqttClient lab_node1; TelePeriod 10; SetOption2 0
-Rule1 ON System#Boot DO RuleTimer1 5 ENDON ON Rules#Timer=1 DO Backlog TelePeriod; RuleTimer1 5 ENDON
-Rule1 1
 Restart 1
 ```
+
+The firmware publishes approximately every 5 s. On already-provisioned boards, clear the old rule to prevent double publishes by entering `Rule1 0` and `Rule1 "` as two separate console lines.
 
 `<LAPTOP_IP>` is the recorded `<HOTSPOT_IP>`. After reboot, check `I2CScan`, the Tasmota temperature page and `tele/lab_node1/SENSOR` approximately every five seconds using the monitor command linked in step 4. It carries `Fire.smoke` or `Fire.smokeFault`. Remove the sensor's protective film and allow at least five minutes for warm-up. `warming` is expected during that time. See the [Node 1 guide](t01-tasmota-sensor-node.md) and [serial commands](../hw/tasmota/setup-commands.txt).
 
 ## 10. Node 2: build and flash the actuator
 
-Set the verified `BUZZER_PIN`, `LED_RING_PIN`, `NUM_LEDS` and `BUZZER_ACTIVE_HIGH` in `hw/firmware/include/config.h`. Use your calibrated `LOCAL_SMOKE_THRESHOLD_MV` if available. The 400 mV default is provisional, not a deployment threshold.
+Set the verified `BUZZER_PIN`, `ALARM_LED_PIN` and `BUZZER_ACTIVE_HIGH` in `hw/firmware/include/config.h`. Use your calibrated `LOCAL_SMOKE_THRESHOLD_MV` if available. The 400 mV default is provisional, not a deployment threshold.
 
 **AP setup (recommended):** no `secrets.h` is needed. Valid settings in NVS or compiled defaults start Production directly; use **Reconfigure (AP mode)** on the production page to change them.
 
@@ -146,6 +145,8 @@ Continue to step 10a for each board needing configuration. If both already conne
 
 Alternative to the serial commands in steps 9–10 once both images are built and flashed and the broker from step 4 is running. No `secrets.h` edit or reflash is needed to change Wi-Fi, the broker host or credentials.
 
+From `gateway/` with the virtual environment active, run `python setup_boards.py` to perform steps 1–4 for both boards and check them on the hotspot. The browser steps below remain the manual fallback; complete step 5 afterward.
+
 Repeat for each board, one at a time:
 
 | Board | Setup Wi-Fi (suffix from MAC) | MQTT login | When the AP opens |
@@ -157,7 +158,7 @@ Repeat for each board, one at a time:
 2. Enter the hotspot SSID and password, broker host `<HOTSPOT_IP>` and the board's login and password from step 4. TLS port `8883` is fixed.
 3. Select **Save & Test Wi-Fi**. The AP may change channels; rejoin and reopen the same address if needed. Wait for **connected** and note the displayed IP. If the test fails or the connection drops, correct the settings and retry. This tests Wi-Fi, not MQTT.
 4. Select **Switch to Production** while connected. Rebooting before this step returns to setup; re-enter the settings and test again. Rejoin the hotspot after activation.
-5. **Node 1:** the firmware sets topic/client `lab_node1` and `TelePeriod 10`. Use the Tasmota console at the board IP to complete step 9's GPIO/I2C, `SetOption2 0` and rule commands. Verify `tele/lab_node1/SENSOR`. **Node 2:** check `http://<YOLOUNO_2_IP>/api/status`.
+5. **Node 1:** the firmware sets topic/client `lab_node1` and `TelePeriod 10`. Use the Tasmota console at the board IP to complete step 9's GPIO/I2C and `SetOption2 0` commands. Verify `tele/lab_node1/SENSOR`. **Node 2:** check `http://<YOLOUNO_2_IP>/api/status`.
 
 To change settings later, select **Reconfigure (AP mode)** on the board's production page before changing the hotspot. Wi-Fi loss alone does not open setup. Anyone with access to an unprotected production page can request a setup reboot; keep the LAN private.
 
@@ -166,13 +167,13 @@ To change settings later, select **Reconfigure (AP mode)** on the board's produc
 Use the same images from steps 9–10 throughout. Both boards must be in Production with MQTT connected. The shipped ACL lets `node1` and `node2` enroll directly. The gateway must be running; pairing does not require CoreIOT.
 
 1. **Observe Node 2.** From the repository root, open `pio device monitor -d hw/firmware -e yolo_uno -p <NODE2_PORT> -b 115200`. Keep it open and draining: the actuator drops diagnostic output rather than delaying alarms. Each `rx` line records an accepted frame (`at` and `gapMs` in milliseconds). Repeat incomplete captures; never count missing log lines as proof of radio loss. Do not capture credentials or pairing payloads.
-2. **Pair.** In another terminal, from `gateway/` with the virtual environment active, run `python pairing.py status`. Verify both station MACs against the physical boards. Both hellos must be at most 90 seconds old. Substitute the fixed hotspot channel (1–13). Type `yes` only after checking both addresses in the prompt.
+2. **Pair.** Use [Settings → ESP-NOW pairing](../gateway/README.md#esp-now-pairing) with `GATEWAY_API_TOKEN` configured, or run `python pairing.py status` from `gateway/` with the virtual environment active. Verify both station MACs against the physical boards. Both hellos must be at most 90 seconds old. Use the fixed hotspot channel (1–13). For the CLI, type `yes` only after checking both addresses in the prompt.
 
    - New pair: `python pairing.py approve --channel <CHANNEL>`
    - Existing pair migrating from the retired receiver or replacing a board: `python pairing.py rotate --channel <CHANNEL>`
 
    Keep the owner-only `~/.firealarm-pairing/` journal. Do not rotate to retry an interrupted exchange; follow [pairing recovery](../gateway/README.md#esp-now-pairing).
-3. **Confirm delivery.** Use `python pairing.py status` to check both staged and active acknowledgments and fresh hellos with the same generation. Check fresh, distinct `rx` records on Node 2; ACKs alone are insufficient. Only then run:
+3. **Confirm delivery.** Use the dashboard or `python pairing.py status` to check both staged and active acknowledgments and fresh hellos with the same generation. Check fresh, distinct `rx` records on Node 2; ACKs alone are insufficient. Only then confirm in the dashboard or run:
 
    ```sh
    python pairing.py confirm
@@ -203,7 +204,7 @@ Before changing Wi-Fi or the laptop IP, select **Reconfigure (AP mode)** on both
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Node 1 build stops | `FIRE_ADC_GPIO` missing or outside ADC1 | Verify a free GPIO1–GPIO10 and rebuild using step 9. |
+| Node 1 build stops | `FIRE_ADC_GPIO` outside ADC1 | Unset it for the GPIO1 default or use a free GPIO1–GPIO10, and rebuild using step 9. |
 | Node 2 stays in setup AP | Unprovisioned board (no valid NVS or `secrets.h` config) or `force` flag set | Join `FireAlarm-Node2-xxxxxx`, complete [step 10a](#10a-ap-setup-no-serial), then **Switch to Production**. |
 | Node 1 or 2 cannot reach MQTT | Wrong login, password, host or port | Confirm the `node1`/`node2` broker logins and `<HOTSPOT_IP>`; reconfigure over the setup AP ([step 10a](#10a-ap-setup-no-serial)) or the Tasmota web UI. |
 | MQTT refused | Wrong login, password or listener port | Check private credentials, ACL and port 8883; see the [broker guide](../gateway/README.md#broker-authentication-and-listener). |

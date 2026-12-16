@@ -83,8 +83,10 @@ inline bool begin() {
   WiFi.mode(WIFI_AP);
   uint8_t mac[6];
   esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+  char suffix[7];
+  provision::apSuffix(mac, suffix);
   char ssid[32];
-  snprintf(ssid, sizeof ssid, "FireAlarm-Node1-%02x%02x%02x", mac[3], mac[4], mac[5]);
+  snprintf(ssid, sizeof ssid, "FireAlarm-Node1-%s", suffix);
   if (!WiFi.softAP(ssid, nullptr, 1, 0, 4)) {
     AddLog(LOG_LEVEL_ERROR, PSTR("FIR: setup AP failed; retrying"));
     return true;

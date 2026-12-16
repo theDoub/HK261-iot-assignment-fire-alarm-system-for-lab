@@ -8,7 +8,7 @@ constexpr uint32_t kGeneration = 7;
 constexpr uint32_t kWindowMs = 5000;
 constexpr int kHigh = 450;
 constexpr int kLow = 100;
-constexpr AlarmConfig kConfig{400, 15000, 3, 32};
+constexpr AlarmConfig kConfig{400, 15000, 3};
 
 struct Rig {
   explicit Rig(uint32_t bootMs = 0) : alarm(kConfig, bootMs), smoke(alarm, kWindowMs, bootMs),
@@ -152,7 +152,9 @@ void test_silence_does_not_clear_alarm_or_undo_mute_on_gateway_return() {
   r.alarm.onGatewayHeartbeat(30000);
   const char clear[] = "{\"id\":1,\"method\":\"setAlarm\",\"params\":{\"buzzerStatus\":false,\"ledStatus\":false}}";
   char ack[128];
-  TEST_ASSERT_TRUE(r.alarm.handleCommand(clear, sizeof clear - 1, ack, sizeof ack));
+  AlarmCommand command(clear, sizeof clear - 1, 32);
+  TEST_ASSERT_TRUE(command.apply(r.alarm));
+  TEST_ASSERT_TRUE(command.writeAck(r.alarm.outputs(), ack, sizeof ack));
   TEST_ASSERT_EQUAL_STRING("{\"id\":1,\"success\":true,\"buzzerStatus\":false,\"ledStatus\":true}", ack);
   TEST_ASSERT_TRUE(r.alarm.muted());
   r.edge = 30000;

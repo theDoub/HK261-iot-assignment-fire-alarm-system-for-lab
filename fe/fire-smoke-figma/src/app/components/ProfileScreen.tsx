@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Link } from 'react-router';
-import { ArrowLeft, Server, KeyRound, Plug, Save, CheckCircle2, XCircle } from 'lucide-react';
+import { ArrowLeft, Server, KeyRound, Plug, Save, CheckCircle2, XCircle, Radio, ChevronRight } from 'lucide-react';
 import { gatewayOrigin, gatewayToken, setGatewayOrigin, setGatewayToken } from '../api';
 import { useSession } from '../session';
 
@@ -111,6 +111,17 @@ export default function ProfileScreen() {
             </p>
           </div>
         </form>
+
+        <Link to="/pairing" className="flex items-center gap-3 bg-white rounded-xl shadow-sm p-5 mb-6 hover:shadow-md active:shadow-lg transition">
+          <div className="w-10 h-10 bg-red-100 rounded-full flex items-center justify-center shrink-0">
+            <Radio className="w-5 h-5 text-red-600" />
+          </div>
+          <div className="flex-1 min-w-0">
+            <h2 className="font-bold text-gray-900">ESP-NOW pairing</h2>
+            <p className="text-sm text-gray-500">Review station hellos, approve or rotate the pair, confirm activation</p>
+          </div>
+          <ChevronRight className="w-5 h-5 text-gray-400 shrink-0" />
+        </Link>
 
         <p className="text-center text-sm text-gray-500 mt-8">
           Fire Alarm Lab · T10 Local Gateway UI

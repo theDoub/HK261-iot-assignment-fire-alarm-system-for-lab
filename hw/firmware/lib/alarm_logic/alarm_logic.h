@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ArduinoJson.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -24,26 +25,12 @@ struct AlarmConfig {
   int localThresholdMv;    // a smoke cycle at or above this counts as high
   uint32_t gatewayStaleMs; // no heartbeat for this long means the gateway is offline
   uint8_t requiredCycles;  // consecutive high or normal cycles that raise or clear the local alarm
-  size_t maxIdLength;      // longest command id echoed in an ack, in characters
 };
 
 class AlarmLogic {
  public:
   // Starts with every output off, nothing muted, and the heartbeat timer running at bootMs.
   AlarmLogic(const AlarmConfig& cfg, uint32_t bootMs);
-
-  // Parses one command payload, applies it when it is valid, and writes the ack to ackOut.
-  // Returns true only when a valid command was applied and its ack fit in ackCap. The ack is
-  //   {"id":..,"success":true,"buzzerStatus":..,"ledStatus":..}
-  //   {"id":..,"success":false,"error":"Invalid JSON request"|"Invalid RPC command"}
-  // where buzzerStatus and ledStatus are the outputs after applying. setAlarm takes an optional
-  // boolean muted that latches or clears the mute with the alarm, atomically, so a muted alarm
-  // never sounds between two commands. The id is echoed when it is an integer (signed or
-  // unsigned 64-bit, echoed exactly) or a string of 1 to maxIdLength printable ASCII characters
-  // (0x20 to 0x7E); a missing id is echoed as null; any other id, null included, fails the
-  // command and is answered with a null id. A rejected command changes nothing, so it cannot
-  // cancel what a running self-test shows.
-  bool handleCommand(const char* payload, size_t len, char* ackOut, size_t ackCap);
 
   // Web mute button; the same event as setBuzzer(false). The caller records the new state itself,
   // so the mute is published even when no other value changes.
@@ -76,6 +63,7 @@ class AlarmLogic {
   uint32_t revision() const;
 
  private:
+  friend class AlarmCommand;
   void startFallback();
   void updateGateway(uint32_t nowMs);
   bool heartbeatFresh(uint32_t nowMs) const;
@@ -93,6 +81,24 @@ class AlarmLogic {
   bool localAlarm_ = false;
   bool muted_ = false;
   bool online_ = true;
+};
+
+// Parse before taking the safety lock. Only apply() touches shared state. The ack owns its
+// id because publishing the state first overwrites the MQTT receive buffer.
+class AlarmCommand {
+ public:
+  AlarmCommand(const char* payload, size_t len, size_t maxIdLength);
+  bool apply(AlarmLogic& logic) const;
+  // Use the published outputs, not the ones at parse time. Never emit a partial ack.
+  bool writeAck(Outputs outputs, char* out, size_t cap);
+
+ private:
+  JsonDocument ack_;
+  bool valid_ = false;
+  bool isAlarm_ = false;
+  bool buzzer_ = false;
+  bool led_ = false;
+  Muted muted_ = Muted::Keep;
 };
 
 inline void AlarmLogic::mute() { setBuzzer(false); }

@@ -13,7 +13,7 @@ namespace {
 constexpr int HIGH = 450;  // above the 400 mV local threshold
 constexpr int LOW = 100;
 constexpr uint32_t BOOT_MS = 1000;
-const AlarmConfig CFG{400, 15000, 3, 32};
+const AlarmConfig CFG{400, 15000, 3};
 
 struct Rig {
   AlarmLogic logic;
@@ -32,7 +32,9 @@ struct Rig {
   }
 
   std::string ack(const char* payload) {
-    applied = logic.handleCommand(payload, strlen(payload), buf, sizeof buf);
+    AlarmCommand command(payload, strlen(payload), 32);
+    applied = command.apply(logic);
+    TEST_ASSERT_TRUE(command.writeAck(logic.outputs(), buf, sizeof buf));
     return buf;
   }
 
@@ -376,8 +378,8 @@ void test_rejected_commands_return_false() {
   };
   for (const char* payload : cases) {
     Rig r;
-    TEST_ASSERT_FALSE_MESSAGE(r.applied = r.logic.handleCommand(payload, strlen(payload), r.buf, sizeof r.buf),
-                              payload);
+    r.ack(payload);
+    TEST_ASSERT_FALSE_MESSAGE(r.applied, payload);
     TEST_ASSERT_TRUE_MESSAGE(strstr(r.buf, "\"success\":false") != nullptr, r.buf);
     TEST_ASSERT_TRUE(r.outputsAre(false, false));
     TEST_ASSERT_EQUAL(0, r.logic.revision());
@@ -393,18 +395,31 @@ void test_repeated_buzzer_off_succeeds_without_a_change() {
   }
 }
 
-void test_handle_command_reports_success_and_an_unfittable_ack() {
+void test_ack_uses_published_outputs_and_owns_escaped_id() {
   Rig r;
-  const char* payload = "{\"id\":1,\"method\":\"setBuzzer\",\"params\":true}";
-  char buf[192];
-  TEST_ASSERT_TRUE(r.logic.handleCommand(payload, strlen(payload), buf, sizeof buf));
-  TEST_ASSERT_EQUAL_STRING("{\"id\":1,\"success\":true,\"buzzerStatus\":true,\"ledStatus\":false}", buf);
+  char payload[] = R"({"id":"a\"b\\c","method":"setBuzzer","params":true}junk)";
+  AlarmCommand command(payload, sizeof payload - 5, 32);
+  TEST_ASSERT_TRUE(command.apply(r.logic));
+  memset(payload, 'x', sizeof payload);
+  r.logic.mute();
+  TEST_ASSERT_TRUE(command.writeAck(r.logic.outputs(), r.buf, sizeof r.buf));
+  TEST_ASSERT_EQUAL_STRING(R"({"id":"a\"b\\c","success":true,"buzzerStatus":false,"ledStatus":false})",
+                           r.buf);
+}
 
-  char small[8];
-  TEST_ASSERT_FALSE(r.logic.handleCommand(payload, strlen(payload), small, sizeof small));
-  TEST_ASSERT_EQUAL_STRING("", small);
+void test_ack_requires_room_for_terminator() {
+  Rig r;
+  const char payload[] = R"({"id":1,"method":"setBuzzer","params":true})";
+  AlarmCommand command(payload, sizeof payload - 1, 32);
+  TEST_ASSERT_TRUE(command.apply(r.logic));
+  const char expected[] = R"({"id":1,"success":true,"buzzerStatus":true,"ledStatus":false})";
+  char buf[sizeof expected];
+  TEST_ASSERT_TRUE(command.writeAck(r.logic.outputs(), buf, sizeof buf));
+  TEST_ASSERT_EQUAL_STRING(expected, buf);
+  TEST_ASSERT_FALSE(command.writeAck(r.logic.outputs(), buf, sizeof buf - 1));
+  TEST_ASSERT_EQUAL_STRING("", buf);
   TEST_ASSERT_EQUAL(1, r.logic.revision());
-  TEST_ASSERT_FALSE(r.logic.handleCommand("[", 1, buf, 0));
+  TEST_ASSERT_FALSE(command.writeAck(r.logic.outputs(), buf, 0));
 }
 
 // --- Mute lifecycle ---
@@ -822,7 +837,8 @@ int main() {
   RUN_TEST(test_explicit_null_id_fails_the_command);
   RUN_TEST(test_out_of_bounds_or_non_scalar_id_fails_the_command);
   RUN_TEST(test_repeated_buzzer_off_succeeds_without_a_change);
-  RUN_TEST(test_handle_command_reports_success_and_an_unfittable_ack);
+  RUN_TEST(test_ack_uses_published_outputs_and_owns_escaped_id);
+  RUN_TEST(test_ack_requires_room_for_terminator);
   RUN_TEST(test_mute_while_normal_lets_a_later_local_alarm_sound);
   RUN_TEST(test_cloud_clear_after_a_mute_lets_a_local_alarm_sound);
   RUN_TEST(test_gateway_loss_after_a_cloud_mute_raises_a_sounding_local_alarm);

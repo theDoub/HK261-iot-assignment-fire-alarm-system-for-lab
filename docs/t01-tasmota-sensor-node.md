@@ -8,7 +8,7 @@ MQTT contracts that Node 2 and the gateway depend on.
 
 Board #1 carries both sensors: the AM2301B on I2C and the SEN0570 on a free ADC1
 pin. Board #2 receives the encrypted snapshots and drives only the buzzer and
-LED ring; it has no smoke input. Power down before wiring. Complete the
+LED; it has no smoke input. Power down before wiring. Complete the
 supervised physical acceptance in [setup guide section 11](03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance)
 before service; nothing here claims the hardware is verified.
 
@@ -29,6 +29,12 @@ so the running image is identifiable on the web UI.
 
 ## 2. Build
 
+The Node 1 profile keeps the S3 flash layout, web setup, console, rules, I2C,
+MQTT TLS and encrypted ESP-NOW. It omits the general-purpose ESP32 driver
+bundle, Berry scripting, Matter, lighting and unrelated sensors. In particular,
+the ADE7953 driver cannot claim the AM2301B address, and the ESP32 die
+temperature cannot stand in for an unplugged room sensor.
+
 The build clones Tasmota into a cache outside this repository (`$HOME/.cache/firealarm-tasmota`,
 override with `TASMOTA_SRC`), checks the checkout, and builds one environment.
 
@@ -46,14 +52,15 @@ switching from an older patch set.
 
 Install PlatformIO and Python 3. Run the build from the repository root.
 
-Set `FIRE_ADC_GPIO` to the verified free ADC1 GPIO before building. The script
-refuses to run without it and accepts only GPIO1–GPIO10; do not guess the value
-or reuse a pin another component owns. The pin is compiled in, so it is not a
-console command and a flash with the wrong pin cannot be corrected on the device.
+The smoke ADC pin defaults to GPIO1 (header A0 in the
+[pin map](../hw/hardware_docs/pin_mapping/README.txt)). Set `FIRE_ADC_GPIO` only to use
+another free ADC1 GPIO; the script accepts only GPIO1–GPIO10. Do not reuse a pin
+another component owns. The pin is compiled in, so it is not a console command and
+a flash with the wrong pin cannot be corrected on the device.
 
 ```sh
-export FIRE_ADC_GPIO=<VERIFIED_ADC1_GPIO>
-./hw/tasmota/build.sh
+./hw/tasmota/build.sh                        # GPIO1
+FIRE_ADC_GPIO=<ADC1_GPIO> ./hw/tasmota/build.sh   # another pin
 ```
 
 Two caches, both outside this repository:
@@ -216,7 +223,7 @@ image has no driver 43 to enable.
 
 Give the sensor a few seconds after a restart; the first read is slow.
 
-## 7. MQTT and the 5 s rule
+## 7. MQTT and the 5 s cadence
 
 Use the TLS listener and `node1` login from [gateway setup](../gateway/README.md).
 If provisioned by the custom AP portal, skip the credential commands below and continue with the rule.
@@ -240,21 +247,17 @@ the same ACL. With the pinned defaults for `FullTopic`, command prefix and
 and `cmnd/lab_node1_fb/#`. Keep those settings (and no extra group topics)
 when reusing a board. No demo account can publish to these command topics.
 
-`TelePeriod` accepts 10–3600 s, so it cannot be set to 5 s. Instead, a rule
-re-arms its own 5 s timer, and on every tick it sends a bare `TelePeriod`, which
-forces a `STATE` and `SENSOR` publish immediately:
+The firmware requests a `STATE` and `SENSOR` publish approximately every 5 s;
+`TelePeriod 10` remains the fallback. A `SENSOR` message includes the smoke
+`Fire` object even when the AHT is missing. On an already-provisioned board,
+clear the old rule using two separate console lines to prevent double publishes:
 
 ```text
-Rule1 ON System#Boot DO RuleTimer1 5 ENDON ON Rules#Timer=1 DO Backlog TelePeriod; RuleTimer1 5 ENDON
+Rule1 0
+Rule1 "
 ```
 
-Send it, then `Rule1 1` to enable it, then **reboot or power-cycle the board**.
-Enabling the rule does not start its timer: only the `System#Boot` trigger does,
-and that fires at boot. Until the reboot, the node publishes at the 10 s
-`TelePeriod` fallback. `TelePeriod 10` stays as the fallback cadence if the rule
-is lost. After the reboot, confirm on the console that `SENSOR` messages appear
-about every 5 s. A `SENSOR` message now appears on every rule tick even when the
-AHT is missing, because the smoke `Fire` object is appended independently.
+Confirm that `SENSOR` messages appear about every 5 s.
 
 ### Warm-up
 
@@ -287,7 +290,7 @@ differs, the host is anything other than a numeric IPv4 address, or the
 Give the laptop a static or DHCP-reserved IPv4 on the hotspot.
 
 Reconnects retry with a fixed `MQTT_RETRY_SECS` countdown (10 s). Timeouts
-are a 300 ms TCP connect timeout, a 600 ms BearSSL loop timeout and a 1 s
+are a 1000 ms TCP connect timeout, a 2000 ms BearSSL loop timeout and a 1 s
 MQTT socket timeout. These synchronous waits can introduce jitter. On hardware, measure time to first accepted frame, frame count and longest gap
 while the broker is unreachable and again after it returns. Use the capture and
 comparison rules in section 9 and the physical acceptance rows in section 10
@@ -536,7 +539,7 @@ Use [Node 2's cumulative `stats` counters](03-setup-guide.md#11-esp-now-pairing-
 These are supervised physical tests, not firmware image tests. Run them after
 Node 1 and Node 2 are provisioned and paired directly as in
 [setup guide section 11](03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance), with the laptop broker up. Node 1
-carries both sensors; Node 2 drives only the buzzer and ring. Power down before
+carries both sensors; Node 2 drives only the buzzer and LED. Power down before
 rewiring and restore the previous wiring before either board returns to service.
 No row is a pass until it is recorded here.
 
@@ -681,7 +684,7 @@ ESP32-S3 has no 5 GHz radio.
 | `0x38` found, main page empty | `I2CDriver43 1`, and confirm the Information page reads `firealarm`. If the reading is implausible, check the wiring: GND first, then 3.3 V, then SDA/SCL, with SDA and SCL not swapped. |
 | `LWT Offline` and MQTT reconnect logs after the laptop moves | The hotspot gave the laptop a new address. Update the listener binding and `MqttHost` as described in section 7. |
 | No `SENSOR` at all, console shows `MQT: ... failed` | Check that the broker is running with [`../gateway/mosquitto.conf`](../gateway/mosquitto.conf), `MqttPort` is `8883`, and the board has the `node1` login. Do not re-enter the password with the unmasked command. If there is no console line at all, Node 1 skipped the attempt silently: check that `MqttHost` is a numeric IPv4 address, `MqttPort` is `8883`, `MqttUser` is `node1` and the password is not empty. |
-| Messages at 10 s, not 5 s | The rule is disabled, was lost, or was enabled without a reboot. Send `Rule1 1`, reboot the board so `System#Boot` arms the timer, then check that `Rule1` prints the rule back. |
+| Messages at 10 s, not 5 s | Verify the board is running the current custom firmware and MQTT is connected; check for loop delays and confirm `TelePeriod` is not disabled. |
 
 ## 13. Security notes
 

@@ -58,7 +58,7 @@ new file mode 100644
 index 0000000..a65073e
 --- /dev/null
 +++ b/tasmota/tasmota_xx2c_global/fire-snapshot.h
-@@ -0,0 +1,65 @@
+@@ -0,0 +1,69 @@
 +#pragma once
 +#include <cmath>
 +#include <cstdint>
@@ -110,26 +110,30 @@ index 0000000..a65073e
 +  }
 +
 +  int encode(char (&frame)[251], bool radio, bool hasAht) const {
-+    char channel[40], aht[100] = {};
-+    if (fault) { snprintf(channel, sizeof channel, "\"smokeFault\":\"%s\"", fault); }
-+    else { snprintf(channel, sizeof channel, "\"smoke\":%u", smoke); }
-+    if (hasAht) {
-+      int n = snprintf(aht, sizeof aht, radio ?
-+          ",\"ahtMs\":%u,\"temperature\":%.2f,\"humidity\":%.2f" : ",\"ahtMs\":%u",
-+          ahtMs, temperature, humidity);
-+      if (n < 0 || n >= (int)sizeof aht) { return 0; }
-+    }
-+    int n = snprintf(frame, sizeof frame,
-+        "{\"v\":1,\"boot\":\"%08x\",\"seq\":%u,\"ms\":%u,%s%s}", boot, seq, ms, channel, aht);
-+    return n > 0 && n < (int)sizeof frame ? n : 0;
++    const int n = fault
++        ? snprintf(frame, sizeof frame,
++                   R"({"v":1,"boot":"%08x","seq":%u,"ms":%u,"smokeFault":"%s"})",
++                   boot, seq, ms, fault)
++        : snprintf(frame, sizeof frame,
++                   R"({"v":1,"boot":"%08x","seq":%u,"ms":%u,"smoke":%u})",
++                   boot, seq, ms, smoke);
++    if (n <= 0 || n >= (int)sizeof frame) return 0;
++    if (!hasAht) return n;
++    // Extend the object in place, replacing only its closing brace.
++    const int start = n - 1;
++    const int tail = snprintf(frame + start, sizeof frame - start, radio ?
++        R"(,"ahtMs":%u,"temperature":%.2f,"humidity":%.2f})" : R"(,"ahtMs":%u})",
++        ahtMs, temperature, humidity);
++    if (tail <= 0 || tail >= (int)sizeof frame - start) return 0;
++    return start + tail;
 +  }
 +};
 diff --git a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
 new file mode 100644
-index 0000000..dbf87cc
+index 0000000..afbc4e7
 --- /dev/null
 +++ b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,331 @@
 +// After xsns_63 for read-only access to its sample, before xdrv_interface.
 +#ifdef USE_FIREALARM_NODE
 +#define XDRV_98 98
@@ -202,9 +206,9 @@ index 0000000..dbf87cc
 +  }
 +
 +  void hello() {
-+    if (!store.writable || !Mqtt.connected || !MqttClient.connected()) return;
++    if (!store.writable || !Mqtt.connected) return;
 +    uint32_t now = millis();
-+    if (now - last < delayMs) return;
++    if (now - last < delayMs || !MqttClient.connected()) return;
 +    last = now;
 +    delayMs = delayMs ? (delayMs >= 10000 ? 20000 : delayMs * 2) : 2000;
 +    nonce[0] = 0;
@@ -287,6 +291,17 @@ index 0000000..dbf87cc
 +    ResponseAppend_P(PSTR(",\"Fire\":%s"), frame);
 +  }
 +
++#ifdef USE_WEBSERVER
++  void web() const {
++    if (!sampled) return;
++    if (snapshot.fault) {
++      WSContentSend_PD(PSTR("{s}Smoke{m}%s{e}"), snapshot.fault);
++    } else {
++      WSContentSend_PD(PSTR("{s}Smoke{m}%u mV{e}"), snapshot.smoke);
++    }
++  }
++#endif
++
 +  std::atomic<bool> reset{false};
 +  std::atomic<int> completion{0};
 +  bool ready = false;
@@ -345,7 +360,8 @@ index 0000000..dbf87cc
 +    if (state == ESP_OK) {
 +      fireScanning = false;
 +    } else if (state == ESP_ERR_WIFI_NOT_CONNECT) {
-+      if (fireScanning && now - fireScanStarted >= 4000) {
++      // A paired sender must return to its peer channel before the link window expires.
++      if (fireEnrollment.journal.active.generation && fireScanning && now - fireScanStarted >= 4000) {
 +        esp_wifi_disconnect();
 +        fireScanning = false;
 +      }
@@ -420,6 +436,17 @@ index 0000000..dbf87cc
 +        }
 +      });
 +      break;
++    case FUNC_EVERY_SECOND: {
++      static uint32_t lastPublishRequest = 0;
++      uint32_t now = millis();
++      if (Settings->tele_period && TasmotaGlobal.tele_period < 9999 &&
++          now - lastPublishRequest >= 5000) {
++        // The telemetry block runs before this hook, so publish on the next second.
++        TasmotaGlobal.tele_period = Settings->tele_period;
++        lastPublishRequest = now;
++      }
++      break;
++    }
 +    case FUNC_EVERY_100_MSECOND:
 +      fireNode.poll();
 +      fireEnrollment.hello();
@@ -427,6 +454,11 @@ index 0000000..dbf87cc
 +    case FUNC_JSON_APPEND:
 +      fireNode.json();
 +      break;
++#ifdef USE_WEBSERVER
++    case FUNC_WEB_SENSOR:
++      fireNode.web();
++      break;
++#endif
 +    case FUNC_ACTIVE:
 +      return true;
 +  }

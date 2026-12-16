@@ -31,7 +31,7 @@ flowchart TD
     F3 --> F3c["T13 notification pending tenant configuration<br/>One per fire alarm episode via the Created branch"]
 
     Root --> F4["4. Local Alarm & Fail-Safe Control"]
-    F4 --> F4a["Safety task (priority 2) drives MKE-M03 buzzer<br/>Ring task (priority 1) draws WS2812 LED ring"]
+    F4 --> F4a["Safety task (priority 2) drives MKE-M03 buzzer and red LED"]
     F4 --> F4b["Local fallback mode<br/>Use Node 1 radio readings when the heartbeat is stale"]
     F4 --> F4c["On-device Web Server on YoloUNO (Port 80)<br/>view status, local mute, 2s self-test"]
 
@@ -51,7 +51,7 @@ The target system is structured into **4 architectural layers** following the Io
 flowchart LR
     subgraph L1["Layer 1: Sensors & Actuators"]
         N1["Node 1 — YoloUNO #1 (T01)<br/>Custom Tasmota v16.0.0<br/>AM2301B (I2C 0x38) + SEN0570 (ADC1)<br/>Temperature, humidity & smoke"]
-        N2["Node 2 — YoloUNO #2 (T07)<br/>FreeRTOS Firmware + WebServer :80<br/>MKE-M03 (Buzzer) + WS2812 (LED Ring)<br/>Local fallback from Node 1 readings"]
+        N2["Node 2 — YoloUNO #2 (T07)<br/>FreeRTOS Firmware + WebServer :80<br/>MKE-M03 (Buzzer) + red LED<br/>Local fallback from Node 1 readings"]
     end
 
     subgraph L2["Layer 2: Local Communication & Local IoT Gateway (Laptop)"]
@@ -94,7 +94,7 @@ flowchart LR
 
 | Layer | Core Components | Primary Responsibilities |
 | :--- | :--- | :--- |
-| **Layer 1 — Sensors & Actuators** | **Node 1** (YoloUNO + Tasmota + AM2301B + SEN0570), **Node 2** (YoloUNO + MKE-M03 + WS2812) | Acquire temperature, humidity and smoke, drive the alarm outputs, host the on-device web server (`:80`), and apply the local smoke rule when the gateway heartbeat is stale. |
+| **Layer 1 — Sensors & Actuators** | **Node 1** (YoloUNO + Tasmota + AM2301B + SEN0570), **Node 2** (YoloUNO + MKE-M03 + red LED) | Acquire temperature, humidity and smoke, drive the alarm outputs, host the on-device web server (`:80`), and apply the local smoke rule when the gateway heartbeat is stale. |
 | **Layer 2 — Local Communication & Gateway** | **Mosquitto MQTT Broker**, **Local IoT Gateway (Python)**, **Local Gateway UI** | Carry MQTT over the lab hotspot, aggregate readings, relay CoreIOT RPCs, and issue heartbeats. The planned laptop UI will monitor and control locally without Internet access. |
 | **Layer 3 — CoreIOT Platform** | **CoreIOT Gateway**, **RuleChain (`Fire Alarm Detection`)**, **Dashboard**, **Alert Notification** | Manage child devices, track cloud alarm state, display telemetry, and dispatch remote mute RPCs. T13 notifications on alarm creation require tenant configuration. |
 | **Layer 4 — Application Layer** | **Backend (`be/` — Spring Boot + PostgreSQL)**, **Mobile App (`fe/` — React Native Expo)** | Reuse the existing device and alert application as-is. Lab-specific features, including Lab Maintenance Mode and live gateway integration, are planned. |
@@ -122,7 +122,7 @@ flowchart LR
 
 In accordance with Section 2 of the project requirements, supplementary technologies used or planned outside the standard list are:
 1. **Eclipse Mosquitto (Local MQTT Broker):** Provides local MQTT over TLS on port `8883` over the lab hotspot (`gateway/mosquitto.conf`). No client verifies the broker certificate; the broker presents one self-signed certificate created by `gateway/create-tls.sh`. The broker checks each login and applies a per-client access control list (ACL). The gateway uses separate system trust roots for MQTT over TLS to CoreIOT. See §2.4.2.
-2. **FreeRTOS Multi-Tasking & Local Fail-Safe on YoloUNO (Node 2):** On Core 1, `safety` (priority 2) evaluates the latest accepted Node 1 radio reading in each 5 s window, checks heartbeat age on each wake, and drives the buzzer. It queues color without waiting for `ring` (priority 1) to draw it. The Arduino `loop` (priority 1) handles the web server and MQTT separately from the safety task.
+2. **FreeRTOS Multi-Tasking & Local Fail-Safe on YoloUNO (Node 2):** On Core 1, `safety` (priority 2) evaluates the latest accepted Node 1 radio reading in each 5 s window, checks heartbeat age on each wake, and drives the buzzer and LED. The Arduino `loop` polls the radio. Separate `web` and `mqtt` tasks handle network I/O.
 3. **Spring Boot 3.4 + PostgreSQL + React Native (Expo):** Reused application stack for authentication, device management and alert history. Its lab integration is planned.
 4. **Telegram Bot API (via CoreIOT REST API Call Node):** A possible notification option for T13; the current notification node requires tenant-specific configuration.
 
@@ -134,7 +134,7 @@ In accordance with Section 2 of the project requirements, supplementary technolo
 | **N05 Lab Integration** | Planned adaptation of `be/` and `fe/` | Lab Maintenance Mode, webhook integration and the gateway bridge are planned. | Planned |
 | **T11 CoreIOT Dashboard Template** | Reused CoreIOT `Classroom air` base template | Dashboard export exists with output status, alarm history and the mute RPC button. Widget rebinding is pending. | In progress |
 | **T01 Custom Tasmota Build (`hw/tasmota/`)** | Group build kit and patch on upstream Tasmota | Pinned `v16.0.0`, `USE_AHT2x`, fresh-sample patch and `Rule1` setup. Hardware verification is pending. | In progress |
-| **T07 YoloUNO Firmware (`hw/firmware/`)** | Group-developed firmware | `safety`/`ring` tasks, `alarm_logic` and peer smoke libraries with native tests, embedded web UI, and local fallback. Hardware verification is pending. | In progress |
+| **T07 YoloUNO Firmware (`hw/firmware/`)** | Group-developed firmware | `safety`, `web` and `mqtt` tasks, `alarm_logic` and peer smoke libraries with native tests, embedded web UI, and local fallback. Hardware verification is pending. | In progress |
 | **T08 + T15 Local Gateway (`gateway/`)** | Group-developed Python service | Aggregation, cloud-gated heartbeat, RPC routing and CoreIOT device integration. | In review |
 | **Local MQTT Broker Access Control** | Group configuration for Mosquitto | Client logins and per-client topic ACLs. | In progress |
 | **T10 Local Gateway UI** | Adaptation of the existing UI mockup | Connect the mockup to the gateway API. | Planned |
@@ -150,9 +150,9 @@ In accordance with Section 2 of the project requirements, supplementary technolo
 | Node | MCU | Sensors / Actuators | Pin Mapping (Candidate — verify on board) | Role |
 | :--- | :--- | :--- | :--- | :--- |
 | **Node 1 (T01)** | OhStem YoloUNO (ESP32-S3) | AM2301B (AHT2x, I2C `0x38`), SEN0570 | Proposed: `GPIO11` (SDA), `GPIO12` (SCL); SEN0570 analog output to a free ADC1 pin selected with `FIRE_ADC_GPIO`; both sensors use `3.3V`. Verify wiring and pins on the board. | Reads temperature, humidity and smoke; sends snapshots to Node 2 and the gateway. |
-| **Node 2 (T07)** | OhStem YoloUNO (ESP32-S3) | MKE-M03 buzzer, WS2812 12-LED ring | Proposed: `GPIO5` (buzzer, `5V`), `GPIO7` (ring data, `5V`). Verify pins, buzzer polarity and supply on the board. | Receives Node 1 readings, drives the outputs, hosts the web server and runs local fallback. |
+| **Node 2 (T07)** | OhStem YoloUNO (ESP32-S3) | MKE-M03 buzzer, red LED module | Build defaults: `GPIO5` (buzzer), `GPIO6` (LED). Verify pins, buzzer polarity and supply on the board. | Receives Node 1 readings, drives the outputs, hosts the web server and runs local fallback. |
 
-> **GPIO safety:** Verify the board mapping, use a free ADC1 pin for smoke, and avoid boot, USB, flash and PSRAM pins. Set `FIRE_ADC_GPIO` explicitly and leave that pin unassigned in Tasmota. The ring brightness is 40. See the [design hardware table](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md#3-hardware-and-calibration).
+> **GPIO safety:** Verify the board mapping, use a free ADC1 pin for smoke, and avoid boot, USB, flash and PSRAM pins. The build defaults to GPIO1 (header A0); set `FIRE_ADC_GPIO` for another pin and leave that pin unassigned in Tasmota. The current build uses a single active-high LED, not the proposed WS2812 ring. See the [design hardware table](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md#3-hardware-and-calibration).
 
 ### 2.4.2. Local MQTT Contract (Mosquitto Broker — `gateway/mosquitto.conf`)
 
@@ -219,7 +219,7 @@ sequenceDiagram
     par Activate alarm outputs
         CI->>GW: v1/gateway/rpc (Fire_Actuator_Test, setAlarm)
         GW->>N2: lab/actuator/cmd (setAlarm, both outputs on, QoS 0)
-        N2->>N2: Set buzzer and red ring outputs
+        N2->>N2: Set buzzer and LED outputs
         N2->>GW: lab/node2/state then lab/node2/ack
         GW->>CI: Output telemetry and RPC reply on ack
     and Notification after tenant configuration
@@ -233,7 +233,7 @@ sequenceDiagram
         UI->>GW: POST /api/mute with a JSON object
         GW->>N2: lab/actuator/cmd (setBuzzer(false), no cloud RPC)
     end
-    N2->>N2: Silence buzzer and keep the red ring
+    N2->>N2: Silence buzzer and keep the LED on
     N2->>GW: lab/node2/state (muted=true) then lab/node2/ack
     GW->>CI: Forward output telemetry when connected
     opt Dashboard RPC
@@ -244,7 +244,7 @@ sequenceDiagram
     CI->>CI: Clear the cloud alarm
     CI->>GW: v1/gateway/rpc (setAlarm, both outputs off)
     GW->>N2: lab/actuator/cmd (setAlarm, both outputs off)
-    N2->>N2: Return to NORMAL with a dim green ring
+    N2->>N2: Return to NORMAL with the LED off
 ```
 
 ### 2.5.2. Flow 2: Fail-Safe Local Fallback on Cloud / Gateway Outage
@@ -269,15 +269,15 @@ sequenceDiagram
     alt Three highs already counted and not reset by a normal cycle
         N2->>N2: Enter LOCAL_ALARM at the stale transition
     else Three highs not yet counted
-        N2->>N2: Idle ring turns dim yellow if no output is active<br/>Enter LOCAL_ALARM if the count reaches 3 while stale
+        N2->>N2: Report gateway offline<br/>Enter LOCAL_ALARM if the count reaches 3 while stale
     end
     Note over N2: LOCAL_ALARM clears any existing mute, sounds the buzzer and draws red<br/>Board web UI can mute the buzzer without clearing the alarm
 
     GW->>CI: Restore connected session and recent cloud activity
     GW->>N2: Resume lab/gateway/heartbeat (every 5 s)
-    N2->>N2: gatewayOnline = true<br/>The ring returns to dim green when idle
+    N2->>N2: gatewayOnline = true
     opt LOCAL_ALARM still active
-        N2->>N2: Keep the red ring and local alarm until 3 normal smoke cycles
+        N2->>N2: Keep the LED on and local alarm active until 3 normal smoke cycles
     end
     N2->>GW: lab/node2/state
     opt Reconciliation finds a mismatch in a fresh report outside LOCAL_ALARM
@@ -299,10 +299,10 @@ sequenceDiagram
 
 **Node 2 `fireStatus` — field in `lab/node2/state`.** The board evaluates the last accepted Node 1 frame in each 5 s window against its local smoke threshold (400 mV, provisional until calibration). No accepted frame for 5 s raises `linkFault` and discards pre-gap readings for a new incident; arriving frames with `smokeFault` raise `sensorFault`. Missing or invalid readings cannot clear an active alarm. The table shows operation outside the self-test.
 
-| Node 2 State | Board Condition | Buzzer | LED Ring |
+| Node 2 State | Board Condition | Buzzer | Alarm LED |
 | :--- | :--- | :--- | :--- |
-| `NORMAL` | No active local alarm and no active cloud output. | Off | Dim green with a fresh gateway heartbeat, dim yellow when stale. |
-| `FIRE_ALARM` | Cloud output active and no local alarm. | On if requested and not muted. | Red when requested by the cloud alarm. A buzzer mute leaves the ring on for the usual two-output alarm. |
-| `LOCAL_ALARM` | Stale gateway heartbeat and 3 high smoke cycles counted. Starts at the stale transition if the highs are already counted, unless a valid normal reading on that cycle resets the count. Clears only after 3 normal smoke cycles. | On at activation because a new local alarm clears any existing mute; it can subsequently be muted. | Red even if the heartbeat returns. When the ring is idle again, its color follows heartbeat freshness. |
+| `NORMAL` | No active local alarm and no active cloud output. | Off | Off unless self-testing. |
+| `FIRE_ALARM` | Cloud output active and no local alarm. | On if requested and not muted. | Red when requested by the cloud alarm. A buzzer mute leaves the LED on for the usual two-output alarm. |
+| `LOCAL_ALARM` | Stale gateway heartbeat and 3 high smoke cycles counted. Starts at the stale transition if the highs are already counted, unless a valid normal reading on that cycle resets the count. Clears only after 3 normal smoke cycles. | On at activation because a new local alarm clears any existing mute; it can subsequently be muted. | On even if the heartbeat returns. |
 
 When a local alarm clears, a mute applied during it remains if a cloud alarm is still active; otherwise the mute clears. A cloud command alone cannot clear a local incident.

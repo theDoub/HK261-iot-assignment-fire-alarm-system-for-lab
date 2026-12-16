@@ -170,6 +170,14 @@ inline bool fromJson(const char* json, size_t len, Config& out, char* err, size_
   return true;
 }
 
+// The bounded writer terminates only when there is room left after the JSON.
+inline size_t writeJson(const JsonDocument& doc, char* out, size_t cap) {
+  const size_t len = doc.overflowed() ? 0 : serializeJson(doc, out, cap);
+  if (len && len < cap) return len;
+  if (cap) out[0] = '\0';
+  return 0;
+}
+
 // Serialises cfg as a JSON object. Returns the number of bytes written, or 0 when out is too small
 // (nothing is truncated into an unparsable document).
 inline size_t toJson(const Config& cfg, char* out, size_t cap) {
@@ -179,8 +187,28 @@ inline size_t toJson(const Config& cfg, char* out, size_t cap) {
   doc["host"] = cfg.host;
   doc["user"] = cfg.user;
   doc["mpass"] = cfg.mpass;
-  if (measureJson(doc) >= cap) return 0;
-  return serializeJson(doc, out, cap);
+  return writeJson(doc, out, cap);
+}
+
+// Writes the last 3 bytes of mac as 6 lowercase hex chars plus terminator; the setup AP name suffix.
+inline void apSuffix(const uint8_t mac[6], char out[7]) {
+  static const char hex[] = "0123456789abcdef";
+  for (size_t i = 0; i < 3; i++) {
+    out[i * 2] = hex[(mac[3 + i] >> 4) & 0x0f];
+    out[i * 2 + 1] = hex[mac[3 + i] & 0x0f];
+  }
+  out[6] = '\0';
+}
+
+// Serialises the setup status object. Same buffer convention as toJson.
+inline size_t setupStatusJson(const char* wifi, const char* ip, const char* role, const char* id,
+                              char* out, size_t cap) {
+  JsonDocument doc;
+  doc["wifi"] = wifi;
+  doc["ip"] = ip;
+  doc["role"] = role;
+  doc["id"] = id;
+  return writeJson(doc, out, cap);
 }
 
 }  // namespace provision

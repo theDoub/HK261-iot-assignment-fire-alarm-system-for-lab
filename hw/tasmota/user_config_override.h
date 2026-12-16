@@ -8,6 +8,50 @@
 #ifndef FIREALARM_USER_CONFIG_OVERRIDE_H
 #define FIREALARM_USER_CONFIG_OVERRIDE_H
 
+// Keep the S3 board and partition layout, not the general-purpose ESP32
+// bundle. That bundle would re-enable Matter and dozens of drivers later.
+#undef FIRMWARE_TASMOTA32
+#undef USE_AUTOCONF
+#undef USE_EXTENSION_MANAGER
+#undef USE_BERRY
+
+// Base-image sensors and peripherals not fitted to Node 1. ADE7953 shares
+// the AHT20 address (0x38); die temperature is not an ambient reading.
+#undef USE_ADE7953
+#undef USE_ENERGY_SENSOR
+#undef USE_ESP32_SENSORS
+#undef USE_DHT
+#undef USE_DS18x20
+#undef USE_COUNTER
+#undef USE_IR_REMOTE
+#undef USE_SERIAL_BRIDGE
+#undef USE_SONOFF_SC
+#undef USE_SONOFF_RF
+#undef USE_RF_FLASH
+#undef USE_SONOFF_IFAN
+#undef USE_BUZZER
+#undef USE_SHUTTER
+
+// These integrations and dimmers otherwise pull lighting back in.
+#undef USE_EMULATION_HUE
+#undef USE_EMULATION_WEMO
+#undef USE_TUYA_MCU
+#undef USE_ARILUX_RF
+#undef USE_PWM_DIMMER
+#undef USE_PWM_DIMMER_REMOTE
+#undef USE_AC_ZERO_CROSS_DIMMER
+#undef USE_ARMTRONIX_DIMMERS
+#undef USE_PS_16_DZ
+#undef USE_EXS_DIMMER
+#undef USE_SONOFF_D1
+#undef USE_SHELLY_DIMMER
+#undef USE_DEVICE_GROUPS
+#undef USE_NETWORK_LIGHT_SCHEMES
+#undef USE_WS2812
+#undef USE_LIGHT
+#undef USE_DOMOTICZ
+#undef USE_TASMOTA_DISCOVERY
+
 #define USE_FIREALARM_NODE
 #ifndef FIRE_ADC_GPIO
 #error "Build with FIRE_ADC_GPIO set to the verified ADC1 pin"

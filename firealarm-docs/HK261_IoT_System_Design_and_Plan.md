@@ -72,7 +72,7 @@ The board serves status, mute and a two-second self-test on port `80` via `GET /
 | `lab/gateway/heartbeat` | Gateway → Node 2 | Every five seconds while the cloud connection is healthy. |
 | `lab/pair/v1/{node1,node2}/{hello,config,ack}` | Boards ↔ gateway | Role-specific enrollment only. Each board publishes `hello` and `ack` and receives its own `config`. |
 
-[Pairing](../gateway/pairing.py) requires local operator approval of both station addresses and the radio channel. Both devices stage the same key generation before activation. Confirm delivery at the receiver, not just from acknowledgments. The broker and gateway are trusted with the keys. Keep pairing data out of logs, HTTP, monitoring, simulation and cloud traffic.
+[Pairing](../gateway/README.md#esp-now-pairing) requires local operator approval of both station addresses and the radio channel via the CLI or token-protected dashboard. Both devices stage the same key generation before activation. Confirm delivery at the receiver, not just from acknowledgments. The broker and gateway are trusted with the keys. Keep keys, challenges and raw pairing payloads out of logs, HTTP, monitoring, simulation and cloud traffic.
 
 The [parser](../gateway/parsers.py) and [state store](../gateway/state.py) track smoke and AHT freshness separately. The gateway forwards fresh measurements with `sampleTs` and reports `smokeValid` and `tempValid`. It persists desired actuator state and reconciles it after reconnects without undoing a mute for the same alarm revision.
 
@@ -89,7 +89,7 @@ These are **design assignments, not verified pin mappings**. Check the [parts li
 | Board | Component | Supply and signal | Verify on the actual hardware |
 |---|---|---|---|
 | Node 1 | AM2301B | 3.3 V; SDA GPIO11, SCL GPIO12 proposed | Cable order, header labels and `I2CScan` result `0x38` |
-| Node 1 | SEN0570 | 3.3 V only; analog output to a free ADC1 pin | Measure the output range. Set `FIRE_ADC_GPIO` explicitly and leave that pin unassigned in Tasmota. GPIO4 was a build-test value, not a recommendation. |
+| Node 1 | SEN0570 | 3.3 V only; analog output to a free ADC1 pin | Measure the output range. The build defaults to GPIO1 (header A0); set `FIRE_ADC_GPIO` for another pin and leave that pin unassigned in Tasmota. GPIO4 was a build-test value, not a recommendation. |
 | Node 2 | MKE-M03 buzzer | 5 V; GPIO5 proposed | Signal polarity and `BUZZER_ACTIVE_HIGH` |
 | Node 2 | WS2812 ring | 5 V; GPIO7 proposed | LED count, data direction and supply stability with the buzzer and Wi-Fi active. Keep brightness at 40. |
 

@@ -1,20 +1,20 @@
 # Fire alarm actuator node (YoloUNO / ESP32-S3)
 
-> **Deployment status:** The two-board software is implemented, but physical acceptance and calibration remain open. Node 1 carries both sensors; Node 2 drives only the buzzer and LED ring. Power off before wiring and complete the supervised acceptance in [setup guide section 11](../../docs/03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance) before service. The broker ACL grants pairing enrollment to the production `node2` login.
+> **Deployment status:** The two-board software is implemented, but physical acceptance and calibration remain open. Node 1 carries both sensors; Node 2 drives only the buzzer and a single red LED. Power off before wiring and complete the supervised acceptance in [setup guide section 11](../../docs/03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance) before service. The broker ACL grants pairing enrollment to the production `node2` login.
 
 Firmware for Node 2 of the lab fire alarm system. The board receives Node 1 smoke readings over
-encrypted ESP-NOW, drives a buzzer and a WS2812 ring, and exposes a status page and an MQTT contract.
+encrypted ESP-NOW, drives a buzzer and an LED, and exposes a status page and an MQTT contract.
 A lost gateway falls back to the local smoke rule, which still depends on Node 1 and the radio link.
 
 ## What the node does
 
 - Uses the last accepted peer smoke reading in each 5 s decision window and drives the buzzer from a safety
-  task that outranks everything network-related. A stalled HTTP request, MQTT socket or ring write can
+  task that outranks everything network-related. A stalled HTTP request or MQTT socket can
   delay messages, never the alarm or the buzzer.
 - Publishes its state to `lab/node2/state`, accepts commands on `lab/actuator/cmd`, and answers each
   applied or rejected command on `lab/node2/ack`.
 - Treats the gateway as alive only while heartbeats keep arriving on `lab/gateway/heartbeat`. Without
-  them it raises its own alarm from the smoke rule, and with no alarm it shows the ring dim yellow.
+  them it raises its own alarm from the smoke rule. The status page reports gateway and peer faults.
 - Serves a self-contained page on port 80 (status, mute, 2 s self-test, Reconfigure (AP mode)). No
   external assets, because the hotspot may have no internet. The production page cannot change the
   broker host or credentials; those are accepted only over the open setup AP described in [Setup](#setup),
@@ -22,20 +22,18 @@ A lost gateway falls back to the local smoke rule, which still depends on Node 1
 
 ### Tasks
 
-All values are in `include/config.h`. The safety and ring tasks share core 1 with the Arduino loop.
+All values are in `include/config.h`. The safety task shares core 1 with the Arduino loop.
 
 | Task | Priority | Stack | Core | Runs |
 |---|---|---|---|---|
-| `safety` | 2 | 4096 B | 1 | Peer smoke decisions (5 s), peer and gateway health refresh on every wake, self-test timeout (2 s), buzzer |
-| `ring` | 1 | 2048 B | 1 | Waits on a one-slot colour queue and writes the ring |
+| `safety` | 2 | 4096 B | 1 | Peer smoke decisions (5 s), peer and gateway health refresh on every wake, self-test timeout (2 s), buzzer and LED |
 | `web` | 1 | 8192 B | 1 | `server.handleClient()` on its own socket, polled every 10 ms |
 | `mqtt` | 1 | 8192 B | 0 | MQTT connect, `loop()`, publishes and acks |
 | Arduino `loop` (priority 1) | 1 | — | 1 | Polls the peer radio and waits between polls |
 
 The safety task wakes at least once per second and sooner for a peer timeout, decision cycle, self-test
-timeout or notification. It evaluates peer readings and alarm state under the state mutex. The safety task hands
-the ring its colour through `xQueueOverwrite` and never waits for the ring. If the safety or ring task
-cannot be created the board restarts rather than lose the local alarm.
+timeout or notification. It evaluates peer readings and alarm state under the state mutex, then writes
+changed GPIOs after releasing the mutex. If the safety task cannot start, the board restarts.
 
 The web and MQTT tasks own one socket each. The MQTT task runs on the other core, so a connect or a
 packet write blocked on a dead broker stalls the MQTT task only, and the page keeps answering. The web
@@ -48,14 +46,13 @@ within one poll interval.
 | Signal | GPIO | `config.h` constant | Notes |
 |---|---|---|---|
 | Buzzer (MKE-M03 SIG) | 5 | `BUZZER_PIN` | `BUZZER_ACTIVE_HIGH = 1` |
-| WS2812 ring data | 7 | `LED_RING_PIN` | 12 pixels, GRB, 800 kHz, brightness 40 |
-| 5 V | — | — | Buzzer module and ring |
+| Red LED module (SIG) | 6 | `ALARM_LED_PIN` | Active high, Grove D4-D3 white wire (D3) |
 
 Node 2 has no smoke sensor or ADC input; Node 1 sends readings over encrypted ESP-NOW.
 
-The pin numbers, `NUM_LEDS = 12`, `BUZZER_ACTIVE_HIGH`, `LOCAL_SMOKE_THRESHOLD_MV =
-400` mV and `LED_BRIGHTNESS` are **provisional** until the physical acceptance checks are done. The candidates,
-the "TO VERIFY" lines and the current physical wiring order live in [`../hardware_docs/`](../hardware_docs/):
+The pins, `BUZZER_ACTIVE_HIGH` and `LOCAL_SMOKE_THRESHOLD_MV = 400` mV are **provisional**.
+Verify the module supply and wiring before powering on. The WS2812/GPIO7 proposal in
+[`../hardware_docs/`](../hardware_docs/) does not match this single-LED build:
 [`pin_mapping/`](../hardware_docs/pin_mapping/README.txt),
 [`wiring_diagram/`](../hardware_docs/wiring_diagram/README.txt),
 [`calibration/`](../hardware_docs/calibration/README.txt),
@@ -74,8 +71,8 @@ fresh board has no config and starts in setup mode. Build-time defaults never ov
    fixed at `8883` by `BROKER_TLS_PORT` in `include/config.h`; it is not a header or page setting.
    The gitignored `secrets.h` is never committed. An empty username connects anonymously,
    which this broker rejects.
-2. Adjust `include/config.h` for the hardware: pins, `NUM_LEDS`, `BUZZER_ACTIVE_HIGH`,
-   `LOCAL_SMOKE_THRESHOLD_MV`, `LED_BRIGHTNESS`. TCP connect and socket timeouts and the MQTT buffer
+2. Adjust `include/config.h` for the hardware: pins, `BUZZER_ACTIVE_HIGH` and
+   `LOCAL_SMOKE_THRESHOLD_MV`. TCP connect and socket timeouts and the MQTT buffer
    size are there too.
 3. Changing Wi-Fi, the broker host, or the MQTT credentials needs no reflash: reboot into setup mode
    from the production page (**Reconfigure (AP mode)**) and re-enter them.
@@ -127,7 +124,7 @@ default or setup AP); a new address requires a listener update and re-provisioni
 Time and stall limits: Wi-Fi association is asynchronous; a TCP connect or a later socket read/write
 uses `MQTT_CONNECT_TIMEOUT_MS` (1 s), and the TLS handshake uses `MQTT_TLS_HANDSHAKE_TIMEOUT_S`
 (10 s). These are per-operation settings, not a measured end-to-end reconnect bound. The waits run
-in the MQTT task on core 0, not in the safety and ring tasks on core 1. On hardware, time the
+in the MQTT task on core 0, not in the safety task on core 1. On hardware, time the
 attempts and check peer reception, the page and local fallback while the broker is unreachable and while
 TLS is refused. Record the cold-boot-to-MQTT and restore-to-MQTT times before tuning either timeout.
 
@@ -148,18 +145,10 @@ the reset reason, pins, broker host, build time, `mode=setup|production` and the
 once Wi-Fi is up (`wifi: connected ip=... broker_host=...`). USB CDC is on at boot, so the monitor
 follows the native USB port.
 
-## Ring colours
+## Alarm LED
 
-| Colour | Meaning |
-|---|---|
-| Red, full `LED_BRIGHTNESS` | Alarm LED on (`ledStatus`), a local alarm, or the self-test |
-| Dim green | Gateway online and peer healthy, with no alarm LED or self-test |
-| Dim yellow | Gateway offline, `linkFault`, or `sensorFault`, with no alarm LED or self-test |
-| Off | Boot, while the ring task has not drawn yet |
-
-Green and yellow use one eighth of a channel; red uses the full channel, then the strip brightness
-caps current draw. The ring goes straight to red when an alarm starts and may draw a moment after the
-buzzer, because the ring task runs below the safety task.
+The red LED is on for `ledStatus` or the self-test, and off otherwise. Muting the buzzer does not
+turn off the LED. Check the status page for connectivity and sensor health.
 
 ## MQTT contract
 
@@ -252,8 +241,7 @@ Outputs: buzzer = `(cloudBuzzer || localAlarm) && !muted`; LED = `cloudLed || lo
 
 **Fallback timing.** The gateway is re-checked on every safety-task wake (at least once per second), so
 with three highs already counted the local buzzer sounds about **15–16 s** after the last heartbeat —
-when the gateway turns stale, not at the next 5 s cycle, provided fresh peer readings continue. The ring
-turns yellow when the gateway goes stale or peer health fails, unless the alarm LED or self-test is on.
+when the gateway turns stale, not at the next 5 s cycle, provided fresh peer readings continue.
 The node boots with the gateway considered online and no heartbeat, so with no gateway at all it goes offline 15 s after boot.
 
 ## HTTP API
@@ -266,7 +254,7 @@ The page and the API share port 80. Every response is `Content-Type: application
 | `GET /` | — | 200 `text/html`: the status page, polled every 2 s |
 | `GET /api/status` | — | 200: `{"linkFault","sensorFault","buzzerStatus","ledStatus","fireStatus","muted","gatewayOnline","mqttConnected","mqttHost","ip","rssi","uptimeS"}` |
 | `POST /api/mute` | `Content-Type: application/json`, any JSON body | 200 status JSON after the safety pass; cancels a running self-test; the MQTT task publishes `lab/node2/state` as soon as it is connected |
-| `POST /api/test` | `Content-Type: application/json`, any JSON body | 200 status JSON, or 409 `{"error":"alarm active"}` unless `fireStatus` is `NORMAL`. Buzzer on and ring red for 2 s; not published as state |
+| `POST /api/test` | `Content-Type: application/json`, any JSON body | 200 status JSON, or 409 `{"error":"alarm active"}` unless `fireStatus` is `NORMAL`. Buzzer and LED on for 2 s; not published as state |
 | `POST /api/setup` | `Content-Type: application/json`, any JSON body | 200 `{"rebooting":true}`: sets the NVS `force` flag, flushes and restarts into setup mode |
 | Wrong method on a known path | — | 405 with an `Allow` header and `{"error":"method not allowed"}` |
 | Missing `Content-Type: application/json` on a POST | — | 415 `{"error":"unsupported media type"}` |
@@ -284,7 +272,7 @@ Only reachable in setup mode on the open setup AP. Every POST requires
 |---|---|---|
 | `GET /` | — | 200 `text/html`: setup page (fields, Save & Test Wi-Fi, status line, Switch to Production) |
 | `POST /api/config` | JSON with `ssid`, `wpass`, `host`, `user`, `mpass` | Validates, saves to NVS without clearing `force`, starts the Wi-Fi test (AP+STA, 20 s timeout); 200 `{"saved":true}` or 400 with a field error |
-| `GET /api/setup-status` | — | 200 `{"wifi":"idle"\|"testing"\|"ok"\|"fail","ip":"<sta ip or empty>"}` |
+| `GET /api/setup-status` | — | 200 `{"wifi":"idle"\|"testing"\|"ok"\|"fail","ip":"<sta ip or empty>","role":"node1"\|"node2","id":"<last 3 setup-AP MAC bytes hex>"}`; `id` is the suffix of the setup AP name |
 | `POST /api/production` | `Content-Type: application/json`, any JSON body | Only after the test reached `ok`: clears `force`, 200 `{"rebooting":true}`, restarts into production; otherwise 409 |
 
 ## Test recipes
@@ -356,14 +344,14 @@ before relying on the actuator.
 Fallback tests:
 
 1. **Clean start, no gateway.** Boot with the heartbeat simulator stopped. The state flips
-   `gatewayOnline` to false and the ring to dim yellow about 15 s after boot, with no alarm.
+   `gatewayOnline` to false about 15 s after boot, with no alarm and the LED off.
 2. **Local alarm over a muted cloud alarm.** With the heartbeat simulator running, hold the sensor
    high through three consecutive 5 s cycles so three highs are counted, then send one `setAlarm`
    with both flags true and `"muted":true` so the buzzer never sounds (state shows `muted: true`), and
    only then stop
    the heartbeat simulator while the smoke stays high. The fallback needs those three highs already
    counted: stopping the heartbeats alone, with no high smoking, never sounds the buzzer. The buzzer
-   returns as `LOCAL_ALARM` when the gateway goes stale, and the ring is red.
+   returns as `LOCAL_ALARM` when the gateway goes stale, and the LED is on.
 3. **15–16 s fallback.** With heartbeats running, hold the sensor high for three consecutive 5 s
    cycles (three `highCount` steps) and keep it high, then kill the heartbeat simulator and time from
    the last heartbeat to the buzzer: 15–16 s, not 20 s.
@@ -383,7 +371,7 @@ Fallback tests:
 3. If the laptop's address changed, update the broker listener (`gateway/README.md`) and enter the
    new MQTT host the same way (Reconfigure (AP mode) → setup AP). The production page has no broker
    field, so nothing reachable over the hotspot can redirect the node's login.
-4. Check the page: peer health is good, the gateway is online, the broker is connected, and the ring is green.
+4. Check the page: peer health is good, the gateway is online, the broker is connected, and the alarm LED is off.
 5. Start the heartbeat simulator if the gateway is not running; otherwise the node is in local mode
    and can alarm from fresh Node 1 smoke readings.
 6. To force an alarm without smoke: `setAlarm` with both flags true, then the page's Mute Buzzer.
@@ -419,9 +407,8 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
   is published once, in its latest form. The ack still follows a successful publish.
 - A state publish the broker refuses is retried after 250 ms, so a half-open socket does not spin the
   MQTT task; a mute taken meanwhile still supersedes that retry.
-- The ring may draw a moment after the buzzer, because the ring task runs below the safety task.
 - The MQTT buffer is allocated once at boot. When `setBufferSize` fails, MQTT stays disabled for the
-  whole run — no connect, no commands, no acks — while the alarm logic, the ring and the page keep
+  whole run — no connect, no commands, no acks — while the alarm logic, the LED and the page keep
   working.
 - A board reset drops the cloud outputs; recovery relies on the gateway replay of `setAlarm` with its
   `muted` flag, so a muted alarm comes back silent.
@@ -433,5 +420,5 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
 - TLS needs roughly 40 KB of heap during the handshake, allocated when the MQTT task connects and
   released after `stop()`. If the handshake fails for lack of memory the node logs the failure and
   keeps retrying; the alarm path is unchanged.
-- Pin numbers, LED count, buzzer polarity and the smoke threshold are design candidates until the
+- Pin numbers, buzzer polarity and the smoke threshold are design candidates until the
   physical acceptance checks are recorded in [`../hardware_docs/`](../hardware_docs/).

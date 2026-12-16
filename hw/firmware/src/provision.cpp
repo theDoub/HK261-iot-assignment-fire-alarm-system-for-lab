@@ -125,7 +125,9 @@ String provisionApSsid() {
       esp_read_mac(mac, ESP_MAC_WIFI_STA) != ESP_OK) {
     memset(mac, 0, sizeof mac);
   }
+  char suffix[7];
+  provision::apSuffix(mac, suffix);
   char buf[32];
-  snprintf(buf, sizeof buf, "FireAlarm-Node2-%02x%02x%02x", mac[3], mac[4], mac[5]);
+  snprintf(buf, sizeof buf, "FireAlarm-Node2-%s", suffix);
   return String(buf);
 }
