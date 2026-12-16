@@ -155,7 +155,7 @@ def check_patched_driver(tasmota_root: Path, tmp: Path) -> None:
         "true)) {     // Clean Session",
     ):
         assert required in driver, f"missing expected TLS/hardening invariant: {required}"
-    for required in ("_loopTimeout = 600;", "setConnectionTimeout(300);", "setDomainName(host);"):
+    for required in ("_loopTimeout = 2000;", "setConnectionTimeout(1000);", "setDomainName(host);"):
         assert required in tls_header, f"missing expected BearSSL timeout bound: {required}"
 
     retry_decl = mqtt_retry_const(tasmota_root)
@@ -316,7 +316,7 @@ int main() {{
   }}
 
   // 6. Late restoration after repeated failures (4, 12, 100) at every phase offset 0..10 s.
-  //    Must reconnect within <= 11 s, leaving headroom for TLS handshake (~2 s) + publish (5 s Rule1 / 10 s TelePeriod) <= 30 s.
+  //    Must reconnect within <= 11 s, leaving headroom for TLS handshake (~2 s) + publish (5 s firmware cadence / 10 s TelePeriod) <= 30 s.
   for (int failures : {{4, 12, 100}}) {{
     for (int phase = 0; phase <= MQTT_RETRY_SECS; ++phase) {{
       reset_state(32000);
@@ -343,7 +343,7 @@ int main() {{
       assert(Mqtt.connected && Mqtt.retry_counter == 0);
       assert(recovery_secs == (MQTT_RETRY_SECS + 1 - phase));
       assert(recovery_secs <= 11);
-      // Conservative software budget check: retry + 2 s TLS/MQTT + 5 s Rule1 (<= 18 s) and + 10 s TelePeriod (<= 23 s).
+      // Conservative software budget check: retry + 2 s TLS/MQTT + 5 s firmware cadence (<= 18 s) and + 10 s TelePeriod (<= 23 s).
       assert(recovery_secs + 2 + 5 <= 30);
       assert(recovery_secs + 2 + 10 <= 30);
     }}

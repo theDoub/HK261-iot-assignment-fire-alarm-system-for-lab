@@ -57,6 +57,8 @@ Local clients do not verify the broker certificate. Someone on the hotspot who i
 
 ## ESP-NOW pairing
 
+Run `python setup_boards.py` from `gateway/` with the virtual environment active for interactive AP provisioning.
+
 Use `node1` for Tasmota and `node2` for the actuator. The shipped ACL grants each board its own pairing topics. [Provision both boards](../docs/03-setup-guide.md#10a-ap-setup-no-serial) and switch them to Production before pairing. The gateway needs no cloud token. The broker and gateway can see the keys; trust both machines and keep debug payload capture off.
 
 From `gateway/` with `python main.py` running under the same macOS/Linux account:

@@ -80,7 +80,7 @@ Open `http://localhost:5173`. In **Settings**, set the API origin to `http://127
 
 Power off both boards before wiring. Read the [pin map](../hw/hardware_docs/pin_mapping/README.txt), [wiring record](../hw/hardware_docs/wiring_diagram/README.txt) and [calibration procedure](../hw/hardware_docs/calibration/README.txt). All entries marked **TO VERIFY**, including cable order and GPIO-to-header mappings, remain unverified until checked on the actual boards. Connect ground first; use a common ground for any external supply.
 
-- Node 1: AM2301B to 3.3 V, ground and I2C SDA/SCL; GPIO11 and GPIO12 are unverified candidates. Connect SEN0570 to 3.3 V, ground and a verified free ADC1 GPIO, never 5 V. Record it as `<VERIFIED_ADC1_GPIO>` and leave it unassigned in Tasmota. GPIO1/A0 is **TO VERIFY**.
+- Node 1: AM2301B to 3.3 V, ground and I2C SDA/SCL; GPIO11 and GPIO12 are unverified candidates. Connect SEN0570 to 3.3 V, ground and a free ADC1 GPIO, never 5 V; leave it unassigned in Tasmota. The build defaults to GPIO1/A0, which is still **TO VERIFY** on the header; set `FIRE_ADC_GPIO` in step 9 if you wire another pin.
 - Node 2: buzzer and WS2812 ring to 5 V and ground; GPIO5 for the buzzer and GPIO7 for ring data are **TO VERIFY**. Verify buzzer polarity and ring LED count; set matching values in `hw/firmware/include/config.h`. Keep ring brightness at 40. Avoid boot, USB, flash and PSRAM pins.
 
 For an existing installation, privately back up the matched firmware, wiring and settings and rehearse [rollback](t01-tasmota-sensor-node.md#rollback). With power off, move the SEN0570 to Node 1 before flashing. **Never run the actuator image on the old Node 2 smoke wiring.** Supervise testing: the buzzer and ring are active in Production.
@@ -89,10 +89,9 @@ For an existing installation, privately back up the matched firmware, wiring and
 
 Flash the custom image below. **For AP setup, skip the serial commands**, flash Node 2 in step 10 and continue to [step 10a](#10a-ap-setup-no-serial).
 
-From the repository root, substitute the verified free ADC1 GPIO and serial port. Record the image and patch hashes printed by the build.
+From the repository root, substitute the serial port. The smoke ADC pin defaults to GPIO1 (header A0); prefix the build with `FIRE_ADC_GPIO=<ADC1_GPIO>` for another free GPIO1–GPIO10. Record the image and patch hashes printed by the build.
 
 ```sh
-export FIRE_ADC_GPIO=<VERIFIED_ADC1_GPIO>
 ./hw/tasmota/build.sh
 python3 -m esptool --chip esp32s3 --port <PORT> write_flash 0x0 hw/tasmota/dist/tasmota32s3.factory.bin
 ```
@@ -117,10 +116,10 @@ MqttUser node1
 MqttPassword2 <NODE1_MQTT_PASSWORD>
 WebLog 2
 Backlog MqttHost <LAPTOP_IP>; MqttPort 8883; Topic lab_node1; MqttClient lab_node1; TelePeriod 10; SetOption2 0
-Rule1 ON System#Boot DO RuleTimer1 5 ENDON ON Rules#Timer=1 DO Backlog TelePeriod; RuleTimer1 5 ENDON
-Rule1 1
 Restart 1
 ```
+
+The firmware publishes approximately every 5 s. On already-provisioned boards, clear the old rule to prevent double publishes by entering `Rule1 0` and `Rule1 "` as two separate console lines.
 
 `<LAPTOP_IP>` is the recorded `<HOTSPOT_IP>`. After reboot, check `I2CScan`, the Tasmota temperature page and `tele/lab_node1/SENSOR` approximately every five seconds using the monitor command linked in step 4. It carries `Fire.smoke` or `Fire.smokeFault`. Remove the sensor's protective film and allow at least five minutes for warm-up. `warming` is expected during that time. See the [Node 1 guide](t01-tasmota-sensor-node.md) and [serial commands](../hw/tasmota/setup-commands.txt).
 
@@ -146,6 +145,8 @@ Continue to step 10a for each board needing configuration. If both already conne
 
 Alternative to the serial commands in steps 9–10 once both images are built and flashed and the broker from step 4 is running. No `secrets.h` edit or reflash is needed to change Wi-Fi, the broker host or credentials.
 
+From `gateway/` with the virtual environment active, run `python setup_boards.py` to perform steps 1–4 for both boards and check them on the hotspot. The browser steps below remain the manual fallback; complete step 5 afterward.
+
 Repeat for each board, one at a time:
 
 | Board | Setup Wi-Fi (suffix from MAC) | MQTT login | When the AP opens |
@@ -157,7 +158,7 @@ Repeat for each board, one at a time:
 2. Enter the hotspot SSID and password, broker host `<HOTSPOT_IP>` and the board's login and password from step 4. TLS port `8883` is fixed.
 3. Select **Save & Test Wi-Fi**. The AP may change channels; rejoin and reopen the same address if needed. Wait for **connected** and note the displayed IP. If the test fails or the connection drops, correct the settings and retry. This tests Wi-Fi, not MQTT.
 4. Select **Switch to Production** while connected. Rebooting before this step returns to setup; re-enter the settings and test again. Rejoin the hotspot after activation.
-5. **Node 1:** the firmware sets topic/client `lab_node1` and `TelePeriod 10`. Use the Tasmota console at the board IP to complete step 9's GPIO/I2C, `SetOption2 0` and rule commands. Verify `tele/lab_node1/SENSOR`. **Node 2:** check `http://<YOLOUNO_2_IP>/api/status`.
+5. **Node 1:** the firmware sets topic/client `lab_node1` and `TelePeriod 10`. Use the Tasmota console at the board IP to complete step 9's GPIO/I2C and `SetOption2 0` commands. Verify `tele/lab_node1/SENSOR`. **Node 2:** check `http://<YOLOUNO_2_IP>/api/status`.
 
 To change settings later, select **Reconfigure (AP mode)** on the board's production page before changing the hotspot. Wi-Fi loss alone does not open setup. Anyone with access to an unprotected production page can request a setup reboot; keep the LAN private.
 
@@ -203,7 +204,7 @@ Before changing Wi-Fi or the laptop IP, select **Reconfigure (AP mode)** on both
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| Node 1 build stops | `FIRE_ADC_GPIO` missing or outside ADC1 | Verify a free GPIO1–GPIO10 and rebuild using step 9. |
+| Node 1 build stops | `FIRE_ADC_GPIO` outside ADC1 | Unset it for the GPIO1 default or use a free GPIO1–GPIO10, and rebuild using step 9. |
 | Node 2 stays in setup AP | Unprovisioned board (no valid NVS or `secrets.h` config) or `force` flag set | Join `FireAlarm-Node2-xxxxxx`, complete [step 10a](#10a-ap-setup-no-serial), then **Switch to Production**. |
 | Node 1 or 2 cannot reach MQTT | Wrong login, password, host or port | Confirm the `node1`/`node2` broker logins and `<HOTSPOT_IP>`; reconfigure over the setup AP ([step 10a](#10a-ap-setup-no-serial)) or the Tasmota web UI. |
 | MQTT refused | Wrong login, password or listener port | Check private credentials, ACL and port 8883; see the [broker guide](../gateway/README.md#broker-authentication-and-listener). |

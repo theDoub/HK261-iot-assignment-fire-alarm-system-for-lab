@@ -183,4 +183,26 @@ inline size_t toJson(const Config& cfg, char* out, size_t cap) {
   return serializeJson(doc, out, cap);
 }
 
+// Writes the last 3 bytes of mac as 6 lowercase hex chars plus terminator; the setup AP name suffix.
+inline void apSuffix(const uint8_t mac[6], char out[7]) {
+  static const char hex[] = "0123456789abcdef";
+  for (size_t i = 0; i < 3; i++) {
+    out[i * 2] = hex[(mac[3 + i] >> 4) & 0x0f];
+    out[i * 2 + 1] = hex[mac[3 + i] & 0x0f];
+  }
+  out[6] = '\0';
+}
+
+// Serialises the setup status object. Same buffer convention as toJson.
+inline size_t setupStatusJson(const char* wifi, const char* ip, const char* role, const char* id,
+                              char* out, size_t cap) {
+  JsonDocument doc;
+  doc["wifi"] = wifi;
+  doc["ip"] = ip;
+  doc["role"] = role;
+  doc["id"] = id;
+  if (measureJson(doc) >= cap) return 0;
+  return serializeJson(doc, out, cap);
+}
+
 }  // namespace provision

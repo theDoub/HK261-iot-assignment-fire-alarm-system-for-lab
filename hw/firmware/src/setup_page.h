@@ -57,6 +57,10 @@ function render(s) {
   const map = {idle: "idle", testing: "testing...", ok: "connected", fail: "failed — check credentials and retry"};
   let text = "Wi-Fi test: " + (map[s.wifi] || s.wifi);
   if (s.wifi === "ok" && s.ip) text += " (" + s.ip + ")";
+  const node = s.role === "node1" ? "1" : s.role === "node2" ? "2" : "";
+  if (node && /^[0-9a-f]{6}$/.test(s.id)) {
+    text += ` · Node ${node} · FireAlarm-Node${node}-${s.id}`;
+  }
   $("status").textContent = text;
   $("status").className = s.wifi === "ok" ? "ok" : s.wifi === "fail" ? "bad" : "";
   prodOk = s.wifi === "ok";

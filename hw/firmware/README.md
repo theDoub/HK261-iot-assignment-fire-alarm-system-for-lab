@@ -284,7 +284,7 @@ Only reachable in setup mode on the open setup AP. Every POST requires
 |---|---|---|
 | `GET /` | — | 200 `text/html`: setup page (fields, Save & Test Wi-Fi, status line, Switch to Production) |
 | `POST /api/config` | JSON with `ssid`, `wpass`, `host`, `user`, `mpass` | Validates, saves to NVS without clearing `force`, starts the Wi-Fi test (AP+STA, 20 s timeout); 200 `{"saved":true}` or 400 with a field error |
-| `GET /api/setup-status` | — | 200 `{"wifi":"idle"\|"testing"\|"ok"\|"fail","ip":"<sta ip or empty>"}` |
+| `GET /api/setup-status` | — | 200 `{"wifi":"idle"\|"testing"\|"ok"\|"fail","ip":"<sta ip or empty>","role":"node1"\|"node2","id":"<last 3 setup-AP MAC bytes hex>"}`; `id` is the suffix of the setup AP name |
 | `POST /api/production` | `Content-Type: application/json`, any JSON body | Only after the test reached `ok`: clears `force`, 200 `{"rebooting":true}`, restarts into production; otherwise 409 |
 
 ## Test recipes

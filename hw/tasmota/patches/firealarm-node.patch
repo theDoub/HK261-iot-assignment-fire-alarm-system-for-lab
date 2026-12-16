@@ -126,10 +126,10 @@ index 0000000..a65073e
 +};
 diff --git a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
 new file mode 100644
-index 0000000..dbf87cc
+index 0000000..afbc4e7
 --- /dev/null
 +++ b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
-@@ -0,0 +1,303 @@
+@@ -0,0 +1,331 @@
 +// After xsns_63 for read-only access to its sample, before xdrv_interface.
 +#ifdef USE_FIREALARM_NODE
 +#define XDRV_98 98
@@ -287,6 +287,17 @@ index 0000000..dbf87cc
 +    ResponseAppend_P(PSTR(",\"Fire\":%s"), frame);
 +  }
 +
++#ifdef USE_WEBSERVER
++  void web() const {
++    if (!sampled) return;
++    if (snapshot.fault) {
++      WSContentSend_PD(PSTR("{s}Smoke{m}%s{e}"), snapshot.fault);
++    } else {
++      WSContentSend_PD(PSTR("{s}Smoke{m}%u mV{e}"), snapshot.smoke);
++    }
++  }
++#endif
++
 +  std::atomic<bool> reset{false};
 +  std::atomic<int> completion{0};
 +  bool ready = false;
@@ -345,7 +356,8 @@ index 0000000..dbf87cc
 +    if (state == ESP_OK) {
 +      fireScanning = false;
 +    } else if (state == ESP_ERR_WIFI_NOT_CONNECT) {
-+      if (fireScanning && now - fireScanStarted >= 4000) {
++      // A paired sender must return to its peer channel before the link window expires.
++      if (fireEnrollment.journal.active.generation && fireScanning && now - fireScanStarted >= 4000) {
 +        esp_wifi_disconnect();
 +        fireScanning = false;
 +      }
@@ -420,6 +432,17 @@ index 0000000..dbf87cc
 +        }
 +      });
 +      break;
++    case FUNC_EVERY_SECOND: {
++      static uint32_t lastPublishRequest = 0;
++      uint32_t now = millis();
++      if (Settings->tele_period && TasmotaGlobal.tele_period < 9999 &&
++          now - lastPublishRequest >= 5000) {
++        // The telemetry block runs before this hook, so publish on the next second.
++        TasmotaGlobal.tele_period = Settings->tele_period;
++        lastPublishRequest = now;
++      }
++      break;
++    }
 +    case FUNC_EVERY_100_MSECOND:
 +      fireNode.poll();
 +      fireEnrollment.hello();
@@ -427,6 +450,11 @@ index 0000000..dbf87cc
 +    case FUNC_JSON_APPEND:
 +      fireNode.json();
 +      break;
++#ifdef USE_WEBSERVER
++    case FUNC_WEB_SENSOR:
++      fireNode.web();
++      break;
++#endif
 +    case FUNC_ACTIVE:
 +      return true;
 +  }

@@ -11,16 +11,18 @@ index 144301b..17845f1 100644
  };
  
 diff --git a/lib/lib_ssl/tls_mini/src/WiFiClientSecureLightBearSSL.h b/lib/lib_ssl/tls_mini/src/WiFiClientSecureLightBearSSL.h
-index f5d5fb9..39497b1 100755
+index f5d5fb9..6dbbbea 100755
 --- a/lib/lib_ssl/tls_mini/src/WiFiClientSecureLightBearSSL.h
 +++ b/lib/lib_ssl/tls_mini/src/WiFiClientSecureLightBearSSL.h
-@@ -138,6 +138,13 @@ class WiFiClientSecure_light : public WiFiClient {
+@@ -138,6 +138,15 @@ class WiFiClientSecure_light : public WiFiClient {
        _rsa_only = !ecdsa;
      };
  
 +    bool configureLabBroker(const char *host) {
-+      _loopTimeout = 600;
-+      setConnectionTimeout(300);
++      // Bound each stalled handshake step below the peer's 5 s link window;
++      // 600 ms failed on a link with 84 ms average and 168 ms peak RTT.
++      _loopTimeout = 2000;
++      setConnectionTimeout(1000);
 +      setDomainName(host);
 +      return _domain.length() && _domain == host;
 +    }

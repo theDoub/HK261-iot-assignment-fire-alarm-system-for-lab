@@ -152,7 +152,7 @@ In accordance with Section 2 of the project requirements, supplementary technolo
 | **Node 1 (T01)** | OhStem YoloUNO (ESP32-S3) | AM2301B (AHT2x, I2C `0x38`), SEN0570 | Proposed: `GPIO11` (SDA), `GPIO12` (SCL); SEN0570 analog output to a free ADC1 pin selected with `FIRE_ADC_GPIO`; both sensors use `3.3V`. Verify wiring and pins on the board. | Reads temperature, humidity and smoke; sends snapshots to Node 2 and the gateway. |
 | **Node 2 (T07)** | OhStem YoloUNO (ESP32-S3) | MKE-M03 buzzer, WS2812 12-LED ring | Proposed: `GPIO5` (buzzer, `5V`), `GPIO7` (ring data, `5V`). Verify pins, buzzer polarity and supply on the board. | Receives Node 1 readings, drives the outputs, hosts the web server and runs local fallback. |
 
-> **GPIO safety:** Verify the board mapping, use a free ADC1 pin for smoke, and avoid boot, USB, flash and PSRAM pins. Set `FIRE_ADC_GPIO` explicitly and leave that pin unassigned in Tasmota. The ring brightness is 40. See the [design hardware table](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md#3-hardware-and-calibration).
+> **GPIO safety:** Verify the board mapping, use a free ADC1 pin for smoke, and avoid boot, USB, flash and PSRAM pins. The build defaults to GPIO1 (header A0); set `FIRE_ADC_GPIO` for another pin and leave that pin unassigned in Tasmota. The ring brightness is 40. See the [design hardware table](../firealarm-docs/HK261_IoT_System_Design_and_Plan.md#3-hardware-and-calibration).
 
 ### 2.4.2. Local MQTT Contract (Mosquitto Broker — `gateway/mosquitto.conf`)
 
