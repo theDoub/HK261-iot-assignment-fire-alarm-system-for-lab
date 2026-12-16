@@ -12,8 +12,10 @@ from config import (
     TOPIC_COREIOT_DISCONNECT,
     TOPIC_COREIOT_RPC,
     TOPIC_GATEWAY_HEARTBEAT,
+    TOPIC_GATEWAY_LOCAL,
     TOPIC_NODE1_LWT,
     TOPIC_NODE1_SENSOR,
+    TOPIC_NODE2_STATE,
 )
 from conftest import Harness
 
@@ -327,6 +329,53 @@ def test_non_object_rpc_is_rejected_without_interrupting_later_messages(gateway,
     assert len(gateway.commands) == 1
 
 
+def test_cloud_loss_switches_to_local_heartbeat_and_recovery_restores_the_shared_topic(fake_mqtt, config):
+    gateway = Harness(replace(config, heartbeat_interval_sec=1))
+    gateway.tick(0)
+    assert gateway.local.bodies(TOPIC_GATEWAY_HEARTBEAT) == [1]
+    assert gateway.local.bodies(TOPIC_GATEWAY_LOCAL) == []
+    gateway.cloud.disconnect()
+    gateway.tick(1)
+    gateway.tick(2)
+    assert gateway.local.bodies(TOPIC_GATEWAY_LOCAL) == [1, 1]
+    assert gateway.local.bodies(TOPIC_GATEWAY_HEARTBEAT) == [1]
+    gateway.cloud.connect_ok()
+    gateway.tick(3)
+    assert gateway.local.bodies(TOPIC_GATEWAY_HEARTBEAT) == [1, 1]
+    assert gateway.local.bodies(TOPIC_GATEWAY_LOCAL) == [1, 1]
+    # Both topics keep the shared non-retained '1' payload.
+    heartbeats = {(name, payload.decode() if isinstance(payload, bytes) else payload, qos, retain)
+                  for name, payload, qos, retain in gateway.local.published
+                  if name in (TOPIC_GATEWAY_HEARTBEAT, TOPIC_GATEWAY_LOCAL)}
+    assert heartbeats == {(TOPIC_GATEWAY_HEARTBEAT, "1", 0, False), (TOPIC_GATEWAY_LOCAL, "1", 0, False)}
+
+
+def test_dismissal_hides_cloud_detection_until_a_new_revision(gateway):
+    on = {"buzzerStatus": True, "ledStatus": True, "revision": 100}
+    gateway.rpc(1, "setAlarm", on)
+    gateway.tick(0)
+    gateway.service.dismiss()
+    gateway.tick(5)
+    gateway.tick(10)
+    assert gateway.local.bodies(TOPIC_GATEWAY_HEARTBEAT) == [1]
+    assert gateway.local.bodies(TOPIC_GATEWAY_LOCAL) == [1, 1]
+    gateway.rpc(2, "setAlarm", dict(on, revision=101))
+    gateway.tick(15)
+    assert gateway.local.bodies(TOPIC_GATEWAY_HEARTBEAT) == [1, 1]
+    assert gateway.local.bodies(TOPIC_GATEWAY_LOCAL) == [1, 1]
+
+
+@pytest.mark.parametrize("value,reported", [(True, True), (False, False), (1, None), ("yes", None), (None, None)])
+def test_cloud_detection_ready_attribute_needs_a_reporting_board(gateway, config, value, reported):
+    gateway.local.receive(TOPIC_NODE2_STATE, {
+        "buzzerStatus": False, "ledStatus": False, "fireStatus": "NORMAL", "muted": False,
+        "gatewayOnline": True, "cloudDetectionReady": value,
+    })
+    attributes = gateway.cloud.bodies(TOPIC_COREIOT_ATTRIBUTES)[-1][config.actuator_device_name]
+    assert attributes.get("cloudDetectionReady") is reported
+    assert gateway.service.state.snapshot()["node2"]["cloudDetectionReady"] is reported
+
+
 def test_cloud_reconnect_registers_children_then_republishes_current_health(gateway, config):
     gateway.cloud.disconnect()
     gateway.local.receive(TOPIC_NODE1_LWT, b"Online")
@@ -512,6 +561,7 @@ def test_unresolved_dismissal_allows_local_fallback_until_new_revision(gateway):
         gateway.tick(tick)
         assert gateway.replies[tick]["dismissed"] is True
         assert gateway.sensor_records[-1]["smoke"] == 2189
+    assert gateway.local.bodies(TOPIC_GATEWAY_LOCAL) == [1, 1, 1, 1]
     assert len(gateway.local.bodies(TOPIC_GATEWAY_HEARTBEAT)) == 1
 
     gateway.rpc(21, "setAlarm", dict(on, buzzerStatus=False, ledStatus=False, revision=101))
@@ -541,12 +591,22 @@ def test_dismiss_rpc_repeat_and_new_episode(gateway):
     gateway.rpc(4, "setAlarm", dict(on, buzzerStatus=False, ledStatus=False, revision=101))
     assert len(gateway.commands) == count
     assert gateway.replies[4]["success"] is True
+    sent = len(gateway.sensor_records)
     gateway.rpc(5, "setAlarm", on)
-    assert gateway.sensor_records[-1] == {"dismissedRevision": 100}
+    assert len(gateway.sensor_records) == sent
     assert gateway.replies[5]["dismissed"] is True
     gateway.rpc(6, "setAlarm", dict(on, revision=102))
     assert gateway.commands[-1]["method"] == "setAlarm"
     assert gateway.service.state.desired_outputs() == (True, True, False)
+
+
+def test_stale_replay_retries_only_the_outstanding_dismissal(gateway):
+    active = {"buzzerStatus": True, "ledStatus": True, "revision": 100}
+    gateway.rpc(1, "setAlarm", active)
+    gateway.service.dismiss()
+    sent = len(gateway.sensor_records)
+    gateway.rpc(2, "setAlarm", dict(active, revision=99))
+    assert gateway.sensor_records[sent:] == [{"dismissedRevision": 100}]
 
 
 def test_dismiss_rpc_timeout_and_empty_dismiss(gateway):

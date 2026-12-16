@@ -40,7 +40,12 @@ class AlarmLogic {
   // active, so a stray dismiss cannot delay detection; smoke that persists raises a new alarm.
   void dismiss();
 
+  // Presence on lab/gateway/heartbeat: the gateway is up and its cloud detections are flowing.
   void onGatewayHeartbeat(uint32_t nowMs);
+  // Presence on lab/gateway/local: the gateway is up but the cloud is down or a dismissal is still
+  // outstanding, so its detections are not. A local-only heartbeat never stands in for a healthy
+  // one: it keeps the gateway online and arms the local fallback.
+  void onGatewayLocal(uint32_t nowMs);
 
   // An interrupted stream breaks both evidence streaks without clearing any active alarm.
   void interruptSmoke();
@@ -49,14 +54,20 @@ class AlarmLogic {
 
   // Re-evaluates gateway liveness at nowMs and raises revision() when the state changed. Call
   // it on every loop pass, before anything reads gatewayOnline(). When the gateway goes stale
-  // with no local alarm and requiredCycles highs already counted, the local alarm starts here.
+  // or is online without cloud detections with no local alarm and requiredCycles highs already
+  // counted, the local alarm starts here.
   void refreshGateway(uint32_t nowMs);
 
-  // The gateway online state as last evaluated by refreshGateway, onSmokeCycle or
-  // onGatewayHeartbeat, so it never disagrees with revision(). Once the heartbeat is older than
-  // gatewayStaleMs the gateway stays offline until the next heartbeat, even after the
-  // millisecond counter wraps. nowMs is unused and kept for interface compatibility.
+  // The gateway online state as last evaluated by refreshGateway, onSmokeCycle,
+  // onGatewayHeartbeat or onGatewayLocal, so it never disagrees with revision(). Once the
+  // heartbeat is older than gatewayStaleMs the gateway stays offline until the next heartbeat,
+  // even after the millisecond counter wraps. nowMs is unused and kept for interface
+  // compatibility.
   bool gatewayOnline(uint32_t nowMs) const;
+  // True only while the gateway is online on a healthy heartbeat. Local-only presence keeps it
+  // false, so a board with a reachable gateway but no cloud detection reports it, and the local
+  // fallback treats it like an absent gateway.
+  bool cloudDetectionReady() const;
   Outputs outputs() const;
   FireStatus fireStatus() const;
   bool muted() const;
@@ -65,13 +76,15 @@ class AlarmLogic {
   bool dismissed() const;
 
   // Increases by one on every change to the outputs, the fire status, muted, dismissed, or the gateway
-  // online state last evaluated in refreshGateway, onSmokeCycle or onGatewayHeartbeat.
+  // online and cloud detection ready state last evaluated in refreshGateway, onSmokeCycle,
+  // onGatewayHeartbeat or onGatewayLocal.
   // Consumers compare it with the last value they saw.
   uint32_t revision() const;
 
  private:
   friend class AlarmCommand;
   void startFallback();
+  void onGatewayPresence(uint32_t nowMs, bool cloudReady);
   void updateGateway(uint32_t nowMs);
   bool heartbeatFresh(uint32_t nowMs) const;
   uint8_t key() const;
@@ -87,7 +100,9 @@ class AlarmLogic {
   bool cloudLed_ = false;
   bool localAlarm_ = false;
   bool muted_ = false;
-  bool online_ = true;
+  // The boot grace period delays fallback but is not evidence of a connected gateway.
+  enum class Gateway : uint8_t { Starting, Offline, Local, Cloud };
+  Gateway gateway_ = Gateway::Starting;
   bool dismissed_ = false;
 };
 
@@ -120,5 +135,6 @@ inline FireStatus AlarmLogic::fireStatus() const {
   return FireStatus::Normal;
 }
 inline bool AlarmLogic::muted() const { return muted_; }
+inline bool AlarmLogic::cloudDetectionReady() const { return gateway_ == Gateway::Cloud; }
 inline bool AlarmLogic::dismissed() const { return dismissed_; }
 inline uint32_t AlarmLogic::revision() const { return revision_; }

@@ -14,7 +14,7 @@ h1{font-size:1.3rem;margin:0 0 12px}
 dl{display:grid;grid-template-columns:1fr auto;gap:6px 12px;margin:0}
 dd{margin:0;text-align:right;font-weight:600}
 .banner{padding:10px 12px;border-radius:8px;margin:0 0 12px;font-weight:600}
-#gateway{background:#ffe08a}
+#gateway,#cloud{background:#ffe08a}
 #offline{background:#e33;color:#fff}
 .alarm{color:#d11;font-weight:700}
 .bad{color:#b60}
@@ -29,6 +29,7 @@ button:disabled{opacity:.5}
 <body>
 <h1>Fire Alarm Node</h1>
 <p id="gateway" class="banner" hidden>Gateway offline: local mode</p>
+<p id="cloud" class="banner" hidden>Gateway online, cloud detections paused: local mode</p>
 <p id="offline" class="banner" hidden>Board unreachable. Last known values are dimmed; retrying every 2 s.</p>
 <dl>
 <dt>Peer link</dt><dd id="peer">n/a</dd>
@@ -38,6 +39,7 @@ button:disabled{opacity:.5}
 <dt>Buzzer mute</dt><dd id="muted">n/a</dd>
 <dt>Fire status</dt><dd id="fire">n/a</dd>
 <dt>Gateway</dt><dd id="gw">n/a</dd>
+<dt>Cloud detection</dt><dd id="cloudState">n/a</dd>
 <dt>Broker</dt><dd id="mqtt">n/a</dd>
 <dt>Board IP</dt><dd id="ip">n/a</dd>
 <dt>RSSI</dt><dd id="rssi">n/a</dd>
@@ -66,6 +68,10 @@ function show(s) {
   document.body.classList.remove("stale");
   $("offline").hidden = true;
   $("gateway").hidden = s.gatewayOnline;
+  $("cloud").hidden = !s.gatewayOnline || s.cloudDetectionReady;
+  $("cloudState").textContent =
+    !s.gatewayOnline ? "no gateway" : s.cloudDetectionReady ? "ready" : "paused";
+  $("cloudState").className = s.gatewayOnline && !s.cloudDetectionReady ? "bad" : "";
   $("peer").textContent = s.linkFault ? "No recent frame" : "Receiving";
   $("peer").className = s.linkFault ? "bad" : "";
   $("sensor").textContent = s.linkFault ? "Unknown" : s.sensorFault || "Available";
@@ -87,6 +93,7 @@ function show(s) {
 function unreachable() {
   document.body.classList.add("stale");
   $("gateway").hidden = true;
+  $("cloud").hidden = true;
   $("offline").hidden = false;
 }
 

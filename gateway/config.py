@@ -9,6 +9,7 @@ from pathlib import Path
 
 # Local MQTT Topics (Node 1: T01 Tasmota, Node 2: T07 YoloUNO)
 TOPIC_NODE1_SENSOR = "tele/lab_node1/SENSOR"
+TOPIC_NODE1_STATE = "tele/lab_node1/STATE"
 TOPIC_NODE1_LWT = "tele/lab_node1/LWT"
 
 TOPIC_NODE2_STATE = "lab/node2/state"
@@ -16,6 +17,7 @@ TOPIC_NODE2_ACK = "lab/node2/ack"
 TOPIC_NODE2_STATUS = "lab/node2/status"
 TOPIC_ACTUATOR_CMD = "lab/actuator/cmd"
 TOPIC_GATEWAY_HEARTBEAT = "lab/gateway/heartbeat"
+TOPIC_GATEWAY_LOCAL = "lab/gateway/local"
 
 # CoreIOT Gateway MQTT API Topics
 TOPIC_COREIOT_CONNECT = "v1/gateway/connect"

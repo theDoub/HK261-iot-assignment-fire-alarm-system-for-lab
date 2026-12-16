@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { detectionStatus } from '../src/app/sessionState';
 import { incidentAlarmActive, mutedConfirmed, unmutedConfirmed, dismissConfirmed, physicalAlarm, deriveAlerts, formatSmoke, formatAge, formatTime } from '../src/app/sessionState';
 
 const base = {
@@ -14,6 +15,19 @@ const base = {
 };
 
 const snap = (overrides: object = {}) => ({ ...base, node2: { ...base.node2, ...overrides } });
+
+test('local connectivity does not imply cloud detection or fresh status', () => {
+  assert.deepEqual(detectionStatus(snap({ cloudDetectionReady: false })), {
+    gateway: 'Gateway linked', detection: 'Local fallback mode', ready: false,
+  });
+  const ready = snap({ cloudDetectionReady: true });
+  assert.equal(detectionStatus(ready).ready, true);
+  assert.equal(detectionStatus({ ...ready, coreiotConnected: false }).ready, false);
+  assert.equal(detectionStatus(snap()).detection, 'Detection unknown');
+  assert.equal(detectionStatus(snap({ gatewayOnline: false, cloudDetectionReady: false })).gateway, 'Gateway link down');
+  assert.equal(detectionStatus(snap({ cloudDetectionReady: true, lastSeenAgoSec: 30 })).ready, false);
+  assert.equal(detectionStatus(null).ready, false);
+});
 
 test('an alarm is live when Node 2 reports a physical output and it is unacknowledged', () => {
   assert.equal(incidentAlarmActive(snap({ buzzerStatus: true })), true);

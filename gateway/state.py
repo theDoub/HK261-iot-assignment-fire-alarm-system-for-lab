@@ -35,6 +35,9 @@ class GatewayState:
         self._new_temp = False
         self._temp_fault = False
         self._node1_online = False
+        self._node1_ip: str | None = None
+        self._node1_ip_at = 0.0
+        self._node2_ip: str | None = None
         self._node2_state: Node2State | None = None
         self._last_node2_at: float | None = None
         self._new_smoke = False
@@ -75,9 +78,16 @@ class GatewayState:
         with self._lock:
             self._node1_online = online
             if not online:
+                self._node1_ip = None
                 # Keep the identifiers so reconnect cannot replay pre-outage samples.
                 self._reading = self._aht = None
                 self._new_temp = self._new_smoke = False
+
+    def update_node1_ip(self, ip: str | None) -> None:
+        # STATE reports network status, not a new sensor sample.
+        with self._lock:
+            self._node1_ip = ip
+            self._node1_ip_at = self._clock()
 
     def update_node1_reading(self, reading: TasmotaReading) -> None:
         with self._lock:
@@ -131,11 +141,14 @@ class GatewayState:
         with self._lock:
             was_online = self._node2_online
             self._node2_online = online
+            if not online:
+                self._node2_ip = None
             return online and not was_online
 
     def update_node2_state(self, state: Node2State) -> None:
         with self._lock:
             self._node2_state = state
+            self._node2_ip = state.ip
             self._last_node2_at = self._clock()
             if self._node2_online is None:
                 self._node2_online = True
@@ -323,6 +336,7 @@ class GatewayState:
                 **self._ack_snapshot(now),
                 "node1": {
                     "online": self._node1_online,
+                    "ip": self._node1_ip if self._node1_online and now - self._node1_ip_at <= SMOKE_STALE_SEC else None,
                     "temperature": aht.temperature if aht else None,
                     "humidity": aht.humidity if aht else None,
                     "smoke": reading.smoke if reading else None,
@@ -332,11 +346,13 @@ class GatewayState:
                 },
                 "node2": {
                     "online": bool(self._node2_online),
+                    "ip": self._node2_ip if self._node2_online and self._node2_is_fresh(now) else None,
                     "buzzerStatus": n2.buzzer_status if n2 else False,
                     "ledStatus": n2.led_status if n2 else False,
                     "fireStatus": n2.fire_status if n2 else "UNKNOWN",
                     "muted": n2.muted if n2 else False,
                     "gatewayOnline": n2.gateway_online if n2 else False,
+                    "cloudDetectionReady": n2.cloud_detection_ready if n2 else None,
                     "lastSeenAgoSec": _age(now, self._last_node2_at),
                 },
             }

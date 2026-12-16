@@ -14,6 +14,7 @@ topic read tele/lab_node1/#
 topic read lab/node2/#
 topic write lab/actuator/cmd
 topic write lab/gateway/heartbeat
+topic write lab/gateway/local
 
 user node1
 topic write lab/pair/v1/node1/hello
@@ -32,6 +33,7 @@ topic read lab/pair/v1/node2/config
 topic write lab/node2/#
 topic read lab/actuator/cmd
 topic read lab/gateway/heartbeat
+topic read lab/gateway/local
 
 # Bench runs without hardware only. Remove simulator from the password file
 # once the real boards are in use.
@@ -53,3 +55,4 @@ topic read stat/lab_node1/#
 topic read lab/node2/#
 topic read lab/actuator/cmd
 topic read lab/gateway/heartbeat
+topic read lab/gateway/local

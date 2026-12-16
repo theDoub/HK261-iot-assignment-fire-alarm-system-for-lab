@@ -67,9 +67,9 @@ All variables are defined in [.env.example](.env.example):
 | `LOCAL_MQTT_USERNAME`, `LOCAL_MQTT_PASSWORD` | *(empty)* | Local broker login (`gateway`) |
 | `COREIOT_HOST`, `COREIOT_PORT` | `app.coreiot.io`, `8883` | CoreIOT MQTT TLS endpoint (verified against system trust roots) |
 | `COREIOT_GATEWAY_TOKEN` | *(empty)* | CoreIOT Gateway device token; leave empty for local-only mode |
-| `COREIOT_KEEPALIVE_SEC`, `CLOUD_ALIVE_WINDOW_SEC` | `10`, `12` | CoreIOT keepalive and freshness window required to emit heartbeats |
+| `COREIOT_KEEPALIVE_SEC`, `CLOUD_ALIVE_WINDOW_SEC` | `10`, `12` | CoreIOT keepalive and freshness window required for the healthy-cloud heartbeat on `lab/gateway/heartbeat`; otherwise the same beat goes to `lab/gateway/local` |
 | `COREIOT_SENSOR_DEVICE`, `COREIOT_ACTUATOR_DEVICE` | `Fire_Sensor_Test`, `Fire_Actuator_Test` | CoreIOT child device names |
-| `HEARTBEAT_INTERVAL_SEC` | `5.0` | Publish interval for `lab/gateway/heartbeat` while CoreIOT is live |
+| `HEARTBEAT_INTERVAL_SEC` | `5.0` | Publish interval for the `lab/gateway/heartbeat` / `lab/gateway/local` heartbeat |
 | `TELEMETRY_INTERVAL_SEC` | `5.0` | Sensor telemetry upload interval to CoreIOT |
 | `TEMP_FAULT_TIMEOUT_SEC` | `30.0` | Stale temperature threshold before flagging `tempSensorFault` |
 | `NODE2_STATE_STALE_SEC` | `15` | Max age of Node 2 state used during reconciliation |
@@ -109,7 +109,7 @@ Default base URL: `http://127.0.0.1:8000`
 | Method & Path | Description |
 |---|---|
 | `GET /api/health` | Local MQTT, CoreIOT, Node 1, and Node 2 online summary |
-| `GET /api/state` | Latest sensor values, actuator outputs, `acknowledged`, and `ackAgoSec` |
+| `GET /api/state` | Latest sensor values, actuator outputs (including `gatewayOnline` and `cloudDetectionReady`, the latter `null` on legacy boards), `acknowledged`, and `ackAgoSec` |
 | `GET /api/devices` | Child devices with `name`, `role`, `online`, and `lastSeenAgoSec` |
 | `POST /api/ack` | Records operator acknowledgment for the active alarm without altering outputs |
 | `POST /api/mute` | Queues `setBuzzer(false)` to Node 2 and latches mute for the active alarm (`queued: false` if local MQTT is down) |
@@ -130,17 +130,20 @@ Default base URL: `http://127.0.0.1:8000`
 
 | Direction | Topic | Payload / Behavior |
 |---|---|---|
-| Node 1 → Gateway | `tele/lab_node1/SENSOR`, `tele/lab_node1/LWT` | Tasmota `SENSOR` JSON (`Temperature`, `Humidity`, `Fire.smoke` mV or `Fire.smokeFault`); retained `Online`/`Offline` |
-| Node 2 → Gateway | `lab/node2/state`, `lab/node2/ack`, `lab/node2/status` | Outputs, `fireStatus`, `muted`, `dismissed`, `gatewayOnline`, `linkFault`, `sensorFault`; command ACKs; retained `online`/`offline` |
+| Node 1 → Gateway | `tele/lab_node1/SENSOR`, `tele/lab_node1/STATE`, `tele/lab_node1/LWT` | Tasmota `SENSOR` JSON (`Temperature`, `Humidity`, `Fire.smoke` mV or `Fire.smokeFault`); `STATE.IPAddress`; retained `Online`/`Offline` |
+| Node 2 → Gateway | `lab/node2/state`, `lab/node2/ack`, `lab/node2/status` | Outputs, `ip`, `fireStatus`, `muted`, `dismissed`, `gatewayOnline`, `cloudDetectionReady` (optional), `linkFault`, `sensorFault`; command ACKs; retained `online`/`offline` |
 | Gateway → Node 2 | `lab/actuator/cmd` | Non-retained QoS 0 `{"id","method","params"}` (`setAlarm` with optional `muted`, `setBuzzer`, or `dismissAlarm` with `{}`), `< 512` bytes |
-| Gateway → Node 2 | `lab/gateway/heartbeat` | Published every 5 s while CoreIOT is live and no versioned dismissal is awaiting a newer alarm revision. If dismissal stalls, Node 2 can use its local smoke threshold after 15 s without a heartbeat. |
+| Gateway → Node 2 | `lab/gateway/heartbeat` | Non-retained QoS 0 payload `1`, published every 5 s only while CoreIOT is live and no versioned dismissal is awaiting a newer alarm revision: the cloud is the detection source. |
+| Gateway → Node 2 | `lab/gateway/local` | Non-retained QoS 0 payload `1`, published every 5 s on the same schedule whenever the cloud is down or a dismissed revision is still awaiting a newer one: the gateway link is healthy but cloud detection is not authoritative. `simulator.py` emulates a board that consumes both topics. |
+
+Node 2 sets `gatewayOnline` on either heartbeat and `cloudDetectionReady` only on `lab/gateway/heartbeat`; both reset after 15 s without a heartbeat. Boards that only know `lab/gateway/heartbeat` keep the previous behavior: they lose `gatewayOnline` after 15 s without one and then use their local smoke threshold, so the healthy-cloud contract above is unchanged for them. Node 2 reports the resulting flags in `lab/node2/state` as `gatewayOnline` and `cloudDetectionReady`; older boards omit the latter, and the gateway then exposes `cloudDetectionReady` as `null` in `/api/state` and publishes no such CoreIOT attribute.
 
 ### CoreIOT Cloud Sync (`v1/gateway/*`)
 
 If CoreIOT clears the alarm while the gateway is down, the restored alarm remains until the next cloud command or a local mute. A local mute does not clear the LED; use Dismiss to clear the alarm and re-arm detection. Authoritative resync needs T12 to expose the alarm state, for example as a shared attribute.
 
 - **Sensor telemetry:** Sent every `TELEMETRY_INTERVAL_SEC` with fresh channels only (`temperature`, optional `humidity`, `smoke`, plus `sampleTs`). ADC clipping sends `smokeFault: "saturated"` instead of a voltage, with `smokeValid: false`. Other faulted or stale channels are omitted. Attributes `smokeValid`, `tempValid`, `tempSensorFault`, and `node1Online` are published on `Fire_Sensor_Test`.
-- **Actuator state:** `buzzerStatus` and `ledStatus` telemetry plus `fireStatus`, `muted`, `gatewayOnline`, and `node2Online` attributes are published on `Fire_Actuator_Test`.
+- **Actuator state:** `buzzerStatus` and `ledStatus` telemetry plus `fireStatus`, `muted`, `gatewayOnline`, and `node2Online` attributes are published on `Fire_Actuator_Test`; `cloudDetectionReady` is added whenever the board reports it.
 - **Dismissal telemetry:** `{"dismissedRevision": N}` alone on `Fire_Sensor_Test` when dismissing a revisioned alarm, and again on reconnect until the cloud sends a newer revision. It carries no readings or `sampleTs`. `dismissAlarm` (params `{}`) is relayed to Node 2 and answered from the board acknowledgment.
 - **Revisioned `setAlarm` & reconciliation:** Incoming cloud `setAlarm` commands carry an epoch-ms `revision`. Older revisions are rejected as stale (`stale: true`); an ON command at or below the last dismissed revision is answered `success: false, dismissed: true` and republishes the dismissal telemetry; repeated current revisions preserve any local mute latch; new revisions persist desired state to `GATEWAY_STATE_FILE`. When Node 2 reconnects or misses a command, the reconcile loop replays a single `setAlarm` including `muted: true` if muted.
 

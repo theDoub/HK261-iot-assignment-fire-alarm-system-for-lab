@@ -58,7 +58,7 @@ new file mode 100644
 index 0000000..a65073e
 --- /dev/null
 +++ b/tasmota/tasmota_xx2c_global/fire-snapshot.h
-@@ -0,0 +1,69 @@
+@@ -0,0 +1,77 @@
 +#pragma once
 +#include <cmath>
 +#include <cstdint>
@@ -121,9 +121,17 @@ index 0000000..a65073e
 +    if (!hasAht) return n;
 +    // Extend the object in place, replacing only its closing brace.
 +    const int start = n - 1;
-+    const int tail = snprintf(frame + start, sizeof frame - start, radio ?
-+        R"(,"ahtMs":%u,"temperature":%.2f,"humidity":%.2f})" : R"(,"ahtMs":%u})",
-+        ahtMs, temperature, humidity);
++    int tail;
++    if (radio) {
++      // Tasmota's reduced printf emits *float* for %f, invalidating the whole JSON frame.
++      const long t = std::lround(std::fabs(temperature) * 100);
++      const long h = std::lround(std::fabs(humidity) * 100);
++      tail = snprintf(frame + start, sizeof frame - start,
++          R"(,"ahtMs":%u,"temperature":%s%ld.%02ld,"humidity":%s%ld.%02ld})",
++          ahtMs, temperature < 0 ? "-" : "", t / 100, t % 100, humidity < 0 ? "-" : "", h / 100, h % 100);
++    } else {
++      tail = snprintf(frame + start, sizeof frame - start, R"(,"ahtMs":%u})", ahtMs);
++    }
 +    if (tail <= 0 || tail >= (int)sizeof frame - start) return 0;
 +    return start + tail;
 +  }

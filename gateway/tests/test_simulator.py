@@ -8,7 +8,14 @@ from unittest.mock import Mock
 import pytest
 
 import simulator
-from config import TOPIC_ACTUATOR_CMD, TOPIC_NODE1_SENSOR, TOPIC_NODE2_ACK, TOPIC_NODE2_STATE
+from config import (
+    TOPIC_ACTUATOR_CMD,
+    TOPIC_GATEWAY_HEARTBEAT,
+    TOPIC_GATEWAY_LOCAL,
+    TOPIC_NODE1_SENSOR,
+    TOPIC_NODE2_ACK,
+    TOPIC_NODE2_STATE,
+)
 from parsers import parse_node2_state, parse_tasmota_sensor
 
 
@@ -49,6 +56,18 @@ def test_simulator_credentials_and_invalid_command_acks(
         {"id": 7, "success": False, "error": "Invalid RPC command"},
         {"id": 8, "success": True, "buzzerStatus": False, "ledStatus": False},
     ]
+
+    def report_after(topic):
+        transport.receive(topic, b"1")
+        transport.receive(TOPIC_ACTUATOR_CMD, {"id": 9, "method": "setBuzzer", "params": False})
+        return transport.bodies(TOPIC_NODE2_STATE)[-1]
+
+    assert transport.bodies(TOPIC_NODE2_STATE)[0]["cloudDetectionReady"] is False
+    # A local-only heartbeat proves the gateway link but not cloud detection.
+    assert report_after(TOPIC_GATEWAY_LOCAL)["gatewayOnline"] is True
+    assert transport.bodies(TOPIC_NODE2_STATE)[-1]["cloudDetectionReady"] is False
+    assert report_after(TOPIC_GATEWAY_HEARTBEAT)["gatewayOnline"] is True
+    assert transport.bodies(TOPIC_NODE2_STATE)[-1]["cloudDetectionReady"] is True
 
 
 def test_simulator_dismiss_and_rearm():

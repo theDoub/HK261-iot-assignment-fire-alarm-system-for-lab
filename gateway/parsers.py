@@ -6,6 +6,7 @@ import json
 import math
 import re
 from dataclasses import dataclass
+from ipaddress import IPv4Address
 from typing import Any
 
 from config import MAX_CMD_PAYLOAD_BYTES
@@ -52,6 +53,8 @@ class Node2State:
     muted: bool
     gateway_online: bool
     dismissed: bool = False
+    ip: str | None = None
+    cloud_detection_ready: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -100,8 +103,32 @@ def parse_tasmota_sensor(raw_payload: bytes | str) -> TasmotaReading | None:
     return TasmotaReading(boot, seq, ms, smoke, fault)
 
 
+def _station_ip(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        address = IPv4Address(value)
+    except ValueError:
+        return None
+    if address.is_unspecified or address.is_loopback or address.is_multicast or address.is_reserved:
+        return None
+    return str(address)
+
+
+def parse_tasmota_ip(raw_payload: bytes | str) -> str | None:
+    try:
+        data = json.loads(raw_payload)
+    except (ValueError, RecursionError):
+        return None
+    return _station_ip(data.get("IPAddress")) if isinstance(data, dict) else None
+
+
+def _optional_bool(value: Any) -> bool | None:
+    return value if isinstance(value, bool) else None
+
+
 def parse_node2_state(raw_payload: bytes | str) -> Node2State | None:
-    """Read actuator outputs only, even if legacy ADC fields are present."""
+    """Ignore legacy ADC fields and accept older boards without an IP address."""
     try:
         text = raw_payload.decode("utf-8") if isinstance(raw_payload, bytes) else raw_payload
         data = json.loads(text)
@@ -128,6 +155,8 @@ def parse_node2_state(raw_payload: bytes | str) -> Node2State | None:
         muted=muted,
         gateway_online=gateway_online,
         dismissed=data.get("dismissed") is True,
+        ip=_station_ip(data.get("ip")),
+        cloud_detection_ready=_optional_bool(data.get("cloudDetectionReady")),
     )
 
 

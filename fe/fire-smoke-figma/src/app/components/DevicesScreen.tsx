@@ -66,6 +66,7 @@ export default function DevicesScreen() {
                   </div>
                 </div>
               </div>
+              <p className="text-xs text-gray-500 tabular-nums">IP: {device.ip ?? '—'}</p>
               <p className="text-xs text-gray-400">Last seen: {formatAge(device.lastSeenAgoSec)}</p>
             </Link>
           ))}

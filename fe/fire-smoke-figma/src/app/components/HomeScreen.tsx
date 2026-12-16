@@ -1,6 +1,7 @@
 import { Link } from 'react-router';
 import { Shield, AlertTriangle, Wifi, WifiOff, Bell, BellOff, Settings, ChevronRight, Check, Thermometer, Droplets, Wind, Loader2, Flame } from 'lucide-react';
 import { NODE2_ID } from '../api';
+import { detectionStatus } from '../sessionState';
 import { formatAge, formatSmoke, formatTime, incidentAlarmActive, physicalAlarm, useSession } from '../session';
 
 function DeviceCard({ id }: { id: string }) {
@@ -26,6 +27,7 @@ function DeviceCard({ id }: { id: string }) {
           {!online ? 'Offline' : stale ? 'Stale' : 'Online'}
         </span>
       </div>
+      <p className="mb-2 text-xs text-gray-500 tabular-nums">IP: {device?.ip ?? '—'}</p>
       <div className="flex flex-wrap items-center gap-3 text-sm">
         {sensor ? (
           <>
@@ -57,7 +59,8 @@ export default function HomeScreen() {
   const alarmActive = incidentAlarmActive(snapshot);
   const activeAlerts = alerts.filter(a => a.status !== 'resolved');
   const latestAlert = alerts[0];
-  const unavailable = snapshot?.node1.smoke == null || snapshot.node1.temperature == null
+  const health = detectionStatus(connectionError ? null : snapshot);
+  const unavailable = !health.ready || snapshot?.node1.smoke == null || snapshot.node1.temperature == null
     || devices.some(d => d.readiness !== 'fresh');
   const anyPending = ackState.pending || muteState.pending || dismissState.pending;
   const canMute = !!snapshot?.node2.online && physicalAlarm(snapshot) && !anyPending;
@@ -91,6 +94,7 @@ export default function HomeScreen() {
               </p>
             </div>
           </div>
+          <p className="mb-1 text-sm font-medium">{health.gateway} · {health.detection}</p>
           {snapshot && (
             <p className="text-xs text-white/80">
               {snapshot.node2.fireStatus} · buzzer {snapshot.node2.buzzerStatus ? 'ON' : 'off'} · LED {snapshot.node2.ledStatus ? 'ON' : 'off'}

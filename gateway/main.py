@@ -80,10 +80,13 @@ class GatewayService:
                 self.config.actuator_device_name,
                 {"buzzerStatus": report.buzzer_status, "ledStatus": report.led_status},
             )
-            self.coreiot.publish_attributes(
-                self.config.actuator_device_name,
-                {"fireStatus": report.fire_status, "muted": report.muted, "gatewayOnline": report.gateway_online},
-            )
+            attributes: dict[str, Any] = {
+                "fireStatus": report.fire_status, "muted": report.muted, "gatewayOnline": report.gateway_online,
+            }
+            if report.cloud_detection_ready is not None:
+                # Boards without the field never report it, so the cloud keeps showing no value.
+                attributes["cloudDetectionReady"] = report.cloud_detection_ready
+            self.coreiot.publish_attributes(self.config.actuator_device_name, attributes)
 
     def _publish_health(self) -> None:
         with self._lock:
@@ -137,8 +140,8 @@ class GatewayService:
                 self.state.apply_cloud_command("setBuzzer", True)
             return {"queued": sent, "cmdId": cmd_id, "method": "setAlarm", "params": params}
 
-    def _publish_dismissal(self, revision: int | None = None) -> None:
-        revision = self.state.outstanding_dismissal() if revision is None else revision
+    def _publish_dismissal(self) -> None:
+        revision = self.state.outstanding_dismissal()
         if revision:
             self.coreiot.publish_telemetry(self.config.sensor_device_name, {"dismissedRevision": revision})
 
@@ -168,7 +171,7 @@ class GatewayService:
                 self._reply_repeat(rpc_id, {
                     "success": False, "dismissed": True, "revision": revision, "error": "Alarm already dismissed",
                 })
-                self._publish_dismissal(revision)
+                self._publish_dismissal()
                 return "", False
             if self.state.is_stale_revision(revision):
                 self._reply_repeat(rpc_id, {
@@ -277,8 +280,8 @@ class GatewayService:
             if now >= self._next_heartbeat:
                 self._next_heartbeat = now + self.config.heartbeat_interval_sec
                 # A cloud still replaying a dismissed alarm cannot detect a new episode.
-                if self.state.cloud_is_alive(now) and not self.state.outstanding_dismissal():
-                    self.local.publish_heartbeat()
+                cloud_ready = self.state.cloud_is_alive(now) and not self.state.outstanding_dismissal()
+                self.local.publish_heartbeat(cloud_ready)
 
             telemetry_due = now >= self._next_telemetry
             if telemetry_due:

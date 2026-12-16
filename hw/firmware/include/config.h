@@ -82,9 +82,11 @@ constexpr int MAX_COMMAND_PAYLOAD = 511;
 // Longest command id echoed back in an ack; longer ids are rejected.
 constexpr int MAX_ID_LENGTH = 32;
 
-// Published state and commands, acked commands, presence, and gateway liveness.
+// Published state and commands, acked commands, and gateway presence: the healthy cloud heartbeat,
+// and the local-only heartbeat sent when the cloud is down or a dismissal is outstanding.
 constexpr char TOPIC_STATE[] = "lab/node2/state";
 constexpr char TOPIC_COMMAND[] = "lab/actuator/cmd";
 constexpr char TOPIC_ACK[] = "lab/node2/ack";
 constexpr char TOPIC_STATUS[] = "lab/node2/status";
 constexpr char TOPIC_GATEWAY_HEARTBEAT[] = "lab/gateway/heartbeat";
+constexpr char TOPIC_GATEWAY_LOCAL[] = "lab/gateway/local";

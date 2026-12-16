@@ -16,7 +16,7 @@ A two-node ESP32-S3 fire and smoke alarm system with a local laptop gateway, rea
 |---|---|---|
 | **Node 1 → Node 2** | Encrypted ESP-NOW (2.4 GHz) | 1 s smoke snapshots so Node 2 can raise `LOCAL_ALARM` even when the laptop or Wi-Fi is down. |
 | **Node 1 → Mosquitto** | MQTT TLS (`8883`) | Publishes `tele/lab_node1/SENSOR` (~5 s) with temperature, humidity, and `Fire.smoke` (mV) or `Fire.smokeFault`, plus retained LWT on `tele/lab_node1/LWT`. |
-| **Node 2 ↔ Mosquitto** | MQTT TLS (`8883`) | Publishes `lab/node2/state`, `lab/node2/ack`, and retained `lab/node2/status`; subscribes to `lab/actuator/cmd` and `lab/gateway/heartbeat`. |
+| **Node 2 ↔ Mosquitto** | MQTT TLS (`8883`) | Publishes `lab/node2/state`, `lab/node2/ack`, and retained `lab/node2/status`; subscribes to `lab/actuator/cmd`, `lab/gateway/heartbeat` (cloud ready) and `lab/gateway/local` (gateway present, local fallback). |
 | **Gateway ↔ CoreIOT** | MQTT TLS (`8883`, `v1/gateway/*`) | Syncs `Fire_Sensor_Test` telemetry, `Fire_Actuator_Test` state, attributes, and RPCs (`setAlarm`, `setBuzzer`). |
 | **Web Dashboard ↔ Gateway** | HTTP (`http://127.0.0.1:8000`) | Polls node state/health every 2 s; handles Acknowledge, Mute Buzzer, and ESP-NOW pairing. |
 | **Mobile App ↔ Backend** *(optional)* | HTTP (`http://<host>:8080/api`) | Spring Boot + PostgreSQL backend synced via the gateway's optional backend bridge. |
@@ -315,7 +315,7 @@ EXPO_PUBLIC_API_URL=http://<YOUR_LAPTOP_IP>:8080/api npx expo start --clear
 ## Operating the System
 
 ### Local Web Dashboard (`http://localhost:5173`)
-- Displays live readings from Node 1 (temperature, humidity, smoke in mV or fault state) and status from Node 2 (alarm state, buzzer, LED, mute latch, gateway heartbeat).
+- Displays live readings from Node 1 and separates Node 2's gateway link from cloud detection readiness. A connected gateway can request local fallback while CoreIOT is disconnected or keeps replaying a dismissed alarm. Older firmware reports detection as unknown.
 - Readings are marked stale after 15 s without an update.
 - **Acknowledge** records operator acknowledgment on the gateway without changing outputs.
 - **Mute Buzzer** queues `setBuzzer(false)` to Node 2 and confirms the silenced state while keeping the red LED on.

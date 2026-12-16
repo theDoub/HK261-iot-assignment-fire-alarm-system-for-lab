@@ -12,13 +12,15 @@ from config import (
     GatewayConfig,
     TOPIC_ACTUATOR_CMD,
     TOPIC_GATEWAY_HEARTBEAT,
+    TOPIC_GATEWAY_LOCAL,
     TOPIC_NODE1_LWT,
     TOPIC_NODE1_SENSOR,
+    TOPIC_NODE1_STATE,
     TOPIC_NODE2_ACK,
     TOPIC_NODE2_STATE,
     TOPIC_NODE2_STATUS,
 )
-from parsers import Node2Ack, Node2State, parse_node2_ack, parse_node2_state, parse_tasmota_sensor
+from parsers import Node2Ack, Node2State, parse_node2_ack, parse_node2_state, parse_tasmota_ip, parse_tasmota_sensor
 from state import GatewayState
 from pairing import TOPICS, Pairing
 
@@ -77,7 +79,8 @@ class LocalMqttClient:
         logger.info("Connected to local Mosquitto at %s:%s",
                     self._config.local_mqtt_host, self._config.local_mqtt_port)
         self._pairing.sessions.clear()
-        for topic in (TOPIC_NODE1_LWT, TOPIC_NODE1_SENSOR, TOPIC_NODE2_STATUS, TOPIC_NODE2_STATE, TOPIC_NODE2_ACK, *TOPICS):
+        for topic in (TOPIC_NODE1_LWT, TOPIC_NODE1_SENSOR, TOPIC_NODE1_STATE,
+                      TOPIC_NODE2_STATUS, TOPIC_NODE2_STATE, TOPIC_NODE2_ACK, *TOPICS):
             client.subscribe(topic, qos=0)
 
     def _on_disconnect(
@@ -102,7 +105,9 @@ class LocalMqttClient:
                     logger.warning("Malformed Tasmota SENSOR payload dropped")
                 else:
                     self._state.update_node1_reading(reading)
-            elif topic == TOPIC_NODE2_STATE:
+            elif topic == TOPIC_NODE1_STATE and not message.retain:
+                self._state.update_node1_ip(parse_tasmota_ip(payload))
+            elif topic == TOPIC_NODE2_STATE and not message.retain:
                 state = parse_node2_state(payload)
                 if state is None:
                     logger.warning("Malformed Node 2 state payload dropped")
@@ -121,11 +126,13 @@ class LocalMqttClient:
         except Exception:
             logger.exception("Error handling local MQTT message")
 
-    def publish_heartbeat(self) -> None:
+    def publish_heartbeat(self, cloud_ready: bool) -> None:
+        # The shared topic stays healthy-cloud-only so boards that predate it still fall back locally.
+        topic = TOPIC_GATEWAY_HEARTBEAT if cloud_ready else TOPIC_GATEWAY_LOCAL
         if self._client.is_connected():
-            result = self._client.publish(TOPIC_GATEWAY_HEARTBEAT, "1", qos=0, retain=False)
+            result = self._client.publish(topic, "1", qos=0, retain=False)
             if result.rc != mqtt.MQTT_ERR_SUCCESS:
-                logger.warning("Failed to publish heartbeat: rc=%s", result.rc)
+                logger.warning("Failed to publish heartbeat to %s: rc=%s", topic, result.rc)
 
     def publish_command(self, payload: str) -> bool:
         if not self._client.is_connected():

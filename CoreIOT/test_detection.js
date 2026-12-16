@@ -619,17 +619,17 @@ for (const first of [{ smoke: 2189 }, { smokeFault: 'saturated' }]) {
   let ts = BASE_TS;
   for (let i = 0; i < 3; i += 1) feed(engine, { temperature: 47, smoke: 500 }, ts += STEP_MS);
   const revision = engine.attributes.alarmRevision;
-  const before = () => JSON.stringify({ attributes: engine.attributes, alarm: engine.alarm,
-    rpcs: engine.rpcs, notifications: engine.notifications, restCalls: engine.restCalls,
-    clearCount: engine.clearCount });
-  for (const value of [revision - 1, revision + 1, 0, -1, String(revision), NaN, Infinity, -Infinity]) {
-    const snapshot = before();
+  const state = () => JSON.stringify({ attributes: engine.attributes, alarm: engine.alarm,
+    notifications: engine.notifications, restCalls: engine.restCalls, clearCount: engine.clearCount });
+  const everything = () => JSON.stringify({ state: state(), rpcs: engine.rpcs });
+  for (const value of [revision + 1, 0, -1, String(revision), NaN, Infinity, -Infinity]) {
+    const snapshot = everything();
     engine.send({ dismissedRevision: value }, { ts: String(ts + 1) });
-    assert.equal(before(), snapshot, `invalid dismissal ${value} changed state`);
+    assert.equal(everything(), snapshot, `foreign dismissal ${value} changed state`);
   }
-  let snapshot = before();
+  let snapshot = everything();
   engine.send({ dismissedRevision: revision }, { deviceName: 'Other', ts: String(ts + 1) });
-  assert.equal(before(), snapshot);
+  assert.equal(everything(), snapshot);
   const lastSampleTs = engine.attributes.lastSampleTs;
   const rpcCount = engine.rpcs.length;
   engine.send({ dismissedRevision: revision }, { ts: String(ts + 1) });
@@ -638,15 +638,24 @@ for (const first of [{ smoke: 2189 }, { smokeFault: 'saturated' }]) {
   assert.equal(engine.clearCount, 1);
   assert.equal(engine.lastClearedDetails.recoveryReason, 'Dismissed by operator');
   assert.equal(engine.rpcs.length, rpcCount + 1);
-  assert.deepEqual(lastRpc(engine).params, { buzzerStatus: false, ledStatus: false, revision: revision + 1 });
-  snapshot = before();
-  engine.send({ dismissedRevision: revision });
-  engine.send({ dismissedRevision: revision + 1 });
-  assert.equal(before(), snapshot);
+  const ack = { buzzerStatus: false, ledStatus: false, revision: revision + 1 };
+  assert.deepEqual(lastRpc(engine).params, ack);
+  // The gateway repeats a dismissal until it sees a newer revision: every replay re-sends the
+  // applied revision so a lost ack RPC converges, without advancing the revision or re-arming.
+  for (const replay of [revision, revision + 1, revision - 1]) {
+    const applied = state();
+    const sends = engine.rpcs.length;
+    engine.send({ dismissedRevision: replay });
+    assert.equal(state(), applied, `replayed dismissal ${replay} changed state`);
+    assert.equal(engine.rpcs.length, sends + 1, 'a replayed dismissal must re-ack');
+    assert.deepEqual(lastRpc(engine).params, ack, 'the re-ack carries the applied revision');
+  }
+  assert.equal(engine.attributes.alarmRevision, revision + 1, 'replays never advance the revision');
   feed(engine, { temperature: 47, smoke: 500 }, ts += STEP_MS);
-  snapshot = before();
+  assert.equal(engine.attributes.fireStatus, 'WARNING');
+  const warning = state();
   engine.send({ dismissedRevision: revision + 1 });
-  assert.equal(before(), snapshot);
+  assert.equal(state(), warning, 'a dismissed revision must not disturb the new episode');
   feed(engine, { temperature: 47, smoke: 500 }, ts += STEP_MS);
   assert.equal(engine.attributes.fireStatus, 'WARNING');
   assert.equal(engine.notifications.length, 1);
@@ -656,6 +665,14 @@ for (const first of [{ smoke: 2189 }, { smokeFault: 'saturated' }]) {
   assert.ok(engine.attributes.alarmRevision > revision + 1);
   assert.equal(engine.notifications.length, 2);
   assert.equal(engine.restCalls.length, 2);
+  const armed = engine.attributes.alarmRevision;
+  snapshot = state();
+  const sends = engine.rpcs.length;
+  engine.send({ dismissedRevision: revision + 1 }, { ts: String(ts + 1) });
+  assert.equal(state(), snapshot, 'a dismissal of the previous episode must not touch the new one');
+  assert.equal(engine.attributes.alarmRevision, armed);
+  assert.equal(engine.rpcs.length, sends + 1, 'the replay re-acks the new episode revision');
+  assert.deepEqual(lastRpc(engine).params, { buzzerStatus: true, ledStatus: true, revision: armed });
 }
 
 {

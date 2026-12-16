@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 
 import desired_state
 from api import create_app
+from config import TOPIC_NODE1_LWT, TOPIC_NODE1_STATE, TOPIC_NODE2_STATE
 from conftest import Harness
 from pairing import PREFIX, Pairing, journal, status
 
@@ -317,6 +318,53 @@ def test_alarm_endpoint_is_removed(gateway):
     assert gateway.commands == []
 
 
+def test_addresses_follow_live_reports_without_refreshing_sensor_data(gateway):
+    gateway.sensor(2189)
+    gateway.presence(True)
+    actuator = dict(buzzerStatus=True, ledStatus=True, fireStatus="FIRE_ALARM", muted=False, gatewayOnline=True)
+    with _http(gateway) as http:
+        def addresses():
+            state = http.get("/api/state").json()
+            ips = [state[node]["ip"] for node in ("node1", "node2")]
+            assert [device["ip"] for device in http.get("/api/devices").json()] == ips
+            return ips
+
+        for suffix in (1, 2):
+            gateway.now = suffix
+            expected = [f"192.168.1.1{suffix}", f"192.168.1.2{suffix}"]
+            gateway.local.receive(TOPIC_NODE1_STATE, {"IPAddress": expected[0]})
+            gateway.local.receive(TOPIC_NODE2_STATE, dict(actuator, ip=expected[1]))
+            assert addresses() == expected
+            assert http.get("/api/state").json()["node1"]["lastSeenAgoSec"] == suffix
+            gateway.local.receive(TOPIC_NODE1_LWT, b"Offline")
+            gateway.presence(False)
+            assert addresses() == [None, None]
+            gateway.local.receive(TOPIC_NODE1_LWT, b"Online")
+            gateway.presence(True)
+            assert addresses() == [None, None]
+        gateway.local.receive(TOPIC_NODE1_STATE, {"IPAddress": expected[0]})
+        gateway.local.receive(TOPIC_NODE2_STATE, dict(actuator, ip=expected[1]))
+        gateway.now = 60
+        gateway.sensor()
+        assert addresses() == [None, None]
+        for invalid in (None, 42, "0.0.0.0", "not-an-ip", "127.0.0.1", "224.0.0.1"):
+            gateway.local.receive(TOPIC_NODE1_STATE, {"IPAddress": invalid})
+            gateway.local.receive(TOPIC_NODE2_STATE, dict(actuator, ip=invalid))
+            assert addresses() == [None, None]
+            assert http.get("/api/state").json()["node2"]["buzzerStatus"]
+
+
+def test_state_reports_cloud_detection_ready_or_null_for_legacy_boards(gateway):
+    board = dict(buzzerStatus=False, ledStatus=False, fireStatus="NORMAL", muted=False, gatewayOnline=True)
+    with _http(gateway) as http:
+        assert http.get("/api/state").json()["node2"]["cloudDetectionReady"] is None
+        gateway.node2()
+        assert http.get("/api/state").json()["node2"]["cloudDetectionReady"] is None
+        for value in (False, True):
+            gateway.local.receive(TOPIC_NODE2_STATE, dict(board, cloudDetectionReady=value))
+            assert http.get("/api/state").json()["node2"]["cloudDetectionReady"] is value
+
+
 def test_devices_lists_child_names_and_last_seen(gateway, config):
     gateway.sensor(temp=None)
     gateway.now = 1.5
@@ -325,8 +373,8 @@ def test_devices_lists_child_names_and_last_seen(gateway, config):
     gateway.now = 3.2
     with _http(gateway) as http:
         assert http.get("/api/devices").json() == [
-            {"name": config.sensor_device_name, "role": "sensor", "online": True, "lastSeenAgoSec": 3.2},
-            {"name": config.actuator_device_name, "role": "actuator", "online": False, "lastSeenAgoSec": 1.7},
+            {"name": config.sensor_device_name, "role": "sensor", "online": True, "ip": None, "lastSeenAgoSec": 3.2},
+            {"name": config.actuator_device_name, "role": "actuator", "online": False, "ip": None, "lastSeenAgoSec": 1.7},
         ]
 
 

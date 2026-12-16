@@ -90,12 +90,13 @@ Copy [include/secrets.example.h](include/secrets.example.h) to `include/secrets.
 
 ## Alarm Logic & Local Fallback
 
-- **Gateway liveness:** `gatewayOnline` remains `true` while heartbeats arrive on `lab/gateway/heartbeat` within `GATEWAY_STALE_MS` (15 s).
+- **Gateway liveness:** `gatewayOnline` remains `true` while heartbeats arrive on `lab/gateway/heartbeat` or `lab/gateway/local` within `GATEWAY_STALE_MS` (15 s). The gateway publishes a healthy heartbeat only while its cloud detections flow, and a local-only heartbeat while the cloud is down or a dismissal is still outstanding, so both keep the gateway present and only the healthy heartbeat makes `cloudDetectionReady` true. A board with a reachable gateway but no cloud detections therefore reports `gatewayOnline = true, cloudDetectionReady = false`; a local-only heartbeat keeps the gateway online and arms the local fallback exactly like an absent gateway.
 - **Smoke debounce:** Every 5 s (`CYCLE_INTERVAL_MS`), Node 2 evaluates the latest fresh ESP-NOW smoke reading from Node 1:
   - `smoke >= LOCAL_SMOKE_THRESHOLD_MV` increments `highCount` (and resets `normalCount`).
   - `smoke < LOCAL_SMOKE_THRESHOLD_MV` increments `normalCount` (and resets `highCount`).
   - `saturated` means the ADC clipped. It counts as high smoke and interrupts recovery, while `sensorFault` still reports the clipping. Missing peer frames (5 s), `warming`, and `invalid` reset both counters without raising or clearing an alarm.
-- **Local fallback (`LOCAL_ALARM`):** When the gateway is offline (`!gatewayOnline`) and `highCount >= 3`, Node 2 activates `LOCAL_ALARM` and clears any previous mute latch so a new offline episode always sounds. If 3 high cycles were already counted before heartbeats stop, the buzzer sounds within **15–16 s** of the last heartbeat. Three consecutive normal cycles clear `LOCAL_ALARM`.
+- **Local fallback (`LOCAL_ALARM`):** With the gateway offline (`!gatewayOnline`) or online without cloud detections (`!cloudDetectionReady`) and `highCount >= 3`, Node 2 activates `LOCAL_ALARM` and clears any previous mute latch so a new blind-gateway episode always sounds. Three high cycles over a live local-only heartbeat sound the alarm while the gateway is still reachable; if the 3 highs were counted before heartbeats stop, the buzzer sounds within **15–16 s** of the last heartbeat. Three consecutive normal cycles clear `LOCAL_ALARM`.
+- **Cloud readiness (`cloudDetectionReady`):** `true` only while the gateway is online on a healthy `lab/gateway/heartbeat`; a local-only heartbeat leaves it `false`, and it is `false` whenever `gatewayOnline` is. It is the field the gateway, dashboard and status page use to tell "gateway up" from "cloud detections flowing", and the local fallback treats it exactly like an absent gateway.
 - **Outputs:**
   - `buzzerStatus = (cloudBuzzer || localAlarm) && !muted`
   - `ledStatus = cloudLed || localAlarm` (muting the buzzer never turns off the LED)
@@ -111,10 +112,11 @@ Copy [include/secrets.example.h](include/secrets.example.h) to `include/secrets.
 
 | Direction | Topic | QoS / Retain | Payload |
 |---|---|---|---|
-| Publish | `lab/node2/state` | QoS 0, non-retained | `{"linkFault":false,"sensorFault":null,"buzzerStatus":false,"ledStatus":false,"fireStatus":"NORMAL","muted":false,"dismissed":false,"gatewayOnline":true}` |
+| Publish | `lab/node2/state` | QoS 0, non-retained | `{"linkFault":false,"sensorFault":null,"buzzerStatus":false,"ledStatus":false,"fireStatus":"NORMAL","muted":false,"dismissed":false,"gatewayOnline":true,"cloudDetectionReady":true,"ip":"192.168.1.42"}` |
 | Subscribe | `lab/actuator/cmd` | QoS 1 | `{"id":17,"method":"setAlarm","params":{"buzzerStatus":true,"ledStatus":true,"muted":false}}` or `{"id":18,"method":"setBuzzer","params":false}` or `{"id":19,"method":"dismissAlarm","params":{}}` |
 | Publish | `lab/node2/ack` | QoS 0, non-retained | `{"id":17,"success":true,"buzzerStatus":true,"ledStatus":true}` |
-| Subscribe | `lab/gateway/heartbeat` | QoS 0 | Any payload (arrival refreshes gateway timer) |
+| Subscribe | `lab/gateway/heartbeat` | QoS 0 | `1` while the gateway's cloud detections flow (arrival refreshes the presence timer and makes `cloudDetectionReady` true) |
+| Subscribe | `lab/gateway/local` | QoS 0 | `1` while the gateway is up without cloud detections (arrival refreshes the presence timer; `cloudDetectionReady` stays false) |
 | Publish (LWT) | `lab/node2/status` | QoS 0, **retained** | `online` on connect, `offline` on disconnect |
 | Enrollment | `lab/pair/v1/node2/{hello,ack,config}` | QoS 0 | Managed by the gateway for ESP-NOW pairing |
 
@@ -134,8 +136,8 @@ All `POST` requests require `Content-Type: application/json`.
 ### Production Mode
 | Endpoint | Description |
 |---|---|
-| `GET /` | Self-contained HTML status page (polls `/api/status` every 2 s; Mute, Dismiss, Self-Test, Reconfigure) |
-| `GET /api/status` | JSON status (`linkFault`, `sensorFault`, `buzzerStatus`, `ledStatus`, `fireStatus`, `muted`, `dismissed`, `gatewayOnline`, `mqttConnected`, `mqttHost`, `ip`, `rssi`, `uptimeS`) |
+| `GET /` | Self-contained HTML status page (polls `/api/status` every 2 s; banners for gateway offline and for gateway online with cloud detections paused; Mute, Dismiss, Self-Test, Reconfigure) |
+| `GET /api/status` | JSON status (`linkFault`, `sensorFault`, `buzzerStatus`, `ledStatus`, `fireStatus`, `muted`, `dismissed`, `gatewayOnline`, `cloudDetectionReady`, `mqttConnected`, `mqttHost`, `ip`, `rssi`, `uptimeS`) |
 | `POST /api/mute` | Latches mute during an active alarm, cancels any self-test, and wakes MQTT publish |
 | `POST /api/dismiss` | Clears cloud and local alarms and mute, resets both smoke counters when an alarm was active, cancels any self-test, and publishes the changed state |
 | `POST /api/test` | Runs a 2 s buzzer + LED self-test when `fireStatus` is `NORMAL` (returns `409` if alarm active) |

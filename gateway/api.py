@@ -94,7 +94,8 @@ def create_app(
     def devices() -> list[dict[str, object]]:
         snap = state.snapshot()
         return [
-            {"name": name, "role": role, "online": snap[node]["online"], "lastSeenAgoSec": snap[node]["lastSeenAgoSec"]}
+            {"name": name, "role": role, "online": snap[node]["online"],
+             "ip": snap[node]["ip"], "lastSeenAgoSec": snap[node]["lastSeenAgoSec"]}
             for name, role, node in (
                 (config.sensor_device_name, "sensor", "node1"),
                 (config.actuator_device_name, "actuator", "node2"),

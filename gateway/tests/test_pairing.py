@@ -219,7 +219,7 @@ def test_tls_pairing_acls(tmp_path):
                     client.publish(topic, '{}', qos=1)
                     assert result.get(timeout=3) == (0 if user == writer else 135)
         for topic in ('lab/node2/status', 'lab/node2/state', 'lab/node2/ack',
-                      'lab/actuator/cmd', 'lab/gateway/heartbeat'):
+                      'lab/actuator/cmd', 'lab/gateway/heartbeat', 'lab/gateway/local'):
             from_board = topic.startswith('lab/node2/')
             writer = 'node2' if from_board else 'gateway'
             readers = ('gateway', 'monitor') if from_board else ('node2', 'monitor', 'simulator')

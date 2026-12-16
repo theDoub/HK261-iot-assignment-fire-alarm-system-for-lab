@@ -23,6 +23,7 @@ export interface GatewayDevice {
   role: 'sensor' | 'actuator';
   online: boolean;
   readiness: Readiness;
+  ip: string | null;
   lastSeenAgoSec: number | null;
 }
 
@@ -52,6 +53,20 @@ export const IDLE_ACTION: ActionState = { pending: false, error: null, confirmed
 function readiness(online: boolean, ageSec: number | null, staleSec: number): Readiness {
   if (!online || ageSec === null) return 'offline';
   return ageSec > staleSec ? 'stale' : 'fresh';
+}
+
+export function detectionStatus(snapshot: GatewaySnapshot | null) {
+  const board = snapshot?.node2;
+  if (!board || readiness(board.online, board.lastSeenAgoSec, STALE_AFTER_SEC[NODE2_ID]) !== 'fresh') {
+    return { gateway: 'Gateway unknown', detection: 'Detection unknown', ready: false };
+  }
+  const gateway = board.gatewayOnline ? 'Gateway linked' : 'Gateway link down';
+  if (board.cloudDetectionReady == null) {
+    return { gateway, detection: 'Detection unknown', ready: false };
+  }
+  const ready = board.gatewayOnline && board.cloudDetectionReady && snapshot.coreiotConnected;
+  const detection = ready ? 'Cloud detection ready' : board.cloudDetectionReady ? 'Cloud unavailable' : 'Local fallback mode';
+  return { gateway, detection, ready };
 }
 
 export function formatSmoke(sensor: GatewaySnapshot['node1'] | undefined): string {
@@ -122,6 +137,7 @@ export function toDevices(snapshot: GatewaySnapshot | null, names: DeviceNames =
       name: names.sensor ?? DEFAULT_NAMES.sensor,
       role: 'sensor',
       online: snapshot.node1.online,
+      ip: snapshot.node1.ip ?? null,
       readiness: readiness(snapshot.node1.online, snapshot.node1.lastSeenAgoSec, STALE_AFTER_SEC[NODE1_ID]),
       lastSeenAgoSec: snapshot.node1.lastSeenAgoSec,
     },
@@ -130,6 +146,7 @@ export function toDevices(snapshot: GatewaySnapshot | null, names: DeviceNames =
       name: names.actuator ?? DEFAULT_NAMES.actuator,
       role: 'actuator',
       online: snapshot.node2.online,
+      ip: snapshot.node2.ip ?? null,
       readiness: readiness(snapshot.node2.online, snapshot.node2.lastSeenAgoSec, STALE_AFTER_SEC[NODE2_ID]),
       lastSeenAgoSec: snapshot.node2.lastSeenAgoSec,
     },

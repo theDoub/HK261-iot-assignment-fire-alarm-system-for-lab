@@ -73,6 +73,7 @@ Widgets display `UNKNOWN` when data has never arrived, so missing telemetry is n
 - **Versioned RPC sync:** `revision` is a positive epoch-ms value that changes only on alarm enter or clear. After the first incident, repeated telemetry samples re-emit `setAlarm` with the current revision so lost commands converge without un-muting an operator-muted buzzer.
 - **Remote mute:** Clicking **Mute Buzzer** sends `setBuzzer(false)`, silencing the buzzer while keeping the alarm active and LED on.
 - **Remote dismiss:** Clicking **Dismiss Alarm** sends `dismissAlarm({})`, resetting an active alarm to `NORMAL`, turning both outputs off, clearing its counters and triggers, and advancing the revision; the gateway follows with sensor telemetry carrying the dismissed revision, and the alarm history records `Dismissed by operator`. Unlike mute, it ends the episode; three new consecutive high readings raise the same fire again as a new alarm and notification. The last sample time stays unchanged so the next scheduled reading is accepted.
+- **Dismissal acknowledgement:** The gateway keeps publishing `{"dismissedRevision": N}` until it receives a `setAlarm` with a newer revision, so a `setAlarm` ack lost on the way does not mute detection. Every such telemetry message that the cloud has already applied (a dismissal at or below the stored `alarmRevision`) re-sends the current revision without touching the counters, triggers or revision, and a dismissal older than a newly raised alarm re-sends that new episode's revision.
 
 ---
 

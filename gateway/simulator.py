@@ -16,6 +16,7 @@ import paho.mqtt.client as mqtt
 from config import (
     TOPIC_ACTUATOR_CMD,
     TOPIC_GATEWAY_HEARTBEAT,
+    TOPIC_GATEWAY_LOCAL,
     TOPIC_NODE1_LWT,
     TOPIC_NODE1_SENSOR,
     TOPIC_NODE2_ACK,
@@ -83,9 +84,11 @@ def main() -> None:
         "fireStatus": "NORMAL",
         "muted": False,
         "gatewayOnline": True,
+        "cloudDetectionReady": False,
         "dismissed": False,
     }
     last_heartbeat = time.monotonic()
+    last_cloud_heartbeat: float | None = None
 
     client = mqtt.Client(callback_api_version=mqtt.CallbackAPIVersion.VERSION2, client_id="sim-lab-nodes")
     client.tls_set(cert_reqs=ssl.CERT_NONE)
@@ -95,22 +98,30 @@ def main() -> None:
     client.will_set(TOPIC_NODE2_STATUS, "offline", qos=0, retain=True)
 
     def publish_node2_state() -> None:
-        state["gatewayOnline"] = (time.monotonic() - last_heartbeat) <= 15.0
+        now = time.monotonic()
+        state["gatewayOnline"] = (now - last_heartbeat) <= 15.0
+        # Mirrors Node 2: only the healthy cloud heartbeat carries cloud detection.
+        state["cloudDetectionReady"] = (
+            last_cloud_heartbeat is not None and now - last_cloud_heartbeat <= 15.0
+        )
         client.publish(TOPIC_NODE2_STATE, json.dumps(state), qos=0, retain=False)
 
     def on_connect(c, userdata, flags, reason_code, properties) -> None:
         print(f"[SIM] Connected to Mosquitto {args.host}:{args.port} ({reason_code})")
         c.subscribe(TOPIC_ACTUATOR_CMD, qos=1)
         c.subscribe(TOPIC_GATEWAY_HEARTBEAT, qos=0)
+        c.subscribe(TOPIC_GATEWAY_LOCAL, qos=0)
         c.publish(TOPIC_NODE1_LWT, "Online", qos=0, retain=True)
         c.publish(TOPIC_NODE2_STATUS, "online", qos=0, retain=True)
         publish_node2_state()
 
     def on_message(c, userdata, msg) -> None:
-        nonlocal last_heartbeat
+        nonlocal last_heartbeat, last_cloud_heartbeat
         try:
-            if msg.topic == TOPIC_GATEWAY_HEARTBEAT:
+            if msg.topic in (TOPIC_GATEWAY_HEARTBEAT, TOPIC_GATEWAY_LOCAL):
                 last_heartbeat = time.monotonic()
+                if msg.topic == TOPIC_GATEWAY_HEARTBEAT:
+                    last_cloud_heartbeat = last_heartbeat
             elif msg.topic == TOPIC_ACTUATOR_CMD:
                 ack = apply_command(state, msg.payload)
                 if ack["success"]:

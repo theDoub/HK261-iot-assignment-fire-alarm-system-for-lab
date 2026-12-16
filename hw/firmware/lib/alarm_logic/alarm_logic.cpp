@@ -106,27 +106,34 @@ bool AlarmCommand::writeAck(Outputs outputs, char* out, size_t cap) {
   return false;
 }
 
-void AlarmLogic::onGatewayHeartbeat(uint32_t nowMs) {
+void AlarmLogic::onGatewayHeartbeat(uint32_t nowMs) { onGatewayPresence(nowMs, true); }
+
+void AlarmLogic::onGatewayLocal(uint32_t nowMs) { onGatewayPresence(nowMs, false); }
+
+void AlarmLogic::onGatewayPresence(uint32_t nowMs, bool cloudReady) {
   const uint8_t before = key();
   lastHeartbeatMs_ = nowMs;
-  online_ = true;
+  gateway_ = cloudReady ? Gateway::Cloud : Gateway::Local;
+  // A local-only heartbeat arms the fallback at once, without waiting for the next smoke cycle.
+  startFallback();
   if (before != key()) revision_++;
 }
 
-// Starts the local alarm when the gateway is offline with enough highs already counted. It is a
-// new local episode of its own, so it sounds even over a muted cloud alarm.
+// Starts the local alarm with enough highs already counted once the gateway is offline or up
+// without cloud detections: a gateway that cannot deliver detections is as blind as an absent one.
+// It is a new local episode of its own, so it sounds even over a muted cloud alarm.
 void AlarmLogic::startFallback() {
-  if (!online_ && !localAlarm_ && highCount_ == cfg_.requiredCycles) {
+  if ((gateway_ == Gateway::Local || gateway_ == Gateway::Offline) && !localAlarm_ && highCount_ == cfg_.requiredCycles) {
     localAlarm_ = true;
     muted_ = false;
     dismissed_ = false;
   }
 }
 
-// Updates the gateway state and starts the local alarm when the gateway has gone stale with
-// enough highs already counted, so the alarm does not wait for the next smoke cycle.
+// Updates the gateway state and starts the local alarm when the gateway has gone stale or is up
+// without cloud detections, with enough highs already counted, so it waits for no smoke cycle.
 void AlarmLogic::updateGateway(uint32_t nowMs) {
-  online_ = heartbeatFresh(nowMs);
+  if (!heartbeatFresh(nowMs)) gateway_ = Gateway::Offline;
   startFallback();
 }
 
@@ -143,7 +150,7 @@ void AlarmLogic::interruptSmoke() {
 
 void AlarmLogic::onSmokeCycle(int smokeMv, uint32_t nowMs, bool saturated) {
   const uint8_t before = key();
-  online_ = heartbeatFresh(nowMs);
+  if (!heartbeatFresh(nowMs)) gateway_ = Gateway::Offline;
   if (!saturated && smokeMv < 0) {
     interruptSmoke();
   } else {
@@ -169,16 +176,18 @@ void AlarmLogic::onSmokeCycle(int smokeMv, uint32_t nowMs, bool saturated) {
 // counts as fresh, not as one counter period old.
 bool AlarmLogic::heartbeatFresh(uint32_t nowMs) const {
   const int32_t age = static_cast<int32_t>(nowMs - lastHeartbeatMs_);
-  return online_ && (age < 0 || age <= static_cast<int32_t>(cfg_.gatewayStaleMs));
+  return gateway_ != Gateway::Offline && (age < 0 || age <= static_cast<int32_t>(cfg_.gatewayStaleMs));
 }
 
-bool AlarmLogic::gatewayOnline(uint32_t) const { return online_; }
+bool AlarmLogic::gatewayOnline(uint32_t) const {
+  return gateway_ == Gateway::Local || gateway_ == Gateway::Cloud;
+}
 
 // Packs every value that revision() tracks.
 uint8_t AlarmLogic::key() const {
   const Outputs o = outputs();
-  return static_cast<uint8_t>(o.buzzer | (o.led << 1) | (muted_ << 2) | (online_ << 3) |
-                              (static_cast<int>(fireStatus()) << 4) | (dismissed_ << 6));
+  return static_cast<uint8_t>(o.buzzer | (o.led << 1) | (muted_ << 2) | (dismissed_ << 3) |
+                              (static_cast<int>(fireStatus()) << 4) | (static_cast<int>(gateway_) << 6));
 }
 
 void AlarmLogic::setAlarm(bool buzzer, bool led, Muted mute) {

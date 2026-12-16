@@ -1,6 +1,7 @@
 import { Link, useParams } from 'react-router';
 import { ArrowLeft, MapPin, Wifi, WifiOff, AlertTriangle, Bell, BellOff, Flame, Droplets, Thermometer, Volume2, Sun, Check, Loader2, Wind } from 'lucide-react';
 import { STALE_AFTER_SEC } from '../api';
+import { detectionStatus } from '../sessionState';
 import { formatAge, formatSmoke, formatTime, incidentAlarmActive, physicalAlarm, useSession } from '../session';
 
 const ROLE_TEXT = {
@@ -10,7 +11,8 @@ const ROLE_TEXT = {
 
 export default function DeviceDetailScreen() {
   const { id } = useParams();
-  const { snapshot, devices, alerts, muteState, dismissState, ackState, ack, mute, dismiss } = useSession();
+  const { snapshot, devices, alerts, connectionError, muteState, dismissState, ackState, ack, mute, dismiss } = useSession();
+  const health = detectionStatus(connectionError ? null : snapshot);
   const device = devices.find(d => d.id === id);
 
   if (!device) {
@@ -58,6 +60,7 @@ export default function DeviceDetailScreen() {
             <MapPin className="w-4 h-4" />
             <span>{ROLE_TEXT[device.role]}</span>
           </div>
+          <p className="mt-1 text-sm tabular-nums select-text">IP: {device.ip ?? '—'}</p>
         </div>
 
         <div className="grid grid-cols-2 gap-3">
@@ -77,8 +80,8 @@ export default function DeviceDetailScreen() {
           </div>
           <div className="bg-white/10 backdrop-blur-sm rounded-xl p-4 text-center border border-white/20">
             <Sun className="w-6 h-6 text-white mx-auto mb-2" />
-            <p className="text-sm font-medium">{sensor ? (snapshot?.coreiotConnected ? 'Cloud linked' : 'Cloud down') : (node2?.gatewayOnline ? 'Gateway linked' : 'Gateway link down')}</p>
-            <p className="text-xs text-blue-100 mt-1">{sensor ? 'CoreIOT MQTT' : 'MQTT heartbeat'}</p>
+            <p className="text-sm font-medium">{sensor ? (snapshot?.coreiotConnected ? 'Cloud linked' : 'Cloud down') : health.gateway}</p>
+            <p className="text-xs text-blue-100 mt-1">{sensor ? 'CoreIOT MQTT' : health.detection}</p>
           </div>
         </div>
       </div>

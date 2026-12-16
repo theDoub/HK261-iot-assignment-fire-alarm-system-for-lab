@@ -109,6 +109,7 @@ struct Snapshot {
   bool muted;
   bool dismissed;
   bool gatewayOnline;
+  bool cloudDetectionReady;
   PeerHealth peer;
   uint32_t revision;
   uint32_t muteCount;
@@ -118,7 +119,7 @@ struct Snapshot {
 // The caller holds the state lock.
 Snapshot snapshotLocked() {
   return {alarmLogic.outputs(), alarmLogic.fireStatus(), alarmLogic.muted(), alarmLogic.dismissed(),
-          alarmLogic.gatewayOnline(millis()), peerSmoke.health(),
+          alarmLogic.gatewayOnline(millis()), alarmLogic.cloudDetectionReady(), peerSmoke.health(),
           alarmLogic.revision(), muteCount, mqttLinkUp};
 }
 
@@ -171,6 +172,8 @@ void addStateKeys(JsonDocument& doc, const Snapshot& state) {
   doc["muted"] = state.muted;
   doc["dismissed"] = state.dismissed;
   doc["gatewayOnline"] = state.gatewayOnline;
+  doc["cloudDetectionReady"] = state.cloudDetectionReady;
+  doc["ip"] = WiFi.localIP().toString();
 }
 
 // The status document adds the network facts to the state document.
@@ -179,7 +182,6 @@ size_t buildStatusJson(const Snapshot& state, char* buf, size_t cap) {
   addStateKeys(doc, state);
   doc["mqttConnected"] = state.mqttConnected;
   doc["mqttHost"] = provisionConfig().host;
-  doc["ip"] = WiFi.localIP().toString();
   doc["rssi"] = WiFi.RSSI();
   doc["uptimeS"] = millis() / 1000;
   return serializeJson(doc, buf, cap);
@@ -195,7 +197,9 @@ void sendStatus(int code, const Snapshot& state) {
 // revision and mute are recorded only on success, so a state that failed to go out is published
 // again. Runs in the MQTT task only.
 bool publishState(const Snapshot& state) {
-  char buf[256];  // Eight fixed keys, booleans and bounded enum names; no user strings.
+  // Fixed keys, booleans, bounded enum names and one IPv4 address; the longest document is 216
+  // bytes with a saturated sensor fault and a 15-character IPv4 address.
+  char buf[256];
   size_t len;
   {
     JsonDocument doc;
@@ -250,6 +254,7 @@ void connectMqtt() {
   Serial.printf("mqtt: connected to %s\n", cfg.host);
   logFailure("subscribe", TOPIC_COMMAND, mqtt.subscribe(TOPIC_COMMAND, 1));
   logFailure("subscribe", TOPIC_GATEWAY_HEARTBEAT, mqtt.subscribe(TOPIC_GATEWAY_HEARTBEAT));
+  logFailure("subscribe", TOPIC_GATEWAY_LOCAL, mqtt.subscribe(TOPIC_GATEWAY_LOCAL));
   logFailure("publish", TOPIC_STATUS, mqtt.publish(TOPIC_STATUS, "online", true));
   pairConnected(mqtt);
   // A reconnect republishes the current state at once.
@@ -297,11 +302,15 @@ void onMqttMessage(char* topic, byte* payload, unsigned int length) {
     pairConfig(payload, length);
     return;
   }
-  if (strcmp(topic, TOPIC_GATEWAY_HEARTBEAT) == 0) {
+  // Both presence topics refresh the gateway timer; only a healthy heartbeat says the cloud
+  // detections are flowing, so a local-only one means the gateway is up without them.
+  if (strcmp(topic, TOPIC_GATEWAY_HEARTBEAT) == 0 || strcmp(topic, TOPIC_GATEWAY_LOCAL) == 0) {
     {
       StateLock lock;
-      // The heartbeat counts from the moment the MQTT task reads it, which is when it arrived.
-      alarmLogic.onGatewayHeartbeat(millis());
+      // Presence counts from the moment the MQTT task reads it, which is when it arrived.
+      const uint32_t now = millis();
+      if (strcmp(topic, TOPIC_GATEWAY_HEARTBEAT) == 0) alarmLogic.onGatewayHeartbeat(now);
+      else alarmLogic.onGatewayLocal(now);
     }
     wakeSafetyTask();
     return;

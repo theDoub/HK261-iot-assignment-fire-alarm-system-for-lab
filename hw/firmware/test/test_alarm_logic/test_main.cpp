@@ -52,16 +52,17 @@ void raiseLocalAlarm(Rig& r) {
 
 // --- Boot and the command contract ---
 
-void test_boot_starts_off_and_online() {
+void test_boot_waits_for_gateway_presence() {
   Rig r;
   TEST_ASSERT_TRUE(r.outputsAre(false, false));
   TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
   TEST_ASSERT_EQUAL_STRING("NORMAL", fireStatusName(r.logic.fireStatus()));
   TEST_ASSERT_FALSE(r.logic.muted());
   TEST_ASSERT_EQUAL(0, r.logic.revision());
-  TEST_ASSERT_TRUE(r.logic.gatewayOnline(BOOT_MS));
+  TEST_ASSERT_FALSE(r.logic.gatewayOnline(BOOT_MS));
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());
   r.logic.refreshGateway(BOOT_MS + 15000);
-  TEST_ASSERT_TRUE(r.logic.gatewayOnline(BOOT_MS + 15000));
+  TEST_ASSERT_FALSE(r.logic.gatewayOnline(BOOT_MS + 15000));
   r.logic.refreshGateway(BOOT_MS + 15001);
   TEST_ASSERT_FALSE(r.logic.gatewayOnline(BOOT_MS + 15001));
 }
@@ -494,17 +495,96 @@ void test_heartbeat_refreshes_gateway_liveness() {
 void test_getter_shows_the_last_refresh_not_the_live_age() {
   Rig r;
   r.logic.refreshGateway(BOOT_MS + 15000);
-  TEST_ASSERT_TRUE(r.logic.gatewayOnline(BOOT_MS + 15001));  // still what the last refresh saw
+  TEST_ASSERT_FALSE(r.logic.gatewayOnline(BOOT_MS + 15001));
   TEST_ASSERT_EQUAL(0, r.logic.revision());
   r.logic.onGatewayHeartbeat(BOOT_MS + 15001);
-  TEST_ASSERT_EQUAL(0, r.logic.revision());  // online before and after: nothing changed
+  TEST_ASSERT_TRUE(r.logic.gatewayOnline(BOOT_MS + 15001));
+  TEST_ASSERT_EQUAL(1, r.logic.revision());
+}
+
+void test_local_only_presence_keeps_the_gateway_online_but_not_cloud_ready() {
+  Rig r;
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());
+  r.now += 16000;
+  r.logic.refreshGateway(r.now);
+  TEST_ASSERT_FALSE(r.logic.gatewayOnline(r.now));
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());  // offline, so never ready
+  const uint32_t revision = r.logic.revision();
+
+  r.logic.onGatewayLocal(r.now);
+  TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now));
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());
+  TEST_ASSERT_EQUAL(revision + 1, r.logic.revision());  // republished with the gateway back
+
+  r.logic.refreshGateway(r.now + 15000);  // a local heartbeat refreshes the presence timer too
+  TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now + 15000));
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());
+  TEST_ASSERT_EQUAL(revision + 1, r.logic.revision());
+  r.logic.onGatewayLocal(r.now + 15000);
+  TEST_ASSERT_EQUAL(revision + 1, r.logic.revision());  // still local: nothing changed
+
+  r.logic.onGatewayLocal(r.now + 15001);  // stamped ahead of a clock read first, as a caller may
+  r.logic.refreshGateway(r.now + 15000);
+  TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now + 15000));
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());
+}
+
+void test_local_only_presence_raises_the_local_alarm_while_the_gateway_stays_online() {
+  Rig r;
+  // A local-only heartbeat every 5 s: the gateway is up, but its cloud detections are not.
+  for (int i = 0; i < CFG.requiredCycles; i++) {
+    r.logic.onGatewayLocal(r.now);
+    r.cycle(HIGH);
+  }
+  TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now));
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());
+  TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, r.logic.fireStatus());
+  TEST_ASSERT_TRUE(r.outputsAre(true, true));
+
+  r.logic.onGatewayLocal(r.now);  // local presence continuing does not clear it
+  TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, r.logic.fireStatus());
+  TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now));
+
+  r.logic.onGatewayHeartbeat(r.now);  // the cloud is back
+  TEST_ASSERT_TRUE(r.logic.cloudDetectionReady());
+  TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, r.logic.fireStatus());  // only normal cycles clear it
+}
+
+void test_local_presence_raises_the_alarm_with_highs_counted_before_it() {
+  Rig r;
+  r.cycle(HIGH, CFG.requiredCycles);  // counted while the cloud was healthy
+  TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
+  r.logic.onGatewayLocal(r.now);  // the cloud goes away without a presence gap
+  TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now));
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());
+  TEST_ASSERT_EQUAL(FireStatus::LocalAlarm, r.logic.fireStatus());
+  TEST_ASSERT_TRUE(r.outputsAre(true, true));
+}
+
+void test_cloud_recovery_restores_detection_readiness() {
+  Rig r;
+  r.logic.onGatewayLocal(r.now);
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());
+  const uint32_t revision = r.logic.revision();
+
+  r.logic.onGatewayHeartbeat(r.now + 5000);  // the cloud is back: detections flow again
+  TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now + 5000));
+  TEST_ASSERT_TRUE(r.logic.cloudDetectionReady());
+  TEST_ASSERT_EQUAL(revision + 1, r.logic.revision());
+  r.logic.onGatewayHeartbeat(r.now + 10000);
+  TEST_ASSERT_EQUAL(revision + 1, r.logic.revision());  // still healthy: nothing changed
+
+  r.logic.onGatewayLocal(r.now + 15000);  // a cloud outage during an outstanding dismissal
+  TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now + 15000));
+  TEST_ASSERT_FALSE(r.logic.cloudDetectionReady());
+  TEST_ASSERT_EQUAL(revision + 2, r.logic.revision());
 }
 
 void test_refresh_bumps_the_revision_once_at_the_stale_boundary_and_on_the_next_heartbeat() {
   Rig r;
   r.logic.refreshGateway(BOOT_MS + 15000);  // still fresh
   TEST_ASSERT_EQUAL(0, r.logic.revision());
-  TEST_ASSERT_TRUE(r.logic.gatewayOnline(BOOT_MS + 15000));
+  TEST_ASSERT_FALSE(r.logic.gatewayOnline(BOOT_MS + 15000));
 
   r.logic.refreshGateway(BOOT_MS + 15001);
   TEST_ASSERT_EQUAL(1, r.logic.revision());
@@ -609,7 +689,7 @@ void test_heartbeat_stamped_after_now_keeps_the_gateway_fresh() {
   r.logic.refreshGateway(r.now);
   TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now));
   TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
-  TEST_ASSERT_EQUAL(0, r.logic.revision());
+  TEST_ASSERT_EQUAL(1, r.logic.revision());
   r.cycle(HIGH);
   TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now));
   TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
@@ -629,7 +709,7 @@ void test_cycle_right_after_a_newer_heartbeat_raises_no_false_alarm() {
   r.cycle(HIGH);
   TEST_ASSERT_TRUE(r.logic.gatewayOnline(r.now));
   TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
-  TEST_ASSERT_EQUAL(0, r.logic.revision());
+  TEST_ASSERT_EQUAL(1, r.logic.revision());
 
   r.now = 25000;
   r.cycle(HIGH);
@@ -645,7 +725,7 @@ void test_fresh_heartbeats_prevent_a_local_alarm() {
   }
   TEST_ASSERT_TRUE(r.outputsAre(false, false));
   TEST_ASSERT_EQUAL(FireStatus::Normal, r.logic.fireStatus());
-  TEST_ASSERT_EQUAL(0, r.logic.revision());
+  TEST_ASSERT_EQUAL(1, r.logic.revision());
 }
 
 void test_no_local_alarm_before_the_gateway_is_stale() {
@@ -793,7 +873,7 @@ void test_time_wrap_is_handled() {
   const uint32_t boot = 0xFFFFF000u;
   Rig r(boot);
   r.logic.refreshGateway(boot + 15000);
-  TEST_ASSERT_TRUE(r.logic.gatewayOnline(boot + 15000));
+  TEST_ASSERT_FALSE(r.logic.gatewayOnline(boot + 15000));
   r.logic.refreshGateway(boot + 15001);
   TEST_ASSERT_FALSE(r.logic.gatewayOnline(boot + 15001));
   raiseLocalAlarm(r);
@@ -884,7 +964,7 @@ int main() {
   RUN_TEST(test_dismiss_rearms_alarms);
   RUN_TEST(test_dismiss_without_alarm_preserves_highs);
   RUN_TEST(test_dismiss_params_require_object);
-  RUN_TEST(test_boot_starts_off_and_online);
+  RUN_TEST(test_boot_waits_for_gateway_presence);
   RUN_TEST(test_status_names);
   RUN_TEST(test_set_alarm_applies_both_outputs);
   RUN_TEST(test_set_buzzer_true_leaves_the_led_alone);
@@ -922,6 +1002,10 @@ int main() {
   RUN_TEST(test_fresh_heartbeats_prevent_a_local_alarm);
   RUN_TEST(test_refresh_bumps_the_revision_once_at_the_stale_boundary_and_on_the_next_heartbeat);
   RUN_TEST(test_getter_shows_the_last_refresh_not_the_live_age);
+  RUN_TEST(test_local_only_presence_keeps_the_gateway_online_but_not_cloud_ready);
+  RUN_TEST(test_local_only_presence_raises_the_local_alarm_while_the_gateway_stays_online);
+  RUN_TEST(test_local_presence_raises_the_alarm_with_highs_counted_before_it);
+  RUN_TEST(test_cloud_recovery_restores_detection_readiness);
   RUN_TEST(test_invalid_reading_during_a_local_alarm_does_not_clear_it);
   RUN_TEST(test_invalid_reading_breaks_the_high_streak);
   RUN_TEST(test_invalid_cycle_at_staleness_discards_pre_fault_evidence);

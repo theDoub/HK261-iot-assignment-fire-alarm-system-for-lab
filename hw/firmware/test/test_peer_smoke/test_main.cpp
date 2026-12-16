@@ -74,7 +74,7 @@ void test_healthy_peer_raises_local_alarm_at_heartbeat_boundary() {
   r.window(kHigh);
   r.window(kHigh);
   r.window(kHigh);
-  TEST_ASSERT_TRUE(r.alarm.gatewayOnline(15000));
+  TEST_ASSERT_FALSE(r.alarm.gatewayOnline(15000));
   TEST_ASSERT_FALSE(r.alarm.outputs().buzzer);
   r.smoke.tick(15001);
   TEST_ASSERT_FALSE(r.alarm.gatewayOnline(15001));

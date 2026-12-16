@@ -571,6 +571,20 @@ void test_sender_mv_faults_preserve_fresh_aht() {
   }
 }
 
+void test_sender_preserves_fractional_aht_and_smoke() {
+  FireBatch batch;
+  batch.add(2000, 2189);
+  FireSnapshot snap(0x1edf21de, 55, 103123, batch, false);
+  snap.ahtMs = 97052;
+  snap.temperature = -0.046f;
+  snap.humidity = 43.099f;
+  const auto wire = decodeSender(snap, true);
+  TEST_ASSERT_TRUE(wire.hasAht && wire.hasSmoke);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, -0.05f, wire.temperature);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 43.10f, wire.humidity);
+  TEST_ASSERT_EQUAL_INT32(2189, wire.smokeMv);
+}
+
 void test_sender_aht_expiry_boundary_with_and_without_clock_wrap() {
   FireBatch batch;
   batch.add(800, 420);
@@ -601,6 +615,7 @@ int main(int, char**) {
   RUN_TEST(test_accepts_reference_frame);
   RUN_TEST(test_accepts_smoke_only_at_minimum_mv);
   RUN_TEST(test_sender_mv_faults_preserve_fresh_aht);
+  RUN_TEST(test_sender_preserves_fractional_aht_and_smoke);
   RUN_TEST(test_sender_aht_expiry_boundary_with_and_without_clock_wrap);
   RUN_TEST(test_accepts_each_fault_code_without_smoke);
   RUN_TEST(test_highest_legal_field_width_stays_within_budget);

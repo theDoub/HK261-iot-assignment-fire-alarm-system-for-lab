@@ -53,7 +53,7 @@ The [Arduino firmware](../hw/firmware/src/main.cpp) includes [encrypted receptio
 | Fresh smoke readings | Count at most one reading per five-second decision window. |
 | No accepted frame for five seconds | Report `linkFault`. Do not count readings from before the gap toward a new incident. |
 | Frames arrive without valid smoke | Report `sensorFault` separately from radio loss. Missing data cannot clear an active alarm. |
-| Three consecutive high windows and no gateway heartbeat for 15 seconds | Start `LOCAL_ALARM`. If three highs are already counted, do not wait for another window. A new local alarm sounds even if the cloud alarm was muted. |
+| Three consecutive high windows and either a local-only heartbeat or no gateway heartbeat for 15 seconds | Start `LOCAL_ALARM`. If three highs are already counted, do not wait for another window. A new local alarm sounds even if the cloud alarm was muted. |
 | Three consecutive normal windows | Clear the local alarm. A cloud command alone cannot clear a local incident. |
 
 The board serves status, mute and a two-second self-test on port `80` via `GET /api/status`, `POST /api/mute` and `POST /api/test`. Record accepted frames on the actuator itself. **The buzzer and LED controls remain live during radio tests.**
@@ -69,7 +69,8 @@ The board serves status, mute and a two-second self-test on port `80` via `GET /
 | `lab/node2/state` | Node 2 → gateway | Outputs, alarm, mute, gateway connectivity, `linkFault` and `sensorFault`. No `smoke` or ADC `sampleId`. |
 | `lab/node2/ack`, `lab/node2/status` | Node 2 → gateway | Command acknowledgments and retained availability. |
 | `lab/actuator/cmd` | Gateway → Node 2 | Non-retained `setAlarm` and `setBuzzer` commands. |
-| `lab/gateway/heartbeat` | Gateway → Node 2 | Every five seconds while the cloud connection is healthy. |
+| `lab/gateway/heartbeat` | Gateway → Node 2 | Every five seconds while cloud detection is ready. |
+| `lab/gateway/local` | Gateway → Node 2 | Sent instead during loss of cloud activity or unresolved dismissal. Keeps the gateway online without disabling local fallback. |
 | `lab/pair/v1/{node1,node2}/{hello,config,ack}` | Boards ↔ gateway | Role-specific enrollment only. Each board publishes `hello` and `ack` and receives its own `config`. |
 
 [Pairing](../gateway/README.md#esp-now-pairing) requires local operator approval of both station addresses and the radio channel via the CLI or token-protected dashboard. Both devices stage the same key generation before activation. Confirm delivery at the receiver, not just from acknowledgments. The broker and gateway are trusted with the keys. Keep keys, challenges and raw pairing payloads out of logs, HTTP, monitoring, simulation and cloud traffic.

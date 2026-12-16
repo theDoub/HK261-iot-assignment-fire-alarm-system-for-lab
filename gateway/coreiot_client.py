@@ -121,7 +121,8 @@ class CoreIotGatewayClient:
         properties: Any,
     ) -> None:
         self._state.set_coreiot_connected(False)
-        logger.warning("Disconnected from CoreIOT: %s (heartbeat will pause)", reason_code)
+        logger.warning("Disconnected from CoreIOT: %s (cloud detection paused, local heartbeat continues)",
+                       reason_code)
 
     def _on_publish(
         self, client: mqtt.Client, userdata: Any, mid: int, reason_code: mqtt.ReasonCode, properties: Any,

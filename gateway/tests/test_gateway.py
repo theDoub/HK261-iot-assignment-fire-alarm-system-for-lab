@@ -130,6 +130,15 @@ def test_validate_rpc_command_accepts_legacy_muted_and_revision() -> None:
     )[0] is False
 
 
+@pytest.mark.parametrize("value,expected", [(True, True), (False, False), (1, None), ("yes", None)])
+def test_board_cloud_detection_ready_is_strictly_optional(value, expected):
+    state = {"buzzerStatus": False, "ledStatus": False, "fireStatus": "NORMAL",
+             "muted": False, "gatewayOnline": True, "cloudDetectionReady": value}
+    assert parse_node2_state(json.dumps(state)).cloud_detection_ready is expected
+    state.pop("cloudDetectionReady")
+    assert parse_node2_state(json.dumps(state)).cloud_detection_ready is None
+
+
 def test_dismiss_command_and_board_flag():
     assert validate_rpc_command("dismissAlarm", {}) == (True, None)
     assert validate_rpc_command("dismissAlarm", False)[0] is False

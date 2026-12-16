@@ -2,6 +2,7 @@
 
 export interface Node1 {
   online: boolean;
+  ip?: string | null;
   temperature: number | null;
   humidity: number | null;
   smoke: number | null; // mV
@@ -12,11 +13,13 @@ export interface Node1 {
 
 export interface Node2 {
   online: boolean;
+  ip?: string | null;
   buzzerStatus: boolean;
   ledStatus: boolean;
   fireStatus: 'NORMAL' | 'FIRE_ALARM' | 'LOCAL_ALARM' | 'UNKNOWN' | string;
   muted: boolean;
   gatewayOnline: boolean;
+  cloudDetectionReady?: boolean | null;
   lastSeenAgoSec: number | null;
 }
 
@@ -32,6 +35,7 @@ export interface GatewayDeviceInfo {
   name: string;
   role: 'sensor' | 'actuator';
   online: boolean;
+  ip?: string | null;
   lastSeenAgoSec: number | null;
 }
 
