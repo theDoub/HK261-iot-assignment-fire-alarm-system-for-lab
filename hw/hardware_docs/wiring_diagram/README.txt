@@ -16,8 +16,8 @@ BOARD #1 - SENSOR NODE
   ------------  ----------------  -------------------------------------------
   VCC           3.3 V             I2C logic is 3.3 V on the ESP32-S3
   GND           GND               GND first
-  SDA           GPIO11 (I2C SDA)  Tasmota: Configure Module -> I2C SDA
-  SCL           GPIO12 (I2C SCL)  Tasmota: Configure Module -> I2C SCL
+  SDA           GPIO11 (I2C SDA)  Preset by the firmware (Tasmota ID 640)
+  SCL           GPIO12 (I2C SCL)  Preset by the firmware (Tasmota ID 608)
 
   SEN0570 pin   YoloUNO #1        Note
   ------------  ----------------  -------------------------------------------

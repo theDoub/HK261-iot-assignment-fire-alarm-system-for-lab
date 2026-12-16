@@ -67,11 +67,17 @@ Password3 <PASSWORD>
 #     This also turns the log output on the web console back on.
 WebLog 2
 
-# 2. I2C pins, console route. Confirm the component numbers first: the GPIOs
-#    command lists every assignable component with its number on this board.
+# 2. I2C pins. The image presets them: USER_BACKLOG in user_config_override.h
+#    runs "Gpio11 640; Gpio12 608" when Tasmota creates default settings
+#    (first boot after an erased flash, or Reset 1/2), then restarts once.
+#      GPIO11 = I2C SDA (bus 1), component ID 640 in the pinned tag
+#      GPIO12 = I2C SCL (bus 1), component ID 608 in the pinned tag
+#    OTA keeps the stored settings and does not run it. Only when Gpio11 and
+#    Gpio12 both answer "None" (settings from an older image), send the line
+#    below. Run GPIOs first if the Tasmota tag changed.
 #    Do not assign the smoke ADC pin to any component; it is owned by the
 #    compiled firealarm driver (FIRE_ADC_GPIO), not by "ADC Input".
-Backlog GPIO<SDA_GPIO> <I2C SDA id>; GPIO<SCL_GPIO> <I2C SCL id>
+Backlog Gpio11 640; Gpio12 608
 
 # 3. Scan the I2C bus. The AM2301B answers at 0x38.
 I2CScan

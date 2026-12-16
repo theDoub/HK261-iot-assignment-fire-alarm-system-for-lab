@@ -190,19 +190,34 @@ private with a strong password.
 
 ## 5. Pin assignment: I2C and the smoke ADC
 
-The design candidates are I2C SDA on `GPIO11` and I2C SCL on `GPIO12`; the
-SEN0570 analogue output goes to a free ADC1 pin, provisionally the `A0` header
-on `GPIO1`. The header labels on the YoloUNO silkscreen are not raw GPIO numbers,
-and `A0` is not automatically `GPIO1`. Confirm every connection against the
-board first:
-[`../hw/hardware_docs/pin_mapping/README.txt`](../hw/hardware_docs/pin_mapping/README.txt) lists the candidates and the
-"TO VERIFY" lines that must be filled in from the board.
+The AM2301B uses I2C SDA on `GPIO11` and I2C SCL on `GPIO12`. These two GPIO
+numbers were confirmed on Node 1 on 2026-12-16: with them assigned, `I2CScan`
+found `0x38` and the main page showed temperature and humidity. The SEN0570
+analogue output goes to a free ADC1 pin, provisionally the `A0` header on
+`GPIO1`. The header labels on the YoloUNO silkscreen are not raw GPIO numbers,
+and `A0` is not automatically `GPIO1`; the header labels are still open in
+[`../hw/hardware_docs/pin_mapping/README.txt`](../hw/hardware_docs/pin_mapping/README.txt).
 
-Web UI route: **Configuration → Configure Module**, set the SDA GPIO to
-`I2C SDA` and the SCL GPIO to `I2C SCL`, then save. The board restarts.
+**The image presets the I2C pins.** [`../hw/tasmota/user_config_override.h`](../hw/tasmota/user_config_override.h)
+defines `USER_BACKLOG "Gpio11 640; Gpio12 608"`:
 
-Console route: run `GPIOs` to see the component names and their numeric IDs,
-then send command 2 in [`../hw/tasmota/setup-commands.txt`](../hw/tasmota/setup-commands.txt) with those numbers.
+| GPIO | Tasmota component | ID in the pinned tag |
+|---|---|---|
+| `GPIO11` | `I2C SDA` (bus 1) | `640` |
+| `GPIO12` | `I2C SCL` (bus 1) | `608` |
+
+Tasmota runs `USER_BACKLOG` only when it creates default settings: the first
+boot after an erased flash (USB factory image), or `Reset 1`/`Reset 2`. Each
+`Gpio` command restarts the board once, so a freshly flashed board reboots
+before it opens the setup AP. An OTA update keeps the stored settings and does
+not run it, so a board that already holds a pin map keeps that map. Check with
+`Gpio11` and `Gpio12` in the console; each must name `I2C SDA1` or `I2C SCL1`.
+
+If a board shows `None` on both pins (for example settings created by an older
+image), send `Backlog Gpio11 640; Gpio12 608` in the console. Run `GPIOs` first
+if the Tasmota tag changed: the IDs belong to the pinned tag. To wire the sensor
+to other pins, change `USER_BACKLOG` before building, or use **Configuration →
+Configure Module** on a running board.
 
 The smoke pin is different: it is fixed at build time with `FIRE_ADC_GPIO` and
 must stay unassigned in Tasmota. Do not assign it to `ADC Input` or to any other
@@ -695,6 +710,7 @@ ESP32-S3 has no 5 GHz radio.
 | `build.sh` refuses with "has local changes" | The cached checkout is no longer the pinned tree: a file other than the patched driver was edited, or an untracked file was left in it. Delete both caches (section 2) and build again; do not keep local edits in the cache. The script reverses the kit patches first. |
 | `build.sh` refuses with "git-ignored files that change the build" | A configuration file that this script does not write is in the cache, for example an edited `platformio_tasmota_cenv.ini` or a stray root `*.ini`. Remove the files the script names, or replace `platformio_tasmota_cenv.ini` with the pinned `platformio_tasmota_cenv_sample.ini`, and build again. |
 | Build fails or board boot-loops | Check the pinned checkout and PlatformIO build log. Keep the verified kit image and do not provision credentials on a stock image. |
+| `I2CScan` answers `Error`, every GPIO is `None` | Settings were created without the I2C pins. Send `Backlog Gpio11 640; Gpio12 608` (section 5) and wait for the restart. |
 | `0x38` found, main page empty | `I2CDriver43 1`, and confirm the Information page reads `firealarm`. If the reading is implausible, check the wiring: GND first, then 3.3 V, then SDA/SCL, with SDA and SCL not swapped. |
 | `LWT Offline` and MQTT reconnect logs after the laptop moves | The hotspot gave the laptop a new address. Update the listener binding and `MqttHost` as described in section 7. |
 | No `SENSOR` at all, console shows `MQT: ... failed` | Check that the broker is running with [`../gateway/mosquitto.conf`](../gateway/mosquitto.conf), `MqttPort` is `8883`, and the board has the `node1` login. Do not re-enter the password with the unmasked command. If there is no console line at all, Node 1 skipped the attempt silently: check that `MqttHost` is a numeric IPv4 address, `MqttPort` is `8883`, `MqttUser` is `node1` and the password is not empty. |

@@ -109,7 +109,7 @@ Open `http://localhost:5173`. In **Settings**, set the API origin to `http://127
 
 Power off both boards before wiring. Read the [pin map](../hw/hardware_docs/pin_mapping/README.txt), [wiring record](../hw/hardware_docs/wiring_diagram/README.txt) and [calibration procedure](../hw/hardware_docs/calibration/README.txt). All entries marked **TO VERIFY**, including cable order and GPIO-to-header mappings, remain unverified until checked on the actual boards. Connect ground first; use a common ground for any external supply.
 
-- Node 1: AM2301B to 3.3 V, ground and I2C SDA/SCL; GPIO11 and GPIO12 are unverified candidates. Connect SEN0570 to 3.3 V, ground and a free ADC1 GPIO, never 5 V; leave it unassigned in Tasmota. The build defaults to GPIO1/A0, which is still **TO VERIFY** on the header; set `FIRE_ADC_GPIO` in step 9 if you wire another pin.
+- Node 1: AM2301B to 3.3 V, ground, SDA on GPIO11 and SCL on GPIO12. The firmware presets these I2C pins ([Node 1 guide](t01-tasmota-sensor-node.md#5-pin-assignment-i2c-and-the-smoke-adc)); the header labels that carry them are still **TO VERIFY**. Connect SEN0570 to 3.3 V, ground and a free ADC1 GPIO, never 5 V; leave it unassigned in Tasmota. The build defaults to GPIO1/A0, which is still **TO VERIFY** on the header; set `FIRE_ADC_GPIO` in step 9 if you wire another pin.
 - Node 2: the current build uses a buzzer (GPIO5) and a single active-high red LED module (GPIO6), **not** the WS2812/GPIO7 proposal in the wiring record. Verify the pins, module supply voltages and buzzer polarity before powering on. Avoid boot, USB, flash and PSRAM pins.
 
 For an existing installation, privately back up the matched firmware, wiring and settings and rehearse [rollback](t01-tasmota-sensor-node.md#rollback). With power off, move the SEN0570 to Node 1 before flashing. **Never run the actuator image on the old Node 2 smoke wiring.** Supervise testing: the buzzer and LED are active in Production.
@@ -132,12 +132,10 @@ Backlog WebLog 0; MqttLog 0; SysLog 0
 SSID1 <SSID>
 Password3 <PASSWORD>
 WebLog 2
-GPIOs
-Backlog GPIO<SDA_GPIO> <I2C SDA id>; GPIO<SCL_GPIO> <I2C SCL id>
 I2CScan
 ```
 
-Use the verified GPIOs and component IDs returned by `GPIOs`. `I2CScan` should find `0x38`; if the scan succeeds but the main page has no readings, send `I2CDriver43 1`. Continue in the private console:
+The image assigns I2C SDA to GPIO11 and I2C SCL to GPIO12 on its first boot after the erase, then restarts once. `I2CScan` should find `0x38`. If it answers `Error`, send `Backlog Gpio11 640; Gpio12 608` and wait for the restart; if the scan succeeds but the main page has no readings, send `I2CDriver43 1`. Continue in the private console:
 
 ```text
 Backlog WebLog 0; MqttLog 0; SysLog 0
@@ -187,7 +185,7 @@ Repeat for each board, one at a time:
 2. Enter the hotspot SSID and password, broker host `<HOTSPOT_IP>` and the board's login and password from step 4. TLS port `8883` is fixed.
 3. Select **Save & Test Wi-Fi**. The AP may change channels; rejoin and reopen the same address if needed. Wait for **connected** and note the displayed IP. If the test fails or the connection drops, correct the settings and retry. This tests Wi-Fi, not MQTT.
 4. Select **Switch to Production** while connected. Rebooting before this step returns to setup; re-enter the settings and test again. Rejoin the hotspot after activation.
-5. **Node 1:** the firmware sets topic/client `lab_node1` and `TelePeriod 10`. Use the Tasmota console at the board IP to complete step 9's GPIO/I2C and `SetOption2 0` commands. Verify `tele/lab_node1/SENSOR`. **Node 2:** check `http://<YOLOUNO_2_IP>/api/status`.
+5. **Node 1:** the firmware sets topic/client `lab_node1` and `TelePeriod 10`. Use the Tasmota console at the board IP to check `I2CScan` finds `0x38` (the I2C pins are preset) and send `SetOption2 0`. Verify `tele/lab_node1/SENSOR`. **Node 2:** check `http://<YOLOUNO_2_IP>/api/status`.
 
 To change settings later, select **Reconfigure (AP mode)** on the board's production page before changing the hotspot. Wi-Fi loss alone does not open setup. Anyone with access to an unprotected production page can request a setup reboot; keep the LAN private.
 
@@ -245,6 +243,7 @@ Before changing Wi-Fi or the laptop IP, select **Reconfigure (AP mode)** on both
 | Smoke unavailable | `smokeFault` is `warming`, `invalid` or `saturated` | Allow warm-up, inspect wiring and supply, or address clipping; follow [calibration](../hw/hardware_docs/calibration/README.txt). |
 | Node 2 stays in local fallback | No token or unhealthy cloud connection means no heartbeat | Set the token privately and check CoreIOT connectivity. |
 | Pairing refuses approval | A hello is older than 90 seconds | Restore broker connectivity and wait for fresh hellos. |
+| `I2CScan` answers `Error` | No I2C pins in the stored settings | Send `Backlog Gpio11 640; Gpio12 608` in the Tasmota console. |
 | `0x38` found but no temperature | AHT2x driver missing or another driver claimed the address | Confirm the custom image and use `I2CDriver43 1`. |
 
 ## 15. Optional paths

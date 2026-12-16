@@ -18,10 +18,13 @@ BOARD #1 - SENSOR NODE (AM2301B on I2C, SEN0570 on ADC1)
 The SEN0570 is wired to Board #1 only. Keep it there and complete the physical
 acceptance checks before service.
 
-Function        Header label    GPIO (candidate)   Notes
+Function        Header label    GPIO               Notes
 --------------  --------------  -----------------  -----------------------------------
-I2C SDA         D? / SDA        GPIO11             AM2301B SDA. I2C address 0x38.
-I2C SCL         D? / SCL        GPIO12             AM2301B SCL.
+I2C SDA         D? / SDA        GPIO11 (verified)  AM2301B SDA. I2C address 0x38.
+                                                    Preset by the image (Tasmota
+                                                    component 640, I2C SDA1).
+I2C SCL         D? / SCL        GPIO12 (verified)  AM2301B SCL. Preset by the image
+                                                    (Tasmota component 608, I2C SCL1).
 Smoke analogue  A0              GPIO1              SEN0570 output. ADC1 only, and
                                                     the pin is compiled in with
                                                     FIRE_ADC_GPIO; never assign
@@ -29,6 +32,10 @@ Smoke analogue  A0              GPIO1              SEN0570 output. ADC1 only, an
 3V3             ?               3.3 V rail         Sensor VCC, 2.2-5.5 V part; use 3.3 V.
 GND             GND             GND                GND first, then VCC, then signals.
 
+VERIFIED 2026-12-16: GPIO11 = I2C SDA and GPIO12 = I2C SCL on Node 1. With
+  them assigned, I2CScan found 0x38 and Tasmota read temperature and humidity.
+  The firmware presets both pins through USER_BACKLOG in
+  hw/tasmota/user_config_override.h, applied when settings are created.
 TO VERIFY: header label that carries GPIO11 (Tasmota assignment: I2C SDA)
   Source: ______________________________________________
 TO VERIFY: header label that carries GPIO12 (Tasmota assignment: I2C SCL)
