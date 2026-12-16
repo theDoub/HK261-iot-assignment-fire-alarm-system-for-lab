@@ -1,68 +1,168 @@
-# HK261 IoT — Lab Fire Alarm System
+# Lab Fire Alarm System (HK261 IoT)
 
-Two YoloUNO ESP32-S3 boards monitor a lab. **Node 1 measures smoke, temperature and humidity. Node 2 controls the buzzer and red LED.** A Python gateway on the laptop connects the boards to a local dashboard and CoreIOT.
+A two-node ESP32-S3 fire and smoke alarm system with a local laptop gateway, real-time web dashboard, CoreIOT cloud integration, and optional mobile app.
 
-`main` implements this design. Hardware acceptance, sensor calibration and live CoreIOT verification are still open. **Do not flash this version onto the old wiring with the SEN0570 on Node 2.** Both boards enroll directly with their production firmware.
+- **Node 1 (Sensor Node)** reads temperature, humidity, and smoke, streams encrypted **ESP-NOW** snapshots directly to Node 2 every second, and publishes telemetry to the local MQTT broker over TLS.
+- **Node 2 (Actuator Node)** drives the alarm buzzer and red LED, responds to cloud/dashboard commands, hosts an on-device status page, and automatically falls back to a local smoke alarm if the gateway or cloud goes offline.
+- **Laptop Gateway** runs a local TLS Mosquitto broker, bridges both boards to **CoreIOT**, serves the **Local Web Dashboard** API, and manages ESP-NOW pairing.
 
-## How it works
+> **Note:** This is a course prototype, not a certified life-safety device. Default alarm thresholds (`40 °C`, `400 mV` smoke) are provisional and should be calibrated against your physical SEN0570 sensor before live demos.
 
-| Path | What travels over it |
-|---|---|
-| Node 1 → Node 2 · encrypted ESP-NOW | A snapshot every second. Node 2 uses fresh smoke readings for local decisions even when the laptop is offline. |
-| Node 1 → Mosquitto · MQTT TLS | `tele/lab_node1/SENSOR` about every five seconds, plus retained availability on `tele/lab_node1/LWT`. Smoke comes from `Fire.smoke` in mV or is unavailable with `Fire.smokeFault`. |
-| Node 2 ↔ Mosquitto · MQTT TLS | `lab/node2/state` reports outputs, mute, alarm state, `linkFault` and `sensorFault`, not smoke. Node 2 receives commands and gateway heartbeats and acknowledges commands. |
-| Gateway ↔ CoreIOT · MQTT TLS | `Fire_Sensor_Test` receives fresh readings and channel validity. `Fire_Actuator_Test` reports actuator state. CoreIOT evaluates alarm rules and sends control requests. |
+---
 
-Node 2 has no independent smoke sensor. A lost radio link and a failed sensor are different faults; neither means the room is safe. This is a course prototype, not a certified fire alarm.
+## Architecture
 
-See the [system design and acceptance checklist](firealarm-docs/HK261_IoT_System_Design_and_Plan.md) for the architecture, alarm behavior and course criteria.
+| Link | Protocol / Port | Purpose |
+|---|---|---|
+| **Node 1 → Node 2** | Encrypted ESP-NOW (2.4 GHz) | 1 s smoke snapshots so Node 2 can raise `LOCAL_ALARM` even when the laptop or Wi-Fi is down. |
+| **Node 1 → Mosquitto** | MQTT TLS (`8883`) | Publishes `tele/lab_node1/SENSOR` (~5 s) with temperature, humidity, and `Fire.smoke` (mV) or `Fire.smokeFault`, plus retained LWT on `tele/lab_node1/LWT`. |
+| **Node 2 ↔ Mosquitto** | MQTT TLS (`8883`) | Publishes `lab/node2/state`, `lab/node2/ack`, and retained `lab/node2/status`; subscribes to `lab/actuator/cmd` and `lab/gateway/heartbeat`. |
+| **Gateway ↔ CoreIOT** | MQTT TLS (`8883`, `v1/gateway/*`) | Syncs `Fire_Sensor_Test` telemetry, `Fire_Actuator_Test` state, attributes, and RPCs (`setAlarm`, `setBuzzer`). |
+| **Web Dashboard ↔ Gateway** | HTTP (`http://127.0.0.1:8000`) | Polls node state/health every 2 s; handles Acknowledge, Mute Buzzer, and ESP-NOW pairing. |
+| **Mobile App ↔ Backend** *(optional)* | HTTP (`http://<host>:8080/api`) | Spring Boot + PostgreSQL backend synced via the gateway's optional backend bridge. |
 
-## Quick start without boards
+---
 
-Use the simulator to exercise the broker, gateway and local dashboard. You do not need a CoreIOT account, Docker or the mobile app for this path. Use separate terminals, each starting at the repository root.
+## Hardware Pinout
 
-**Prerequisites:** Python 3.11+, Mosquitto 2.x with `mosquitto_passwd`, Bash, OpenSSL 3+, Node.js and npm.
+Both boards are **YoloUNO (ESP32-S3)**. Always power off boards before wiring and connect a common ground.
 
-### 1. Start the local broker
+### Node 1 — Sensor Node (`hw/tasmota/`)
+| Component | Signal    | GPIO | Notes |
+|---|------------- |---|---|
+| **AM2301B (AHT2x)** | I2C SDA / SCL| `GPIO11` / `GPIO12` | 3.3 V, I2C address `0x38` (preset on first boot) |
+| **SEN0570 Smoke Sensor** | Analog Out    | `GPIO1` (default) | 3.3 V only; configurable via `FIRE_ADC_GPIO` (`1`–`10`) |
 
-On a **new, simulation-only installation**, create the self-signed broker certificate and separate logins:
+### Node 2 — Actuator Node (`hw/firmware/`)
+| Component | Signal | GPIO | Config Constant |
+|---|---|---|---|
+| **MKE-M03 Buzzer** | SIG | `GPIO5` | `BUZZER_PIN` (`BUZZER_ACTIVE_HIGH = 1`) |
+| **Red Alarm LED** | SIG | `GPIO6` | `ALARM_LED_PIN` (active-high) |
+
+---
+
+## Repository Structure
+
+```text
+.
+├── deploy.sh               # Interactive all-in-one setup, build, flash, gateway & pairing CLI
+├── hw/
+│   ├── tasmota/            # Custom Tasmota v16.0.0 build kit & patches for Node 1
+│   ├── firmware/           # PlatformIO (Arduino/ESP32-S3) firmware & native tests for Node 2
+│   └── hardware_docs/      # BOM, pin mapping, wiring records, and calibration logs
+├── gateway/                # Python FastAPI gateway, Mosquitto TLS/ACL config, pairing & simulator
+├── fe/
+│   ├── fire-smoke-figma/   # Local LAN React + Vite web dashboard (port 5173)
+│   └── src/                # Optional React Native (Expo SDK 54) mobile app
+├── be/                     # Optional Spring Boot 3.4 + PostgreSQL backend (port 8080)
+├── CoreIOT/                # ThingsBoard/CoreIOT rule chain, dashboard JSON, and test scripts
+└── docs/                   # Detailed setup guide and Node 1 technical reference
+```
+
+---
+
+## Prerequisites
+
+- **OS:** macOS or Linux (for `deploy.sh` and local shell commands)
+- **Core tools:** Python **3.11+**, Mosquitto **2.x** (with `mosquitto_passwd`), OpenSSL **3+**, Bash, Git
+- **Frontend:** Node.js **18+** and `npm` (or `pnpm`)
+- **Firmware (for real boards):** PlatformIO (`pio`) and USB data cables for both YoloUNO boards
+- **Optional mobile backend:** Java **17**, Maven, Docker & Docker Compose, and Expo Go (**SDK 54**) on your phone
+
+---
+
+## Usage Instructions
+
+Choose the workflow that fits what you want to run:
+
+1. [Automated Setup with Real Boards (`./deploy.sh`)](#1-automated-setup-with-real-boards-recommended) — fastest way to build, flash, configure, start services, and pair both boards.
+2. [Quick Start Without Hardware (Simulator)](#2-quick-start-without-hardware-simulator) — test the broker, gateway, and web dashboard using simulated boards.
+3. [Manual Hardware Setup & Pairing](#3-manual-hardware-setup--pairing) — step-by-step manual control over each component.
+4. [Connect CoreIOT Cloud](#4-connect-coreiot-cloud) — enable cloud rules, history, dashboard, and Discord/platform notifications.
+5. [Run Optional Mobile App & Backend](#5-optional-mobile-app--spring-boot-backend) — run the Spring Boot API and Expo mobile app.
+
+---
+
+### 1. Automated Setup with Real Boards (Recommended)
+
+Connect to the internet first (for Python/npm/PlatformIO dependencies), then run from the repository root:
+
+```bash
+./deploy.sh
+```
+
+The interactive menu walks you through configuration prompts (GPIO, smoke threshold, hotspot SSID/password, optional CoreIOT token, dashboard token) and then runs the selected steps:
+
+```text
+ 1) Fresh all-in-one   rebuild, new TLS certificate, erase + flash + set up both boards, optional pairing
+ 2) Build firmware
+ 3) Deploy local gateway
+ 4) Flash and set up boards
+ 5) Pair boards
+ 6) Status
+ 7) Stop local gateway
+```
+
+You can also invoke steps directly from the command line or combine them:
+
+```bash
+./deploy.sh fresh          # Full clean setup from scratch
+./deploy.sh 2,4            # Rebuild firmware, then flash & provision both boards
+./deploy.sh gateway        # Start Mosquitto (8883), Gateway API (8000), and Web Dashboard (5173)
+./deploy.sh pair           # Run ESP-NOW pairing & confirmation
+./deploy.sh status         # Check running processes, ports, node health, and CoreIOT status
+./deploy.sh stop           # Stop background services started by deploy.sh
+```
+
+> **Notes:**
+> - Background service logs live in `gateway/.run/` (`mosquitto.log`, `gateway.log`, `dashboard.log`).
+> - Services do not auto-start on reboot; after restarting your laptop, reconnect to the hotspot and run `./deploy.sh gateway`.
+> - If your default `python3` is older than 3.11, run `PYTHON=python3.13 ./deploy.sh`.
+
+---
+
+### 2. Quick Start Without Hardware (Simulator)
+
+Run the broker, gateway, simulated boards, and local web dashboard in four terminals from the repository root (no CoreIOT account or hardware required).
+
+#### Step 1 — Generate TLS cert, create logins, and start Mosquitto
 
 ```bash
 bash gateway/create-tls.sh
 mosquitto_passwd -c gateway/mosquitto.passwd gateway
 mosquitto_passwd gateway/mosquitto.passwd simulator
 chmod 600 gateway/mosquitto.passwd
-```
-
-Skip certificate creation if already provisioned. **`mosquitto_passwd -c` overwrites the password file.** Omit `-c` when adding a user to an existing file. If you plan to connect boards, follow the [hotspot setup](gateway/README.md#broker-authentication-and-listener) before creating the certificate.
-
-Start Mosquitto from the repository root so it can resolve the password and ACL files:
-
-```bash
 mosquitto -c gateway/mosquitto.conf -v
 ```
 
-### 2. Start the Python gateway
+> Omit `-c` if `gateway/mosquitto.passwd` already exists, as `-c` overwrites the file.
+
+#### Step 2 — Start the Python Gateway
 
 ```bash
 cd gateway
-python -m venv .venv
+python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
 cp -n .env.example .env
 ```
 
-In `gateway/.env`, set `LOCAL_MQTT_USERNAME=gateway` and `LOCAL_MQTT_PASSWORD` to the gateway login's password. Leave `COREIOT_GATEWAY_TOKEN` empty for local-only use. Keep `ENABLE_BACKEND_BRIDGE=false` unless running the mobile integration.
+Edit `gateway/.env` and set:
+- `LOCAL_MQTT_USERNAME=gateway`
+- `LOCAL_MQTT_PASSWORD=<password you chose for gateway>`
+- Leave `COREIOT_GATEWAY_TOKEN` empty for local-only mode and `ENABLE_BACKEND_BRIDGE=false`.
+
+Start the gateway:
 
 ```bash
 python main.py
 ```
 
-Open [gateway health](http://127.0.0.1:8000/api/health). With no cloud token, CoreIOT stays offline and the gateway does not send cloud heartbeats.
+Verify it is running at `http://127.0.0.1:8000/api/health`.
 
-### 3. Simulate both boards
+#### Step 3 — Start the Board Simulator
 
-In a separate Bash terminal, enter the **simulator** password at the prompt. The simulator reads its environment, not `gateway/.env`.
+In a new terminal:
 
 ```bash
 cd gateway
@@ -72,9 +172,17 @@ export LOCAL_MQTT_PASSWORD
 python simulator.py --username simulator
 ```
 
-Check [gateway state](http://127.0.0.1:8000/api/state) for fresh readings. Simulation does not test ESP-NOW, physical outputs or local alarm timing. Stop the simulator and revoke its login before using real boards.
+To simulate an alarm condition immediately:
 
-### 4. Open the local dashboard
+```bash
+python simulator.py --username simulator --temp 47 --smoke 500
+```
+
+Check live state at `http://127.0.0.1:8000/api/state`. Stop the simulator and remove the `simulator` user from `gateway/mosquitto.passwd` before connecting real hardware.
+
+#### Step 4 — Start the Local Web Dashboard
+
+In a new terminal:
 
 ```bash
 cd fe/fire-smoke-figma
@@ -82,31 +190,82 @@ npm install
 npm run dev
 ```
 
-Open [localhost:5173](http://localhost:5173). In **Settings**, use `http://127.0.0.1:8000` as the API origin. If `GATEWAY_API_TOKEN` is configured, enter it in **X-Gateway-Token**. The dashboard polls every two seconds. **Ack** records acknowledgment; **Mute** requests that Node 2 silence the buzzer.
+Open `http://localhost:5173`. In **Settings**, confirm the API origin is `http://127.0.0.1:8000` (and enter **X-Gateway-Token** if you configured `GATEWAY_API_TOKEN` in `gateway/.env`).
 
-Keep the HTTP API on loopback unless another device needs access. For LAN access, use an isolated hotspot, set an API token and restrict the bind address and allowed origins. CORS is not authentication. See the [dashboard guide](fe/fire-smoke-figma/README.md) and [gateway API](gateway/README.md#local-http-api).
+---
 
-## Using real boards
+### 3. Manual Hardware Setup & Pairing
 
-Run `./deploy.sh` at the repository root and pick option 1 (fresh all-in-one) to rebuild both firmwares, issue a new broker certificate, erase, flash and set up both boards over USB, deploy the local gateway and optionally pair the boards. Single steps, `status` and `stop` are in the [Automated setup](docs/03-setup-guide.md#2a-automated-setup) section. Wiring, calibration, the CoreIOT rule chain and dashboard import, and the acceptance checklist stay manual.
+If you prefer not to use `./deploy.sh`, configure each stage manually:
 
-The manual path is the [end-to-end setup guide](docs/03-setup-guide.md):
+1. **Isolated 2.4 GHz Hotspot:** Create a private WPA2 2.4 GHz hotspot on a **fixed Wi-Fi channel (`1`–`13`)** and assign the laptop a stable IPv4 address (`<HOTSPOT_IP>`).
+2. **Broker TLS & Accounts:**
+   ```bash
+   bash gateway/create-tls.sh <HOTSPOT_IP>
+   mosquitto_passwd -c gateway/mosquitto.passwd gateway
+   mosquitto_passwd gateway/mosquitto.passwd node1
+   mosquitto_passwd gateway/mosquitto.passwd node2
+   mosquitto_passwd gateway/mosquitto.passwd monitor
+   chmod 600 gateway/mosquitto.passwd
+   mosquitto -c gateway/mosquitto.conf -v
+   ```
+3. **Build & Flash Node 1 (Sensor):**
+   ```bash
+   # Optional: prefix with FIRE_ADC_GPIO=<1..10> if not using GPIO1
+   ./hw/tasmota/build.sh
+   python3 -m esptool --chip esp32s3 --port <NODE1_PORT> write_flash 0x0 hw/tasmota/dist/tasmota32s3.factory.bin
+   ```
+4. **Build & Flash Node 2 (Actuator):**
+   Review `BUZZER_PIN`, `ALARM_LED_PIN`, `BUZZER_ACTIVE_HIGH`, and `LOCAL_SMOKE_THRESHOLD_MV` in [hw/firmware/include/config.h](hw/firmware/include/config.h), then flash:
+   ```bash
+   pio run -d hw/firmware -e yolo_uno -t upload --upload-port <NODE2_PORT>
+   ```
+5. **Provision Wi-Fi & MQTT (AP Setup):**
+   Each unprovisioned board opens a setup Wi-Fi network (`FireAlarm-Node1-xxxxxx` and `FireAlarm-Node2-xxxxxx`).
+   - **Assisted:** Run `python setup_boards.py` inside `gateway/` (with `.venv` active).
+   - **Manual:** Join each board's AP, open `http://192.168.4.1`, enter the hotspot SSID/password, `<HOTSPOT_IP>`, and the board's MQTT login (`node1` or `node2`), click **Save & Test Wi-Fi**, then click **Switch to Production**.
+   - To reconfigure later without reflashing, click **Reconfigure (AP mode)** on the board's web page or send `FireProvision` over USB serial.
+6. **Pair Boards over ESP-NOW:**
+   Ensure Mosquitto and `gateway/main.py` are running and both boards are in Production mode.
+   - **Via Dashboard:** Set `GATEWAY_API_TOKEN` in `gateway/.env`, save the same token in **Settings → X-Gateway-Token** at `http://localhost:5173`, verify both station MAC addresses in **Settings → ESP-NOW pairing**, enter the hotspot Wi-Fi channel (`1`–`13`), approve, and confirm after observing live frames on Node 2.
+   - **Via CLI** (from `gateway/` with `.venv` active):
+     ```bash
+     python pairing.py status
+     python pairing.py approve --channel <CHANNEL>
+     # Verify live encrypted frames arriving on Node 2, then confirm:
+     python pairing.py confirm
+     ```
+     Use `python pairing.py rotate --channel <CHANNEL>` when rotating keys or replacing a board.
 
-1. **Prepare the network.** Use a fixed 2.4 GHz channel and a stable laptop IPv4 address. Follow the [broker guide](gateway/README.md#broker-authentication-and-listener) to create the self-signed broker certificate and provision separate device logins. Use TLS on `8883` without certificate verification; never enable plaintext. Neither board needs a clock or a time source for MQTT.
-2. **Verify the hardware.** Check the [pin map](hw/hardware_docs/pin_mapping/README.txt) and [wiring](hw/hardware_docs/wiring_diagram/README.txt). The [custom Tasmota build](hw/tasmota/build.sh) samples smoke on GPIO1 (header A0) unless `FIRE_ADC_GPIO` names another free ADC1 pin. Follow the [Node 1 guide](docs/t01-tasmota-sensor-node.md) for the AM2301B, SEN0570 and provisioning.
-3. **Provision and pair.** Flash the custom Tasmota image on Node 1 and the [actuator](hw/firmware/README.md) on Node 2. Complete [AP setup](docs/03-setup-guide.md#10a-ap-setup-no-serial) on each, switch to Production, then [pair directly](gateway/README.md#esp-now-pairing) using `node1` and `node2`. The buzzer and LED are live during testing.
-4. **Calibrate and compare.** Power down before rewiring. Supply the SEN0570 with 3.3 V, allow at least five minutes of warm-up and record [measurements](hw/hardware_docs/calibration/README.txt). The 400 mV smoke threshold is provisional. Update [Node 2](hw/firmware/include/config.h) and the [cloud rule chain](CoreIOT/fire_alarm_detection.json) together. Validate the temperature threshold separately.
-5. **Verify before use.** Follow the [deployment checklist](firealarm-docs/HK261_IoT_System_Design_and_Plan.md#4-deployment-and-acceptance-checklist) to test radio delivery during broker loss, AP loss and cold boot, local alarms, recovery and rollback.
+---
 
-Record results in the [bench acceptance record](docs/t01-tasmota-sensor-node.md#10-bench-acceptance). Keep credentials, private keys, pairing payloads and board backups out of version control.
+### 4. Connect CoreIOT Cloud
 
-## Connect CoreIOT
+1. In CoreIOT, create a device with **Is gateway** enabled and copy its access token. Do **not** pre-create standalone devices named `Fire_Sensor_Test` or `Fire_Actuator_Test` — the gateway creates and binds them automatically on connect.
+2. Add the token to `gateway/.env`:
+   ```env
+   COREIOT_GATEWAY_TOKEN=<your-gateway-token>
+   ```
+   Restart the gateway (`./deploy.sh gateway` or `python main.py`).
+3. **Import Rule Chain:**
+   - Import [CoreIOT/fire_alarm_detection.json](CoreIOT/fire_alarm_detection.json) under **Rule chains**.
+   - In the existing **Root Rule Chain**, add a **Rule Chain** node pointing to `Fire Alarm Detection` and connect **Save Timeseries** (`Success`) → **Fire Alarm Detection**.
+   - *(Optional notifications)* Create the platform notification template/target and Discord webhook, then patch the rule chain offline before importing:
+     ```bash
+     python3 CoreIOT/configure_notifications.py \
+       --template-id <template-uuid> \
+       --target-id <target-uuid> \
+       --discord-webhook "<discord-webhook-url>"
+     ```
+4. **Import Dashboard:** Import [CoreIOT/lab_fire_alarm_system.json](CoreIOT/lab_fire_alarm_system.json) under **Dashboards**.
 
-Create a CoreIOT device with **Is gateway** enabled. Set `COREIOT_GATEWAY_TOKEN` privately in `gateway/.env` and restart the gateway. Follow the [CoreIOT guide](CoreIOT/README.md) to configure the dashboard, rule chain and notification target. Verify both child devices, one notification per incident, remote mute and recovery on the team's tenant. Keep simulated traffic off a live alarm tenant.
+---
 
-## Optional mobile integration
+### 5. Optional Mobile App & Spring Boot Backend
 
-The Spring Boot backend and Expo app are separate from the local dashboard. To run the backend with Maven and Docker Compose:
+The Spring Boot API (`be/`) and Expo mobile app (`fe/`) can run alongside the gateway to provide mobile alerts and timed device mutes.
+
+#### Start the Spring Boot Backend & PostgreSQL
 
 ```bash
 cd be
@@ -115,9 +274,25 @@ docker compose up -d
 docker compose ps
 ```
 
-Set `ENABLE_BACKEND_BRIDGE=true` and configure `BACKEND_URL`, `BACKEND_EMAIL`, `BACKEND_PASSWORD` and `BACKEND_DEVICE_ID` in `gateway/.env` using your own test account. Restart the gateway.
+The API listens on `http://localhost:8080/api`.
 
-From a separate terminal at the repository root:
+#### Enable the Gateway Backend Bridge
+
+In `gateway/.env`, set:
+
+```env
+ENABLE_BACKEND_BRIDGE=true
+BACKEND_URL=http://127.0.0.1:8080
+BACKEND_EMAIL=<registered-account-email>
+BACKEND_PASSWORD=<account-password>
+BACKEND_DEVICE_ID=<device-uuid>
+```
+
+Restart the gateway.
+
+#### Start the Expo Mobile App
+
+In a separate terminal:
 
 ```bash
 cd fe
@@ -125,4 +300,75 @@ npm install --legacy-peer-deps
 npx expo start --clear
 ```
 
-Follow the [mobile app configuration](fe/README.md#backend-api-url) to set `EXPO_PUBLIC_API_URL` if needed. A physical phone must use an address it can reach, not the laptop's `localhost`.
+Scan the QR code with **Expo Go (SDK 54)** on a phone connected to the same network. If the backend runs on another IP or behind a tunnel, specify it explicitly:
+
+```bash
+EXPO_PUBLIC_API_URL=http://<YOUR_LAPTOP_IP>:8080/api npx expo start --clear
+```
+
+---
+
+## Operating the System
+
+### Local Web Dashboard (`http://localhost:5173`)
+- Displays live readings from Node 1 (temperature, humidity, smoke in mV or fault state) and status from Node 2 (alarm state, buzzer, LED, mute latch, gateway heartbeat).
+- Readings are marked stale after 15 s without an update.
+- **Acknowledge** records operator acknowledgment on the gateway without changing outputs.
+- **Mute Buzzer** queues `setBuzzer(false)` to Node 2 and confirms the silenced state while keeping the red LED on.
+
+### Gateway HTTP API (`http://127.0.0.1:8000`)
+| Endpoint | Description |
+|---|---|
+| `GET /api/health` | Broker, CoreIOT, and node online summary |
+| `GET /api/state` | Latest sensor readings, actuator outputs, and acknowledgment info |
+| `GET /api/devices` | Child device online status and last-seen ages |
+| `POST /api/ack` | Acknowledge active alarm (`Content-Type: application/json`, body `{}`) |
+| `POST /api/mute` | Queue `setBuzzer(false)` on Node 2 (`Content-Type: application/json`, body `{}`) |
+| `GET /api/pairing`, `POST /api/pairing/{approve,rotate,confirm}` | ESP-NOW pairing endpoints (require `GATEWAY_API_TOKEN` in `X-Gateway-Token`) |
+
+### Node 2 On-Device Web UI (`http://<NODE2_IP>`)
+- Self-contained page on port `80` with live status, **Mute Buzzer**, **2 s Self-Test**, and **Reconfigure (AP mode)**.
+- JSON API endpoints: `GET /api/status`, `POST /api/mute`, `POST /api/test`, `POST /api/setup` (all POSTs require `Content-Type: application/json`).
+
+---
+
+## Sensor Calibration
+
+1. Remove the SEN0570 protective film, power at **3.3 V**, and warm up for at least **5 minutes**.
+2. Record the steady clean-air baseline `B` (mV) over 2+ minutes, then expose the sensor to a safe test source (e.g., 70° alcohol vapor or match smoke) and record peak `P` (mV).
+3. Compute `SMOKE_THRESHOLD = round(B + 0.6 × (P − B))` (keeping at least 100 mV margin above baseline noise).
+4. Update **both** `LOCAL_SMOKE_THRESHOLD_MV` in [hw/firmware/include/config.h](hw/firmware/include/config.h) (and reflash Node 2) and `SMOKE_THRESHOLD` in [CoreIOT/fire_alarm_detection.json](CoreIOT/fire_alarm_detection.json) (and re-import into CoreIOT).
+
+---
+
+## Running Tests
+
+```bash
+# Gateway unit & integration tests (in-memory transport, no broker needed)
+cd gateway && source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+python -m pytest -q
+
+# Node 2 firmware native unit tests (no hardware needed)
+pio test -d hw/firmware -e native
+
+# Local Web Dashboard unit tests
+cd fe/fire-smoke-figma && npm test
+
+# CoreIOT rule chain & dashboard offline verification
+node CoreIOT/test_detection.js
+node CoreIOT/test_dashboard.js
+```
+
+---
+
+## Further Documentation
+
+- [End-to-End Setup Guide](docs/03-setup-guide.md) — full hardware bring-up, provisioning, and acceptance workflow
+- [Node 1 (Tasmota Sensor Node) Guide](docs/t01-tasmota-sensor-node.md) — Tasmota build kit, I2C/ADC configuration, and diagnostics
+- [Node 2 (Actuator Firmware) Reference](hw/firmware/README.md) — RTOS tasks, MQTT/HTTP contracts, local fallback rules, and `FireProvision` protocol
+- [Gateway Reference](gateway/README.md) — environment variables, Mosquitto TLS/ACL details, and ESP-NOW pairing runbook
+- [CoreIOT Guide](CoreIOT/README.md) — rule chain logic, simulators, and notification setup
+- [Local Dashboard Guide](fe/fire-smoke-figma/README.md) — UI behavior and verification
+- [Mobile App Guide](fe/README.md) — Expo configuration, API endpoints, and troubleshooting
+- [System Design & Acceptance Plan](firealarm-docs/HK261_IoT_System_Design_and_Plan.md)

@@ -59,6 +59,10 @@ export FIRE_SETUP_HEADER="$KIT_DIR/fire-setup.h"
 PIO_BIN="$(command -v pio || true)"
 [ -n "$PIO_BIN" ] || PIO_BIN="$HOME/.platformio/penv/bin/pio"
 [ -x "$PIO_BIN" ] || die "PlatformIO not found on PATH or at ~/.platformio/penv/bin/pio"
+# A venv whose base Python was uninstalled still has an executable pio script,
+# so run it to catch a dead interpreter before the build starts.
+"$PIO_BIN" --version >/dev/null 2>&1 ||
+  die "$PIO_BIN does not run; recreate PlatformIO's venv: python3 -m venv --clear ~/.platformio/penv && ~/.platformio/penv/bin/pip install platformio"
 
 verify_checkout() {
   local head
