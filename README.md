@@ -88,6 +88,8 @@ Keep the HTTP API on loopback unless another device needs access. For LAN access
 
 ## Using real boards
 
+Follow the [end-to-end setup guide](docs/03-setup-guide.md) for the complete real-board demo.
+
 1. **Prepare the network.** Use a fixed 2.4 GHz channel and a stable laptop IPv4 address. Follow the [broker guide](gateway/README.md#broker-authentication-and-listener) to create the self-signed broker certificate and provision separate device logins. Use TLS on `8883` without certificate verification; never enable plaintext. Neither board needs a clock or a time source for MQTT.
 2. **Verify the hardware.** Check the [pin map](hw/hardware_docs/pin_mapping/README.txt) and [wiring](hw/hardware_docs/wiring_diagram/README.txt). The [custom Tasmota build](hw/tasmota/build.sh) requires a verified free ADC1 pin for `FIRE_ADC_GPIO`. Follow the [Node 1 guide](docs/t01-tasmota-sensor-node.md) for the AM2301B, SEN0570 and provisioning.
 3. **Prove radio delivery first.** On an isolated bench, pair `node1` with the [bench receiver](hw/tasmota/bench/receiver/README.md) using `bench_node2` and the [gateway pairing tool](gateway/pairing.py). The bench image does not drive the buzzer or LEDs. Verify delivery during broker loss, AP loss and cold boot before moving the sensor.

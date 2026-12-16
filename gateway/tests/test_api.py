@@ -5,6 +5,7 @@ from dataclasses import replace
 
 from fastapi.testclient import TestClient
 
+import desired_state
 from api import create_app
 from conftest import Harness
 
@@ -43,6 +44,21 @@ def test_token_is_enforced_and_local_mute_supersedes_cloud_rpc(fake_mqtt, config
         assert gateway.commands[-1] == {"id": result.json()["cmdId"], "method": "setBuzzer", "params": False}
         assert gateway.replies == {1: {"success": False, "error": "Superseded by a newer command"}}
     assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": True, "revision": 0}
+
+
+def test_mute_succeeds_in_memory_when_state_file_cannot_be_written(gateway, monkeypatch, caplog):
+    gateway.alarm(1)
+
+    def fail(*args, **kwargs):
+        raise OSError("simulated state write failure")
+
+    monkeypatch.setattr(desired_state, "NamedTemporaryFile", fail)
+    with _http(gateway) as http:
+        result = http.post("/api/mute", json={})
+        assert result.status_code == 200
+        assert result.json()["queued"] is True
+    assert gateway.service.state.desired_outputs() == (False, True, True)
+    assert "Could not persist gateway state" in caplog.text
 
 
 def test_alarm_endpoint_is_removed(gateway):

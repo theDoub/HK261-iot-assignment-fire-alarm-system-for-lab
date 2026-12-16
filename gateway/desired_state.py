@@ -45,8 +45,13 @@ class DesiredAlarm:
             return cls()
 
     def save(self, path: Path, **changes: Any) -> DesiredAlarm:
-        """Atomically write this state with ``changes`` applied and return the persisted result."""
+        """Atomically write this state with ``changes`` applied and return the new state.
+
+        If the write fails the error is logged and the new state is still returned, so live alarm
+        handling continues; the file then keeps the previous persisted state.
+        """
         persisted = replace(self, **changes)
+        temporary: Path | None = None
         try:
             with NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
                                     prefix=f"{path.name}.", suffix=".tmp", delete=False) as stream:
