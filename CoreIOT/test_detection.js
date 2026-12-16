@@ -272,6 +272,19 @@ for (const name of ['abnormalCount', 'normalCount', 'fireStatus', 'lastSampleTs'
   );
 }
 
+for (const first of [{ smoke: 2189 }, { smokeFault: 'saturated' }]) {
+  const engine = new RuleEngine();
+  const clipped = { smokeFault: 'saturated' };
+  assert.equal(episode(engine, [first, clipped]).status, 'WARNING');
+  const alarm = feed(engine, { ...clipped, temperature: 27.9 }, BASE_TS + 2 * STEP_MS);
+  assert.equal(alarm.status, 'FIRE_ALARM');
+  assert.equal(alarm.triggerSmoke, true);
+  assert.equal(lastRpc(engine).params.buzzerStatus, true);
+  const low = { smoke: 100 };
+  assert.equal(episode(engine, [low, low, clipped, low, low], BASE_TS + 3 * STEP_MS).status, 'FIRE_ALARM');
+  assert.equal(feed(engine, low, BASE_TS + 8 * STEP_MS).status, 'NORMAL');
+}
+
 /* ------------------------------------------------------- repeated high run */
 
 {

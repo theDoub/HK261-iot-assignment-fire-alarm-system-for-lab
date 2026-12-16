@@ -94,7 +94,7 @@ Copy [include/secrets.example.h](include/secrets.example.h) to `include/secrets.
 - **Smoke debounce:** Every 5 s (`CYCLE_INTERVAL_MS`), Node 2 evaluates the latest fresh ESP-NOW smoke reading from Node 1:
   - `smoke >= LOCAL_SMOKE_THRESHOLD_MV` increments `highCount` (and resets `normalCount`).
   - `smoke < LOCAL_SMOKE_THRESHOLD_MV` increments `normalCount` (and resets `highCount`).
-  - Missing peer frames (`> 5 s`, sets `linkFault: true`) or Node 1 smoke faults (`warming`, `invalid`, `saturated`, sets `sensorFault`) reset both counters; missing data never raises or clears a local alarm.
+  - `saturated` means the ADC clipped. It counts as high smoke and interrupts recovery, while `sensorFault` still reports the clipping. Missing peer frames (5 s), `warming`, and `invalid` reset both counters without raising or clearing an alarm.
 - **Local fallback (`LOCAL_ALARM`):** When the gateway is offline (`!gatewayOnline`) and `highCount >= 3`, Node 2 activates `LOCAL_ALARM` and clears any previous mute latch so a new offline episode always sounds. If 3 high cycles were already counted before heartbeats stop, the buzzer sounds within **15–16 s** of the last heartbeat. Three consecutive normal cycles clear `LOCAL_ALARM`.
 - **Outputs:**
   - `buzzerStatus = (cloudBuzzer || localAlarm) && !muted`

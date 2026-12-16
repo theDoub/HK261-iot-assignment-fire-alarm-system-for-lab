@@ -66,7 +66,7 @@ Widgets display `UNKNOWN` when data has never arrived, so missing telemetry is n
 ## 2. Detection & Recovery Rules
 
 - **Thresholds (provisional):** `TEMP_THRESHOLD = 40` (°C) and `SMOKE_THRESHOLD = 400` (mV). Update `SMOKE_THRESHOLD` in `Calculate Alarm State` together with `LOCAL_SMOKE_THRESHOLD_MV` in [../hw/firmware/include/config.h](../hw/firmware/include/config.h) after bench calibration of the SEN0570.
-- **Partial-channel resilience:** Telemetry records are accepted with `temperature`, `smoke >= 0`, or both; a positive `dismissedRevision` record from the gateway is also accepted. Faulted/stale channels are omitted by the gateway, and `smoke < 0` is treated defensively as missing evidence (neither smoke nor clean air).
+- **Partial-channel resilience:** Accept `temperature`, `smoke >= 0`, `smokeFault: "saturated"`, or a positive `dismissedRevision`. Saturation counts as high smoke even without temperature and resets recovery. Negative smoke, warming, invalid and stale readings do not count as smoke or clean air.
 - **Debounce & cadence:** One sample is evaluated per 5 s slot (`4`–`7 s` step via `sampleTs`).
   - **Activation:** 3 consecutive abnormal samples transition `NORMAL → WARNING → FIRE_ALARM`, create one Critical alarm, trigger notifications once, and send `setAlarm({buzzerStatus: true, ledStatus: true, revision})`. A normal sample or missed tick (`>= 10 s`) during `WARNING` resets back to `NORMAL`.
   - **Recovery:** 3 consecutive normal samples covering every channel that triggered the episode (`triggerTemp` / `triggerSmoke`) clear `FIRE_ALARM → NORMAL` and send `setAlarm({buzzerStatus: false, ledStatus: false, revision})`. A cadence gap restarts recovery without clearing an active alarm.

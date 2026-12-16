@@ -40,7 +40,8 @@ bool PeerSmoke::accept(const rx::Frame& frame, uint32_t generation, uint32_t arr
   const bool gap = !session_.peerLive(arrivalMs);
   bool freshAht = false;
   if (session_.accept(frame, arrivalMs, &freshAht) != rx::Reject::None) return false;
-  if (gap || boots != session_.counters().boots || !frame.hasSmoke) interrupt();
+  const bool saturated = frame.fault == rx::SmokeFault::Saturated;
+  if (gap || boots != session_.counters().boots || (!frame.hasSmoke && !saturated)) interrupt();
   health_ = {false, frame.fault};
   pendingMv_ = frame.hasSmoke ? frame.smokeMv : -1;
   if (ahtNew) *ahtNew = freshAht;
@@ -54,7 +55,7 @@ void PeerSmoke::tick(uint32_t nowMs) {
   if (elapsed >= cycleMs_) {
     if (elapsed / cycleMs_ > 1) alarm_.interruptSmoke();
     lastCycleMs_ = nowMs;
-    alarm_.onSmokeCycle(pendingMv_, nowMs);
+    alarm_.onSmokeCycle(pendingMv_, nowMs, health_.sensorFault == rx::SmokeFault::Saturated);
     pendingMv_ = -1;
   }
   alarm_.refreshGateway(nowMs);

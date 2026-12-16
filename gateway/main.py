@@ -127,6 +127,16 @@ class GatewayService:
             cmd_id, sent = self._send("setBuzzer", False)
         return {"queued": sent, "cmdId": cmd_id, "method": "setBuzzer", "params": False}
 
+    def unmute(self) -> dict[str, object] | None:
+        with self._lock:
+            params = self.state.unmute_params(self._clock())
+            if params is None:
+                return None
+            cmd_id, sent = self._send("setAlarm", params)
+            if sent and params["buzzerStatus"]:
+                self.state.apply_cloud_command("setBuzzer", True)
+            return {"queued": sent, "cmdId": cmd_id, "method": "setAlarm", "params": params}
+
     def _publish_dismissal(self, revision: int | None = None) -> None:
         revision = self.state.outstanding_dismissal() if revision is None else revision
         if revision:
@@ -266,7 +276,8 @@ class GatewayService:
             now = self._clock()
             if now >= self._next_heartbeat:
                 self._next_heartbeat = now + self.config.heartbeat_interval_sec
-                if self.state.cloud_is_alive(now):
+                # A cloud still replaying a dismissed alarm cannot detect a new episode.
+                if self.state.cloud_is_alive(now) and not self.state.outstanding_dismissal():
                     self.local.publish_heartbeat()
 
             telemetry_due = now >= self._next_telemetry
@@ -313,7 +324,7 @@ def main() -> None:
     load_dotenv()
     config = GatewayConfig.from_env()
     service = GatewayService(config)
-    app = create_app(service.state, config, service.mute, service.dismiss, service.pairing)
+    app = create_app(service.state, config, service.mute, service.unmute, service.dismiss, service.pairing)
     service.start()
     try:
         uvicorn.run(app, host=config.api_host, port=config.api_port, log_level="info")

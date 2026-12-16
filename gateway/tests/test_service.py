@@ -34,7 +34,20 @@ def test_telemetry_coalesces_new_samples_without_repeating_temperature(gateway):
     ]
 
 
-@pytest.mark.parametrize("fault", ["warming", "invalid", "saturated"])
+def test_saturation_reaches_detection_without_a_fake_voltage_or_temperature(gateway):
+    gateway.sensor(2189, temp=None)
+    gateway.sensor("saturated", temp=None)
+    gateway.tick(5)
+    assert gateway.sensor_records == [{"smokeFault": "saturated"}]
+    assert gateway.sensor_attributes[-1] == {"tempValid": False, "smokeValid": False}
+    gateway.tick(10)
+    assert gateway.sensor_records == [{"smokeFault": "saturated"}]
+    gateway.sensor("saturated", temp=27.9)
+    gateway.tick(15)
+    assert gateway.sensor_records[-1] == {"temperature": 27.9, "humidity": 55.0, "smokeFault": "saturated"}
+
+
+@pytest.mark.parametrize("fault", ["warming", "invalid"])
 def test_fault_cancels_pending_smoke_but_preserves_aht(gateway, fault):
     gateway.sensor(450)
     gateway.sensor(fault)
@@ -486,6 +499,24 @@ def test_repeat_with_differing_observation_reconciles_the_mute(gateway):
     gateway.rpc(3, "setAlarm", params)
     assert gateway.replies[3]["pending"] is True
     assert gateway.commands[-1]["params"] == {"buzzerStatus": True, "ledStatus": True, "muted": True}
+
+
+def test_unresolved_dismissal_allows_local_fallback_until_new_revision(gateway):
+    on = {"buzzerStatus": True, "ledStatus": True, "revision": 100}
+    gateway.rpc(1, "setAlarm", on)
+    gateway.tick(0)
+    gateway.service.dismiss()
+    for tick in (5, 10, 15, 20):
+        gateway.rpc(tick, "setAlarm", on)
+        gateway.sensor(2189, temp=27.9)
+        gateway.tick(tick)
+        assert gateway.replies[tick]["dismissed"] is True
+        assert gateway.sensor_records[-1]["smoke"] == 2189
+    assert len(gateway.local.bodies(TOPIC_GATEWAY_HEARTBEAT)) == 1
+
+    gateway.rpc(21, "setAlarm", dict(on, buzzerStatus=False, ledStatus=False, revision=101))
+    gateway.tick(25)
+    assert len(gateway.local.bodies(TOPIC_GATEWAY_HEARTBEAT)) == 2
 
 
 def test_dismiss_rpc_repeat_and_new_episode(gateway):

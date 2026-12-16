@@ -1,5 +1,5 @@
 import { Link, useParams } from 'react-router';
-import { ArrowLeft, AlertTriangle, Eye, BellOff, Flame, Info, Loader2 } from 'lucide-react';
+import { ArrowLeft, AlertTriangle, Eye, BellOff, Flame, Info, Bell, Loader2 } from 'lucide-react';
 import { formatSmoke, formatTime, incidentAlarmActive, physicalAlarm, useSession } from '../session';
 
 export default function AlertDetailScreen() {
@@ -95,14 +95,14 @@ export default function AlertDetailScreen() {
             </button>
           )}
 
-          {alarmActive && (
+          {snapshot?.node2.online && physicalAlarm(snapshot) && (
             <button
               onClick={() => void mute()}
               disabled={anyPending}
               className="w-full bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 text-white py-3.5 rounded-xl font-medium shadow-sm hover:shadow-md transition-all transform active:scale-95 flex items-center justify-center gap-2"
             >
-              {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <BellOff className="w-5 h-5" />}
-              Mute Buzzer
+              {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : snapshot?.node2.muted ? <Bell className="w-5 h-5" /> : <BellOff className="w-5 h-5" />}
+              {snapshot?.node2.muted ? 'Unmute Buzzer' : 'Mute Buzzer'}
             </button>
           )}
 
@@ -124,7 +124,7 @@ export default function AlertDetailScreen() {
           {muteState.error && <p className="text-sm text-red-600 px-1">{muteState.error}</p>}
           {dismissState.error && <p className="text-sm text-red-600 px-1">{dismissState.error}</p>}
           {ackState.confirmedAt && <p className="text-sm text-green-700 px-1">Acknowledged at {formatTime(ackState.confirmedAt)}.</p>}
-          {muteState.confirmedAt && <p className="text-sm text-green-700 px-1">Buzzer silenced, confirmed by the board at {formatTime(muteState.confirmedAt)}.</p>}
+          {muteState.confirmedAt && <p className="text-sm text-green-700 px-1">Buzzer change confirmed by the board ({formatTime(muteState.confirmedAt)}).</p>}
           {dismissState.confirmedAt && <p className="text-sm text-green-700 px-1">Alarm dismissed and detection re-armed ({formatTime(dismissState.confirmedAt)}).</p>}
 
           <Link

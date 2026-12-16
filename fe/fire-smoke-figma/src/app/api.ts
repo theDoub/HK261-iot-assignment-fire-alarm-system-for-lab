@@ -122,6 +122,10 @@ export function muteBuzzer(): Promise<CommandResult> {
   return call('/api/mute', 'POST', 10000);
 }
 
+export function unmuteBuzzer(): Promise<CommandResult> {
+  return call('/api/unmute', 'POST', 10000);
+}
+
 export function dismissAlarm(): Promise<CommandResult> {
   return call('/api/dismiss', 'POST', 10000);
 }

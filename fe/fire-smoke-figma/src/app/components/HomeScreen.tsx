@@ -60,7 +60,7 @@ export default function HomeScreen() {
   const unavailable = snapshot?.node1.smoke == null || snapshot.node1.temperature == null
     || devices.some(d => d.readiness !== 'fresh');
   const anyPending = ackState.pending || muteState.pending || dismissState.pending;
-  const canMute = alarmActive && !anyPending;
+  const canMute = !!snapshot?.node2.online && physicalAlarm(snapshot) && !anyPending;
   const canAck = alarmActive && !anyPending;
   const canDismiss = !!snapshot?.node2.online && physicalAlarm(snapshot) && !anyPending;
 
@@ -151,8 +151,8 @@ export default function HomeScreen() {
                 disabled={!canMute}
                 className="px-1 py-3 rounded-xl font-medium text-xs bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition flex flex-col items-center justify-center gap-1"
               >
-                {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <BellOff className="w-5 h-5" />}
-                Mute Buzzer
+                {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : snapshot?.node2.muted ? <Bell className="w-5 h-5" /> : <BellOff className="w-5 h-5" />}
+                {snapshot?.node2.muted ? 'Unmute Buzzer' : 'Mute Buzzer'}
               </button>
               <button
                 onClick={() => void dismiss()}
@@ -167,7 +167,7 @@ export default function HomeScreen() {
             {ackState.error && <p className="text-sm text-red-600 mt-3">{ackState.error}</p>}
             {muteState.error && <p className="text-sm text-red-600 mt-3">{muteState.error}</p>}
             {dismissState.error && <p className="text-sm text-red-600 mt-3">{dismissState.error}</p>}
-            {muteState.confirmedAt && <p className="text-sm text-green-700 mt-3">Actuator reported a silenced buzzer ({formatTime(muteState.confirmedAt)}).</p>}
+            {muteState.confirmedAt && <p className="text-sm text-green-700 mt-3">Buzzer change confirmed by the board ({formatTime(muteState.confirmedAt)}).</p>}
             {ackState.confirmedAt && <p className="text-sm text-green-700 mt-3">Acknowledged by the gateway ({formatTime(ackState.confirmedAt)}).</p>}
             {dismissState.confirmedAt && <p className="text-sm text-green-700 mt-3">Alarm dismissed and detection re-armed ({formatTime(dismissState.confirmedAt)}).</p>}
             {snapshot.acknowledged && snapshot.ackAgoSec != null && (

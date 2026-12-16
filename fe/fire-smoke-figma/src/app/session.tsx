@@ -1,10 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { acknowledge, dismissAlarm, fetchDevices, fetchState, muteBuzzer, type CommandResult, type GatewaySnapshot } from './api';
+import { acknowledge, dismissAlarm, fetchDevices, fetchState, muteBuzzer, unmuteBuzzer, type CommandResult, type GatewaySnapshot } from './api';
 import {
   IDLE_ACTION,
   deriveAlerts,
   physicalAlarm,
   mutedConfirmed,
+  unmutedConfirmed,
   dismissConfirmed,
   toDevices,
   type ActionState,
@@ -71,7 +72,6 @@ export function GatewaySession({ children }: { children: ReactNode }) {
       setAckState(s => (s.confirmedAt ? { ...s, confirmedAt: null } : s));
       setMuteState(s => (s.confirmedAt ? { ...s, confirmedAt: null } : s));
     } else {
-      if (next.node2.buzzerStatus) setMuteState(s => (s.confirmedAt ? { ...s, confirmedAt: null } : s));
       // A dismissal describes the NORMAL state, so it goes stale when a new physical alarm appears.
       setDismissState(s => (s.confirmedAt ? { ...s, confirmedAt: null } : s));
     }
@@ -171,8 +171,10 @@ export function GatewaySession({ children }: { children: ReactNode }) {
   }, [refreshState]);
 
   const mute = useCallback(
-    () => runActuatorCommand(muteBuzzer, mutedConfirmed, 'Actuator did not report a silenced buzzer', setMuteState),
-    [runActuatorCommand],
+    () => snapshot?.node2.muted
+      ? runActuatorCommand(unmuteBuzzer, unmutedConfirmed, 'Actuator did not confirm sound was restored', setMuteState)
+      : runActuatorCommand(muteBuzzer, mutedConfirmed, 'Actuator did not report a silenced buzzer', setMuteState),
+    [runActuatorCommand, snapshot?.node2.muted],
   );
 
   const dismiss = useCallback(

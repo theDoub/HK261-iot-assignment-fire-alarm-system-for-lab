@@ -19,6 +19,7 @@ def create_app(
     state: GatewayState,
     config: GatewayConfig,
     mute: Callable[[], dict[str, object]],
+    unmute: Callable[[], dict[str, object] | None],
     dismiss: Callable[[], dict[str, object]],
     pairing: Pairing,
 ) -> FastAPI:
@@ -107,6 +108,13 @@ def create_app(
     @app.post("/api/mute")
     def mute_buzzer(body: dict) -> dict[str, object]:
         return mute()
+
+    @app.post("/api/unmute")
+    def unmute_buzzer(body: dict):
+        result = unmute()
+        if result is None:
+            return JSONResponse(status_code=409, content={"detail": "No confirmed muted alarm to unmute"})
+        return result
 
     @app.post("/api/dismiss")
     def dismiss_alarm(body: dict) -> dict[str, object]:

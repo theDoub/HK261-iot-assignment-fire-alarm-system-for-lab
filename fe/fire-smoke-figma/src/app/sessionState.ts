@@ -99,6 +99,10 @@ export function mutedConfirmed(snapshot: GatewaySnapshot | null, issuedAt: numbe
   return freshAfterCommand(snapshot, issuedAt, receivedAt) && !snapshot!.node2.buzzerStatus;
 }
 
+export function unmutedConfirmed(snapshot: GatewaySnapshot | null, issuedAt: number, receivedAt: number): boolean {
+  return freshAfterCommand(snapshot, issuedAt, receivedAt) && snapshot!.node2.buzzerStatus && !snapshot!.node2.muted;
+}
+
 export function dismissConfirmed(snapshot: GatewaySnapshot | null, issuedAt: number, receivedAt: number): boolean {
   return freshAfterCommand(snapshot, issuedAt, receivedAt) && !physicalAlarm(snapshot);
 }

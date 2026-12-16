@@ -44,8 +44,8 @@ class AlarmLogic {
 
   // An interrupted stream breaks both evidence streaks without clearing any active alarm.
   void interruptSmoke();
-  // Feeds one 5 s decision window. A negative value means that no fresh reading was available.
-  void onSmokeCycle(int smokeMv, uint32_t nowMs);
+  // Saturation is high evidence without a measurable voltage. Other missing readings break the run.
+  void onSmokeCycle(int smokeMv, uint32_t nowMs, bool saturated = false);
 
   // Re-evaluates gateway liveness at nowMs and raises revision() when the state changed. Call
   // it on every loop pass, before anything reads gatewayOnline(). When the gateway goes stale

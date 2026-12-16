@@ -141,13 +141,13 @@ void AlarmLogic::interruptSmoke() {
   normalCount_ = 0;
 }
 
-void AlarmLogic::onSmokeCycle(int smokeMv, uint32_t nowMs) {
+void AlarmLogic::onSmokeCycle(int smokeMv, uint32_t nowMs, bool saturated) {
   const uint8_t before = key();
   online_ = heartbeatFresh(nowMs);
-  if (smokeMv < 0) {
+  if (!saturated && smokeMv < 0) {
     interruptSmoke();
   } else {
-    if (smokeMv >= cfg_.localThresholdMv) {
+    if (saturated || smokeMv >= cfg_.localThresholdMv) {
       if (highCount_ < cfg_.requiredCycles) highCount_++;
       normalCount_ = 0;
     } else {

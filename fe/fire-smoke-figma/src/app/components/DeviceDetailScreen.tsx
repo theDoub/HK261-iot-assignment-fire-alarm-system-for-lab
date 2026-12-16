@@ -1,5 +1,5 @@
 import { Link, useParams } from 'react-router';
-import { ArrowLeft, MapPin, Wifi, WifiOff, AlertTriangle, BellOff, Flame, Droplets, Thermometer, Volume2, Sun, Check, Loader2, Wind } from 'lucide-react';
+import { ArrowLeft, MapPin, Wifi, WifiOff, AlertTriangle, Bell, BellOff, Flame, Droplets, Thermometer, Volume2, Sun, Check, Loader2, Wind } from 'lucide-react';
 import { STALE_AFTER_SEC } from '../api';
 import { formatAge, formatSmoke, formatTime, incidentAlarmActive, physicalAlarm, useSession } from '../session';
 
@@ -123,11 +123,11 @@ export default function DeviceDetailScreen() {
               </button>
               <button
                 onClick={() => void mute()}
-                disabled={!alarmActive || anyPending}
+                disabled={!canDismiss}
                 className="px-1 py-3 rounded-xl font-medium text-xs bg-orange-500 hover:bg-orange-600 active:bg-orange-700 disabled:opacity-50 disabled:cursor-not-allowed text-white transition-all transform active:scale-95 flex flex-col items-center justify-center gap-1"
               >
-                {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : <BellOff className="w-5 h-5" />}
-                Mute Buzzer
+                {muteState.pending ? <Loader2 className="w-5 h-5 animate-spin" /> : snapshot?.node2.muted ? <Bell className="w-5 h-5" /> : <BellOff className="w-5 h-5" />}
+                {snapshot?.node2.muted ? 'Unmute Buzzer' : 'Mute Buzzer'}
               </button>
               <button
                 onClick={() => void dismiss()}
@@ -142,11 +142,11 @@ export default function DeviceDetailScreen() {
             {ackState.error && <p className="text-sm text-red-600 mt-3">{ackState.error}</p>}
             {muteState.error && <p className="text-sm text-red-600 mt-3">{muteState.error}</p>}
             {dismissState.error && <p className="text-sm text-red-600 mt-3">{dismissState.error}</p>}
-            {muteState.confirmedAt && <p className="text-sm text-green-700 mt-3">Buzzer silenced and confirmed by the board ({formatTime(muteState.confirmedAt)}).</p>}
+            {muteState.confirmedAt && <p className="text-sm text-green-700 mt-3">Buzzer change confirmed by the board ({formatTime(muteState.confirmedAt)}).</p>}
             {ackState.confirmedAt && <p className="text-sm text-green-700 mt-3">Acknowledged ({formatTime(ackState.confirmedAt)}); outputs are unchanged.</p>}
             {dismissState.confirmedAt && <p className="text-sm text-green-700 mt-3">Alarm dismissed and detection re-armed ({formatTime(dismissState.confirmedAt)}).</p>}
             <p className="text-xs text-gray-500 mt-3">
-              Mute is confirmed only when YoloUNO #2 reports <span className="font-medium">buzzerStatus=false</span>; LED stays on while the alarm is active.
+              Changing the buzzer leaves the alarm and LED active.
             </p>
           </div>
         )}

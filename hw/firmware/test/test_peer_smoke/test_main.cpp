@@ -118,6 +118,36 @@ void test_a_fault_between_windows_cannot_hide_behind_recovery() {
   TEST_ASSERT_EQUAL(FireStatus::Normal, r.alarm.fireStatus());
 }
 
+void test_saturation_counts_as_high_and_stops_recovery() {
+  Rig r;
+  auto clipped = [&]() {
+    auto frame = r.frame(-1);
+    frame.fault = rx::SmokeFault::Saturated;
+    for (uint32_t offset : {2500u, 4999u}) {
+      frame.seq = ++r.seq;
+      const auto at = r.edge + offset;
+      TEST_ASSERT_TRUE(r.smoke.accept(frame, kGeneration, at, at));
+    }
+    r.edge += kWindowMs;
+    r.smoke.tick(r.edge);
+  };
+  r.window(2189);
+  clipped();
+  TEST_ASSERT_FALSE(r.alarm.outputs().buzzer);
+  clipped();
+  r.smoke.tick(15001);
+  TEST_ASSERT_EQUAL(rx::SmokeFault::Saturated, r.smoke.health().sensorFault);
+  TEST_ASSERT_TRUE(r.alarm.outputs().buzzer && r.alarm.outputs().led);
+  r.window(kLow);
+  r.window(kLow);
+  clipped();
+  r.window(kLow);
+  r.window(kLow);
+  TEST_ASSERT_TRUE(r.alarm.outputs().buzzer);
+  r.window(kLow);
+  TEST_ASSERT_EQUAL(FireStatus::Normal, r.alarm.fireStatus());
+}
+
 void test_fault_frames_keep_contact_replays_and_stale_queue_do_not() {
   Rig r;
   auto frame = r.frame(-1);
@@ -238,6 +268,7 @@ int main() {
   RUN_TEST(test_healthy_peer_raises_local_alarm_at_heartbeat_boundary);
   RUN_TEST(test_exact_peer_timeout_discards_highs_even_with_recovery_before_decision);
   RUN_TEST(test_a_fault_between_windows_cannot_hide_behind_recovery);
+  RUN_TEST(test_saturation_counts_as_high_and_stops_recovery);
   RUN_TEST(test_fault_frames_keep_contact_replays_and_stale_queue_do_not);
   RUN_TEST(test_silence_does_not_clear_alarm_or_undo_mute_on_gateway_return);
   RUN_TEST(test_sender_reboot_restarts_evidence_and_rejects_the_retired_boot);

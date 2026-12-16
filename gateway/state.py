@@ -97,7 +97,7 @@ class GatewayState:
             self._node1_online = True
             self._last_node1_at = now
             self._reading = reading
-            self._new_smoke = reading.smoke is not None
+            self._new_smoke = reading.smoke is not None or reading.smoke_fault == "saturated"
             stamp = reading.aht_ms
             if stamp is None:
                 self._aht = None
@@ -205,6 +205,17 @@ class GatewayState:
         with self._lock:
             return is_valid_revision(revision) and revision <= self._desired.dismissed_revision
 
+    def unmute_params(self, now: float) -> dict[str, bool] | None:
+        with self._lock:
+            board = self._node2_state
+            if not (board and board.muted and self._node2_online and self._node2_is_fresh(now)):
+                return None
+            if board.fire_status != "LOCAL_ALARM" and not (board.fire_status == "FIRE_ALARM" and self._desired.active):
+                return None
+            # A local-only episode must not latch cloud outputs after smoke clears.
+            _, led = self._desired.alarm or (False, False)
+            return {"buzzerStatus": self._desired.active, "ledStatus": led, "muted": False}
+
     def apply_local_mute(self) -> None:
         """Mute a fully active alarm, keeping its LED intent."""
         with self._lock:
@@ -267,7 +278,10 @@ class GatewayState:
                 values["temperature"] = aht.temperature
                 values["humidity"] = aht.humidity
             if self._new_smoke and reading is not None:
-                values["smoke"] = reading.smoke
+                if reading.smoke_fault == "saturated":
+                    values["smokeFault"] = "saturated"
+                else:
+                    values["smoke"] = reading.smoke
             self._new_temp = self._new_smoke = False
             if values:
                 values["sampleTs"] = sample_ts

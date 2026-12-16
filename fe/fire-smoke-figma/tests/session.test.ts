@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { incidentAlarmActive, mutedConfirmed, dismissConfirmed, physicalAlarm, deriveAlerts, formatSmoke, formatAge, formatTime } from '../src/app/sessionState';
+import { incidentAlarmActive, mutedConfirmed, unmutedConfirmed, dismissConfirmed, physicalAlarm, deriveAlerts, formatSmoke, formatAge, formatTime } from '../src/app/sessionState';
 
 const base = {
   coreiotConnected: true,
@@ -38,6 +38,14 @@ test('acknowledging hides the live alarm but the outputs are still physically on
   assert.equal(physicalAlarm(acknowledged), true);
 });
 
+test('unmute needs fresh proof of sound, not just a cleared mute flag', () => {
+  const confirmed = (changes: object) => unmutedConfirmed(snap({ buzzerStatus: true, ...changes }), 100000, 102000);
+  assert.equal(confirmed({}), true);
+  assert.equal(confirmed({ muted: true }), false);
+  assert.equal(confirmed({ buzzerStatus: false }), false);
+  assert.equal(confirmed({ online: false }), false);
+  assert.equal(confirmed({ lastSeenAgoSec: 3 }), false);
+});
 test('mute needs a fresh online report newer than the command', () => {
   const issued = 100_000;
   const received = 102_000;

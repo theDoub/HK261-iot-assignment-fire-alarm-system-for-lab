@@ -13,7 +13,8 @@ from pairing import PREFIX, Pairing, journal, status
 
 def _http(gateway, pairing=None):
     service = gateway.service
-    return TestClient(create_app(service.state, service.config, service.mute, service.dismiss, pairing or service.pairing))
+    return TestClient(create_app(service.state, service.config, service.mute, service.unmute,
+                                 service.dismiss, pairing or service.pairing))
 
 
 def _hello(i, generation=0, **changes):
@@ -31,7 +32,8 @@ def _pairing_http(tmp_path, config, token="fixture-token"):
     pairing = Pairing(tmp_path / "private")
     gateway = Harness(replace(config, api_token=token))
     return gateway, pairing, TestClient(
-        create_app(gateway.service.state, gateway.service.config, gateway.service.mute, gateway.service.dismiss, pairing))
+        create_app(gateway.service.state, gateway.service.config, gateway.service.mute,
+                   gateway.service.unmute, gateway.service.dismiss, pairing))
 
 
 def test_health_tracks_local_mqtt_connection(gateway):
@@ -251,6 +253,7 @@ def test_token_is_enforced_and_local_mute_supersedes_cloud_rpc(fake_mqtt, config
     gateway.alarm(1)
     with _http(gateway) as http:
         assert http.post("/api/mute", json={}).status_code == 401
+        assert http.post("/api/unmute", json={}).status_code == 401
         assert http.post("/api/ack", json={}, headers={"X-Gateway-Token": "bad"}).status_code == 401
         assert http.get("/api/state").status_code == 200
         assert len(gateway.commands) == 1
@@ -263,6 +266,34 @@ def test_token_is_enforced_and_local_mute_supersedes_cloud_rpc(fake_mqtt, config
         assert gateway.commands[-1] == {"id": result.json()["cmdId"], "method": "setBuzzer", "params": False}
         assert gateway.replies == {1: {"success": False, "error": "Superseded by a newer command"}}
     assert json.loads(config.state_file.read_text()) == {"alarm": [True, True], "muted": True, "revision": 0, "dismissedRevision": 0}
+
+
+def test_unmute_preserves_alarm_and_rejects_stale_or_inactive_reports(gateway):
+    with _http(gateway) as http:
+        gateway.node2()
+        assert http.post("/api/unmute", json={}).status_code == 409
+        gateway.alarm(1)
+        gateway.node2(True, True)
+        http.post("/api/mute", json={})
+        gateway.node2(False, True, muted=True)
+        gateway.now = 60
+        assert http.post("/api/unmute", json={}).status_code == 409
+        gateway.node2(False, True, muted=True)
+        assert http.post("/api/unmute", json={}).json()["queued"]
+        assert gateway.commands[-1]["params"] == {"buzzerStatus": True, "ledStatus": True, "muted": False}
+        assert gateway.service.state.desired_outputs() == (True, True, False)
+        gateway.node2(True, True)
+        assert http.post("/api/unmute", json={}).status_code == 409
+
+
+def test_unmute_local_alarm_does_not_latch_cloud_outputs(gateway):
+    gateway.node2(False, True, muted=True, status="LOCAL_ALARM")
+    with _http(gateway) as http:
+        assert http.post("/api/unmute", json={}).json()["queued"]
+        assert gateway.commands[-1]["method"] == "setAlarm"
+        assert gateway.commands[-1]["params"] == {"buzzerStatus": False, "ledStatus": False, "muted": False}
+        gateway.node2()
+        assert not http.get("/api/state").json()["alarmActive"]
 
 
 def test_mute_succeeds_in_memory_when_state_file_cannot_be_written(gateway, monkeypatch, caplog):
