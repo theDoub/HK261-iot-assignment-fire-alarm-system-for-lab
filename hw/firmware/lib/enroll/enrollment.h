@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <string.h>
 
-// Enrollment messages and nonvolatile pair records for the node2 bench receiver. Arduino-free so the
+// Enrollment messages and nonvolatile pair records for the node2 actuator. Arduino-free so the
 // native tests cover every rejection, replay and interrupted-rotation case. The wire contract is the
 // frozen Phase 1.5 one: lab/pair/v1/node2/{hello,ack,config}, compact JSON, QoS 0, keys only in
 // config, never in hello or ack.

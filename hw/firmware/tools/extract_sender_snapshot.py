@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 
 Import("env")  # provided by SCons
 
-patch = Path(env.subst("$PROJECT_DIR")).parents[1] / "patches" / "firealarm-node.patch"
+patch = Path(env.subst("$PROJECT_DIR")).parent / "tasmota" / "patches" / "firealarm-node.patch"
 source = "tasmota/tasmota_xx2c_global/fire-snapshot.h"
 include_dir = Path(env.subst("$BUILD_DIR")) / "sender"
 include_dir.mkdir(parents=True, exist_ok=True)

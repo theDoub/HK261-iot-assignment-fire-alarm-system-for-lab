@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <string.h>
 
+#include <records.h>
+
 #include "alarm_logic.h"
 #include "config.h"
 #include "hardware_io.h"
@@ -285,13 +287,28 @@ void onPairInstalled(uint32_t generation) {
   wakeSafetyTask();
 }
 
+// Writes one sanitized rx record as a single nonblocking serial write, so serial backpressure cannot
+// stall the radio loop and other task logs cannot split the line.
+void emitRxRecord(const rx::Frame& frame, uint32_t arrivalMs, uint32_t gapMs, bool ahtNew) {
+  char line[512];
+  if (!rx::formatRxRecord(frame, arrivalMs, gapMs, ahtNew, line, sizeof line)) return;
+  const size_t len = strlen(line);
+  if (len + 1 >= sizeof line) return;
+  line[len] = '\n';
+  Serial.write(reinterpret_cast<const uint8_t*>(line), len + 1);
+}
+
 void onPeerFrame(const rx::Frame& frame, uint32_t generation, uint32_t arrivalMs) {
   bool accepted;
+  bool ahtNew = false;
+  uint32_t gapMs = 0;
   {
     StateLock lock;
-    accepted = peerSmoke.accept(frame, generation, arrivalMs, millis());
+    accepted = peerSmoke.accept(frame, generation, arrivalMs, millis(), &ahtNew, &gapMs);
   }
-  if (accepted) wakeSafetyTask();
+  if (!accepted) return;
+  wakeSafetyTask();
+  emitRxRecord(frame, arrivalMs, gapMs, ahtNew);
 }
 
 // Applies one MQTT command under the lock and writes its ack, empty when it did not fit. Reports
@@ -707,6 +724,8 @@ void mqttTask(void*) {
 
 void setup() {
   Serial.begin(SERIAL_BAUD);
+  // Serial is diagnostic only; backpressure from a missing or slow host must never block a task.
+  Serial.setTxTimeoutMs(0);
   provisionBegin();
   setupMode = provisionIsSetupMode();
 
@@ -783,7 +802,31 @@ void setup() {
                 provisionConfig().host, BROKER_TLS_PORT, __DATE__, __TIME__);
 }
 
+// Cumulative counts survive lost USB lines. Snapshot under the lock, print outside it.
+void reportPeerStats() {
+  static uint32_t last = 0;
+  if (millis() - last < 10000) return;
+  uint32_t accepted, firstAt, gaps, age;
+  {
+    StateLock lock;
+    last = millis();
+    const auto& session = peerSmoke.session();
+    const auto& counts = session.counters();
+    accepted = counts.accepted;
+    firstAt = counts.firstAt;
+    gaps = counts.gaps;
+    age = session.peerAgeMs(last);
+  }
+  Serial.printf("{\"ev\":\"stats\",\"at\":%lu,\"firstAt\":%lu,\"peerAgeMs\":%lu,"
+                "\"n\":{\"accepted\":%lu,\"gaps\":%lu}}\n",
+                (unsigned long)last, (unsigned long)firstAt, (unsigned long)age,
+                (unsigned long)accepted, (unsigned long)gaps);
+}
+
 void loop() {
-  if (!setupMode) peerPoll();
+  if (!setupMode) {
+    peerPoll();
+    reportPeerStats();
+  }
   vTaskDelay(pdMS_TO_TICKS(NETWORK_POLL_INTERVAL_MS));
 }

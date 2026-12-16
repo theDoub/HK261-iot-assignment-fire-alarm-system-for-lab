@@ -23,10 +23,12 @@ class PeerSmoke {
       : alarm_(alarm), cycleMs_(cycleMs), lastCycleMs_(bootMs) {}
 
   void install(uint32_t generation);
-  bool accept(const rx::Frame& frame, uint32_t generation, uint32_t arrivalMs, uint32_t nowMs);
+  bool accept(const rx::Frame& frame, uint32_t generation, uint32_t arrivalMs, uint32_t nowMs,
+              bool* ahtNew = nullptr, uint32_t* gapMs = nullptr);
   void tick(uint32_t nowMs);
   uint32_t nextDeadlineIn(uint32_t nowMs) const;
   PeerHealth health() const { return health_; }
+  const rx::PeerSession& session() const { return session_; }
 
  private:
   void interrupt();

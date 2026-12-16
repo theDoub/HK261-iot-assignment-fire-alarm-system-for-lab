@@ -60,6 +60,8 @@ Reject PeerSession::accept(const Frame& f, uint32_t arrivalMs, bool* ahtNew) {
     if (ahtNew) *ahtNew = true;
   }
 
+  if (!peerSeen_) c_.firstAt = arrivalMs;
+  else if (!peerLive(arrivalMs)) ++c_.gaps;
   ++c_.accepted;
   peerSeen_ = true;
   lastAcceptMs_ = arrivalMs;

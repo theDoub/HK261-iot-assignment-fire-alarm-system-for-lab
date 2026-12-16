@@ -25,12 +25,10 @@ topic read cmnd/lab_node1/#
 topic read cmnd/tasmotas/#
 topic read cmnd/lab_node1_fb/#
 
-user bench_node2
+user node2
 topic write lab/pair/v1/node2/hello
 topic write lab/pair/v1/node2/ack
 topic read lab/pair/v1/node2/config
-
-user node2
 topic write lab/node2/#
 topic read lab/actuator/cmd
 topic read lab/gateway/heartbeat

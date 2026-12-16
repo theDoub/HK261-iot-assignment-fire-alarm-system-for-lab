@@ -6,11 +6,11 @@
 
 namespace rx {
 
-// A frame older than this ends contact on the bench: the sender publishes every second, so a live
+// A frame older than this ends contact with the peer: the sender publishes every second, so a live
 // peer shows up well inside one timeout.
 constexpr uint32_t kPeerTimeoutMs = 5000;
 
-// True only for material the bench can use: a unicast six-byte peer MAC, two non-zero 16-byte keys
+// True only for material the receiver can use: a unicast six-byte peer MAC, two non-zero 16-byte keys
 // that differ from each other. Lengths are checked here as well as at compile time, so any caller
 // fails closed instead of registering a zero-padded key or falling back to plaintext or broadcast.
 bool keysUsable(const uint8_t* peerMac, size_t macLen, const uint8_t* pmk, size_t pmkLen,
@@ -18,6 +18,8 @@ bool keysUsable(const uint8_t* peerMac, size_t macLen, const uint8_t* pmk, size_
 
 struct RxCounters {
   uint32_t accepted = 0;
+  uint32_t firstAt = 0;
+  uint32_t gaps = 0;        // completed inter-frame gaps at least kPeerTimeoutMs long
   uint32_t boots = 0;       // distinct boots accepted
   uint32_t ahtUpdates = 0;  // accepted frames whose ahtMs was newer than the last one
   uint32_t rejects[(size_t)Reject::Count] = {};

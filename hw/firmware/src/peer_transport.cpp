@@ -31,7 +31,7 @@ constexpr uint32_t kMaxAttemptMs = 30000;
 constexpr uint32_t kFirstRadioRetryMs = 1000;
 constexpr uint32_t kMaxRadioRetryMs = 30000;
 
-// Same journal, installed marker and readback rules as the bench receiver. The MQTT task is the
+// Same journal, installed marker and readback rules as the receiver library. The MQTT task is the
 // only writer after setup; the Arduino loop copies active material without waiting for flash I/O.
 struct PairStorage {
   nvs_handle_t handle;
@@ -235,7 +235,8 @@ void ensureRadio(const enroll::Record& active, uint32_t now) {
     registeredGeneration.store(active.generation);
     portEXIT_CRITICAL(&radioLock);
     radioRetryMs = kFirstRadioRetryMs;
-    Serial.printf("pair: radio ready, generation %lu\n", (unsigned long)active.generation);
+    Serial.printf("pair: radio ready, generation %lu at %lu ms\n",
+                  (unsigned long)active.generation, (unsigned long)millis());
   } else {
     esp_now_deinit();
     nextRadioTry = now + radioRetryMs;

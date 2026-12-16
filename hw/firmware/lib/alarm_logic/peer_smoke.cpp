@@ -29,16 +29,22 @@ void PeerSmoke::expire(uint32_t nowMs) {
 }
 
 bool PeerSmoke::accept(const rx::Frame& frame, uint32_t generation, uint32_t arrivalMs,
-                       uint32_t nowMs) {
+                       uint32_t nowMs, bool* ahtNew, uint32_t* gapMs) {
+  if (ahtNew) *ahtNew = false;
+  if (gapMs) *gapMs = 0;
   if (!generation || generation != generation_ || nowMs - arrivalMs >= rx::kPeerTimeoutMs) {
     return false;
   }
   const auto boots = session_.counters().boots;
+  const uint32_t ageMs = session_.peerAgeMs(arrivalMs);
   const bool gap = !session_.peerLive(arrivalMs);
-  if (session_.accept(frame, arrivalMs) != rx::Reject::None) return false;
+  bool freshAht = false;
+  if (session_.accept(frame, arrivalMs, &freshAht) != rx::Reject::None) return false;
   if (gap || boots != session_.counters().boots || !frame.hasSmoke) interrupt();
   health_ = {false, frame.fault};
   pendingMv_ = frame.hasSmoke ? frame.smokeMv : -1;
+  if (ahtNew) *ahtNew = freshAht;
+  if (gapMs) *gapMs = ageMs;
   return true;
 }
 

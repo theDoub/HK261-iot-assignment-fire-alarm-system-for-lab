@@ -43,6 +43,32 @@ struct Rig {
   uint32_t seq = 0;
 };
 
+void test_delivery_evidence_ignores_duplicates_and_repeated_conversions() {
+  Rig r;
+  auto frame = r.frame(kLow);
+  frame.hasAht = true;
+  frame.ahtMs = 42;
+  bool fresh = false;
+  uint32_t gap = 0;
+  TEST_ASSERT_TRUE(r.smoke.accept(frame, kGeneration, 100, 100, &fresh, &gap));
+  TEST_ASSERT_TRUE(fresh);
+  TEST_ASSERT_EQUAL_UINT32(0, gap);
+  TEST_ASSERT_FALSE(r.smoke.accept(frame, kGeneration, 600, 600, &fresh, &gap));
+  ++frame.seq;
+  TEST_ASSERT_TRUE(r.smoke.accept(frame, kGeneration, 1100, 1100, &fresh, &gap));
+  TEST_ASSERT_FALSE(fresh);
+  TEST_ASSERT_EQUAL_UINT32(1000, gap);
+  ++frame.seq;
+  TEST_ASSERT_TRUE(r.smoke.accept(frame, kGeneration, 6100, 6100));
+  const auto& counts = r.smoke.session().counters();
+  TEST_ASSERT_EQUAL_UINT32(100, counts.firstAt);
+  TEST_ASSERT_EQUAL_UINT32(3, counts.accepted);
+  TEST_ASSERT_EQUAL_UINT32(1, counts.gaps);
+  r.smoke.install(kGeneration + 1);
+  TEST_ASSERT_EQUAL_UINT32(0, counts.accepted);
+  TEST_ASSERT_EQUAL_UINT32(0, counts.gaps);
+}
+
 void test_healthy_peer_raises_local_alarm_at_heartbeat_boundary() {
   Rig r;
   r.window(kHigh);
@@ -206,6 +232,7 @@ void test_multiple_frames_in_one_window_are_only_one_decision_across_wrap() {
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(test_delivery_evidence_ignores_duplicates_and_repeated_conversions);
   RUN_TEST(test_healthy_peer_raises_local_alarm_at_heartbeat_boundary);
   RUN_TEST(test_exact_peer_timeout_discards_highs_even_with_recovery_before_decision);
   RUN_TEST(test_a_fault_between_windows_cannot_hide_behind_recovery);

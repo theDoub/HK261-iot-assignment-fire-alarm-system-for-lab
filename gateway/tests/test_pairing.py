@@ -136,8 +136,7 @@ def test_approval_and_transport_boundaries(root, gateway, caplog):
 
 
 @pytest.mark.skipif(os.getenv('PAIRING_DOCKER_TEST') != '1', reason='requires disposable Docker Mosquitto')
-@pytest.mark.parametrize('receiver', ['bench_node2', 'node2'])
-def test_tls_pairing_acls(tmp_path, receiver):
+def test_tls_pairing_acls(tmp_path):
     """Exercise actual broker delivery, not just SUBACK (which may allow a wildcard)."""
     def run(*args):
         return subprocess.check_output(args, text=True, stderr=subprocess.PIPE).strip()
@@ -149,32 +148,18 @@ def test_tls_pairing_acls(tmp_path, receiver):
         shutil.copyfile(src / name, d / name)
     with ExitStack() as stack:
         stack.callback(shutil.rmtree, d)
-        if receiver == 'node2':
-            # Rehearse the exclusive grant move on the disposable copy only.
-            acl = d / 'mosquitto.acl'
-            bench = ('user bench_node2\n'
-                     'topic write lab/pair/v1/node2/hello\n'
-                     'topic write lab/pair/v1/node2/ack\n'
-                     'topic read lab/pair/v1/node2/config\n')
-            original = acl.read_text()
-            assert original.count(bench + '\nuser node2\n') == 1
-            acl.write_text(original.replace(bench + '\nuser node2\n', bench.replace('bench_node2', 'node2')))
-
         cid = run('docker', 'run', '-d', '--rm', '-p', '127.0.0.1::8883', '--entrypoint',
                   'tail', 'eclipse-mosquitto:2.0', '-f', '/dev/null')
         stack.callback(run, 'docker', 'rm', '-f', cid)
         ip = run('docker', 'inspect', '--format', '{{.NetworkSettings.Networks.bridge.IPAddress}}', cid)
         port = int(run('docker', 'port', cid, '8883').split(':')[-1])
         run('bash', d / 'create-tls.sh', ip)
-        users = {u: secrets.token_hex(16) for u in ('gateway', 'node1', 'bench_node2', 'node2', 'monitor', 'simulator')}
+        users = {u: secrets.token_hex(16) for u in ('gateway', 'node1', 'node2', 'monitor', 'simulator')}
         password_file = d / 'mosquitto.passwd'
         password_file.write_text(''.join(f'{k}:{v}\n' for k, v in users.items()))
         password_file.chmod(0o600)
         run('docker', 'cp', d, cid + ':/tmp/gateway')
         run('docker', 'exec', cid, 'sh', '-ec', 'cd /tmp/gateway; mosquitto_passwd -U mosquitto.passwd; chown -R mosquitto:mosquitto .')
-        if receiver == 'node2':
-            run('docker', 'exec', '-u', 'mosquitto', cid, 'mosquitto_passwd', '-D',
-                '/tmp/gateway/mosquitto.passwd', 'bench_node2')
         broker = subprocess.Popen(['docker', 'exec', '-u', 'mosquitto', '-w', '/tmp', cid,
                                    'mosquitto', '-c', 'gateway/mosquitto.conf'], stderr=subprocess.PIPE, text=True)
         stack.callback(broker.wait, timeout=5)
@@ -200,7 +185,8 @@ def test_tls_pairing_acls(tmp_path, receiver):
         assert denied.get(timeout=3) in (134, 135)
 
         clients, received = {}, {user: [] for user in users}
-        for user, password in users.items():
+        # An old receiver login must not be accepted by a fresh deployment.
+        for user, password in {**users, 'bench_node2': secrets.token_hex(16)}.items():
             client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, protocol=mqtt.MQTTv5)
             client.tls_set(cert_reqs=ssl.CERT_NONE)
             client.tls_insecure_set(True)
@@ -214,7 +200,7 @@ def test_tls_pairing_acls(tmp_path, receiver):
             client.loop_start()
             stack.callback(client.loop_stop)
             stack.callback(client.disconnect)
-            if receiver == 'node2' and user == 'bench_node2':
+            if user not in users:
                 assert connected.get(timeout=3) in (134, 135)  # Bad login or not authorized.
                 continue
             assert connected.get(timeout=3) == 0
@@ -222,9 +208,9 @@ def test_tls_pairing_acls(tmp_path, receiver):
             client.subscribe('lab/#', qos=1)
             ready.get(timeout=3)
         expected = {user: [] for user in users}
-        for role, device in [('node1', 'node1'), ('node2', receiver)]:
+        for device in ('node1', 'node2'):
             for operation in ('hello', 'ack', 'config'):
-                topic = f'{PREFIX}{role}/{operation}'
+                topic = f'{PREFIX}{device}/{operation}'
                 writer, reader = ('gateway', device) if operation == 'config' else (device, 'gateway')
                 expected[reader].append(topic)
                 for user, client in clients.items():
