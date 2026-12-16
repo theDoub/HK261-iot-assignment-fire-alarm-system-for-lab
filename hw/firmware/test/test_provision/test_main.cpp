@@ -2,10 +2,12 @@
 
 // src/provision.h shadows lib/provision/provision.h on the include path; test the pure library.
 #include "../../lib/provision/provision.h"
+#include "../../lib/provision/serial_line.h"
 
 #include <string.h>
 
 #include <string>
+#include <utility>
 
 #include <unity.h>
 
@@ -263,6 +265,128 @@ void test_setup_status_json_rejects_short_buffer() {
   TEST_ASSERT_EQUAL_STRING("", small);
 }
 
+void feedLine(provision::SerialLine& line, const std::string& input) {
+  for (char byte : input) TEST_ASSERT_FALSE(line.push(byte));
+  TEST_ASSERT_TRUE(line.push('\n'));
+}
+
+void test_serial_query_and_settings_in_one_read() {
+  using provision::SerialCommand;
+  provision::SerialLine line;
+  provision::Config cfg;
+  char reason[64];
+  char reply[96];
+  const std::string batch = std::string("FireProvision\r\nFireProvision ") + kValidJson + "\n";
+  size_t received = 0;
+  for (char byte : batch) {
+    if (!line.push(byte)) continue;
+    if (received++ == 0) {
+      TEST_ASSERT_TRUE(provision::parseSerialCommand(line, cfg, reason, sizeof reason) ==
+                       SerialCommand::Query);
+      provision::serialReply("node2", reply, sizeof reply);
+      TEST_ASSERT_EQUAL_STRING("{\"FireProvision\":\"node2\"}", reply);
+    } else {
+      TEST_ASSERT_TRUE(provision::parseSerialCommand(line, cfg, reason, sizeof reason) ==
+                       SerialCommand::Settings);
+      TEST_ASSERT_EQUAL_STRING("LabHotspot", cfg.ssid);
+      provision::serialReply("ok", reply, sizeof reply);
+      TEST_ASSERT_EQUAL_STRING("{\"FireProvision\":\"ok\"}", reply);
+    }
+    line.wipe();
+    TEST_ASSERT_EQUAL_UINT32(0, line.size());
+    TEST_ASSERT_EQUAL_STRING("", line.data());
+  }
+  TEST_ASSERT_EQUAL_UINT32(2, received);
+}
+
+void test_serial_discards_overlong_line_and_recovers() {
+  using provision::SerialCommand;
+  provision::SerialLine line;
+  provision::Config cfg;
+  char reason[64];
+  std::string limit = std::string("FireProvision ") + kValidJson;
+  limit.resize(provision::SerialLine::kLimit, ' ');
+  feedLine(line, limit);
+  TEST_ASSERT_EQUAL_UINT32(800, line.size());
+  TEST_ASSERT_TRUE(provision::parseSerialCommand(line, cfg, reason, sizeof reason) ==
+                   SerialCommand::Settings);
+  line.wipe();
+  for (char byte : limit + " \n") TEST_ASSERT_FALSE(line.push(byte));
+  TEST_ASSERT_EQUAL_UINT32(0, line.size());
+  feedLine(line, "FireProvision");
+  TEST_ASSERT_TRUE(provision::parseSerialCommand(line, cfg, reason, sizeof reason) ==
+                   SerialCommand::Query);
+}
+
+void test_serial_ignores_unrelated_lines() {
+  provision::SerialLine line;
+  provision::Config cfg;
+  char reason[64];
+  for (const char* text : {"", "status", "FireProvisionExtra"}) {
+    feedLine(line, text);
+    TEST_ASSERT_TRUE(provision::parseSerialCommand(line, cfg, reason, sizeof reason) ==
+                     provision::SerialCommand::Unrelated);
+    line.wipe();
+  }
+}
+
+void test_serial_decodes_unicode_escapes() {
+  provision::SerialLine line;
+  provision::Config cfg;
+  char reason[64];
+  feedLine(line, "FireProvision " + jsonWith("Lab\\u00e9", "", "broker", "node2", "test"));
+  TEST_ASSERT_TRUE(provision::parseSerialCommand(line, cfg, reason, sizeof reason) ==
+                   provision::SerialCommand::Settings);
+  TEST_ASSERT_EQUAL_STRING("Lab\xc3\xa9", cfg.ssid);
+}
+
+void test_serial_errors_reply_with_only_fixed_reasons() {
+  provision::SerialLine line;
+  provision::Config cfg;
+  char reason[64];
+  char reply[96];
+  const std::pair<std::string, const char*> cases[] = {
+      {"", "invalid JSON"},
+      {"?", "invalid JSON"},
+      {"bad-value-marker", "invalid JSON"},
+      {"{}", "missing ssid"},
+      {"{\"ssid\":\"x\"}", "missing wpass"},
+      {"{\"ssid\":\"x\",\"wpass\":\"\"}", "missing host"},
+      {"{\"ssid\":\"x\",\"wpass\":\"\",\"host\":\"x\"}", "missing user"},
+      {"{\"ssid\":\"x\",\"wpass\":\"\",\"host\":\"x\",\"user\":\"x\"}", "missing mpass"},
+      {jsonWith("", "", "broker", "node2", "test"), "ssid must be 1-32 chars"},
+      {jsonWith("Lab", "short", "broker", "node2", "test"),
+       "wifi password must be empty or 8-63 chars"},
+      {jsonWith("Lab", "", "", "node2", "test"), "host must be 1-63 chars"},
+      {jsonWith("Lab", "", "some host", "node2", "test"), "host must not contain whitespace"},
+      {jsonWith("Lab", "", "broker", "", "test"), "username must be 1-32 chars"},
+      {jsonWith("Lab", "", "broker", "node2", ""), "mqtt password must be 1-64 chars"},
+  };
+  for (const auto& item : cases) {
+    feedLine(line, "FireProvision " + item.first);
+    TEST_ASSERT_TRUE(provision::parseSerialCommand(line, cfg, reason, sizeof reason) ==
+                     provision::SerialCommand::Invalid);
+    provision::serialReply(reason, reply, sizeof reply);
+    const std::string expected = std::string("{\"FireProvision\":\"") + item.second + "\"}";
+    TEST_ASSERT_EQUAL_STRING(expected.c_str(), reply);
+    line.wipe();
+  }
+
+  const char* fields[] = {"ssid", "wpass", "host", "user", "mpass"};
+  for (const char* field : fields) {
+    std::string json = kValidJson;
+    const size_t start = json.find(':', json.find(field)) + 1;
+    json.replace(start, json.find('"', start + 1) - start + 1, "7");
+    feedLine(line, "FireProvision " + json);
+    TEST_ASSERT_TRUE(provision::parseSerialCommand(line, cfg, reason, sizeof reason) ==
+                     provision::SerialCommand::Invalid);
+    provision::serialReply(reason, reply, sizeof reply);
+    const std::string expected = std::string("{\"FireProvision\":\"invalid ") + field + "\"}";
+    TEST_ASSERT_EQUAL_STRING(expected.c_str(), reply);
+    line.wipe();
+  }
+}
+
 }  // namespace
 
 void test_failed_test_reboot_stays_in_setup_until_activation() {
@@ -311,5 +435,10 @@ int main(int, char**) {
   RUN_TEST(test_ap_suffix_formats_last_three_bytes);
   RUN_TEST(test_setup_status_json_exact);
   RUN_TEST(test_setup_status_json_rejects_short_buffer);
+  RUN_TEST(test_serial_query_and_settings_in_one_read);
+  RUN_TEST(test_serial_discards_overlong_line_and_recovers);
+  RUN_TEST(test_serial_ignores_unrelated_lines);
+  RUN_TEST(test_serial_decodes_unicode_escapes);
+  RUN_TEST(test_serial_errors_reply_with_only_fixed_reasons);
   return UNITY_END();
 }

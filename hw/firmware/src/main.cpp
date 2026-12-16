@@ -23,6 +23,7 @@
 #include "peer_smoke.h"
 #include "peer_transport.h"
 #include "provision.h"
+#include "serial_line.h"
 #include "setup_page.h"
 #include "setup_wifi.h"
 #include "web_page.h"
@@ -35,7 +36,7 @@ constexpr unsigned long SERIAL_BAUD = 115200;
 constexpr unsigned long SELF_TEST_MS = 2000;
 // Longest config body accepted on the setup AP, in bytes.
 constexpr size_t MAX_CONFIG_BODY = 512;
-// Time allowed for the reboot response to leave the socket before restarting.
+// Time allowed for the reboot response to leave before restarting.
 constexpr unsigned long REBOOT_FLUSH_MS = 300;
 
 constexpr char JSON_CONTENT_TYPE[] = "application/json";
@@ -626,8 +627,9 @@ void mqttTask(void*) {
 }
 
 void setup() {
+  Serial.setRxBufferSize(1024);
   Serial.begin(SERIAL_BAUD);
-  // Serial is diagnostic only; backpressure from a missing or slow host must never block a task.
+  // Backpressure from a missing or slow host must never block a task.
   Serial.setTxTimeoutMs(0);
   provisionBegin();
   setupMode = provisionIsSetupMode();
@@ -721,7 +723,51 @@ void reportPeerStats() {
                 (unsigned long)accepted, (unsigned long)gaps);
 }
 
+void pollProvisionSerial() {
+  static provision::SerialLine line;
+  for (int available = Serial.available(); available > 0; --available) {
+    if (!line.push(Serial.read())) continue;
+
+    provision::Config cfg;
+    char reason[64];
+    const char* reply = nullptr;
+    bool restart = false;
+    switch (provision::parseSerialCommand(line, cfg, reason, sizeof reason)) {
+      case provision::SerialCommand::Unrelated:
+        break;
+      case provision::SerialCommand::Query:
+        reply = "node2";
+        break;
+      case provision::SerialCommand::Invalid:
+        reply = reason;
+        break;
+      case provision::SerialCommand::Settings:
+        if (!provisionSaveConfig(cfg)) {
+          reply = "cannot save settings";
+        } else if (!provisionSetForce(false)) {
+          reply = "cannot activate production";
+        } else {
+          reply = "ok";
+          restart = true;
+        }
+        break;
+    }
+    line.wipe();
+    provision::wipeSerialBytes(&cfg, sizeof cfg);
+    if (reply) {
+      char body[96];
+      provision::serialReply(reply, body, sizeof body);
+      Serial.println(body);
+    }
+    if (restart) {
+      delay(REBOOT_FLUSH_MS);
+      ESP.restart();
+    }
+  }
+}
+
 void loop() {
+  pollProvisionSerial();
   if (!setupMode) {
     peerPoll();
     reportPeerStats();

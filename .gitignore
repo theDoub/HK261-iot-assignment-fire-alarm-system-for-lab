@@ -40,6 +40,8 @@ gateway/tls/
 # Python / Local Gateway
 /gateway/.gateway_state.json
 /gateway/.gateway_state.json.*.tmp
+/gateway/.run/
+/gateway/.deploy.json
 __pycache__/
 *.py[cod]
 *$py.class

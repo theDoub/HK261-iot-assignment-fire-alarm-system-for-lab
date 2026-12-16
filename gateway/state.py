@@ -40,6 +40,7 @@ class GatewayState:
         self._new_smoke = False
         self._node2_online: bool | None = None
         self._coreiot_connected = False
+        self._local_mqtt_connected = False
         self._last_cloud_activity: float | None = None
         self._desired = DesiredAlarm.load(config.state_file)
         self._ack_at: float | None = None
@@ -48,6 +49,14 @@ class GatewayState:
         with self._lock:
             self._coreiot_connected = connected
             self._last_cloud_activity = self._clock() if connected else None
+
+    def set_local_mqtt_connected(self, connected: bool) -> None:
+        with self._lock:
+            self._local_mqtt_connected = connected
+
+    def is_local_mqtt_connected(self) -> bool:
+        with self._lock:
+            return self._local_mqtt_connected
 
     def is_coreiot_connected(self) -> bool:
         with self._lock:

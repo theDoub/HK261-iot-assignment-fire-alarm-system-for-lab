@@ -88,7 +88,9 @@ Keep the HTTP API on loopback unless another device needs access. For LAN access
 
 ## Using real boards
 
-Follow the [end-to-end setup guide](docs/03-setup-guide.md) for the complete real-board demo.
+Run `./deploy.sh` at the repository root and pick option 1 (fresh all-in-one) to rebuild both firmwares, issue a new broker certificate, erase, flash and set up both boards over USB, deploy the local gateway and optionally pair the boards. Single steps, `status` and `stop` are in the [Automated setup](docs/03-setup-guide.md#2a-automated-setup) section. Wiring, calibration, the CoreIOT rule chain and dashboard import, and the acceptance checklist stay manual.
+
+The manual path is the [end-to-end setup guide](docs/03-setup-guide.md):
 
 1. **Prepare the network.** Use a fixed 2.4 GHz channel and a stable laptop IPv4 address. Follow the [broker guide](gateway/README.md#broker-authentication-and-listener) to create the self-signed broker certificate and provision separate device logins. Use TLS on `8883` without certificate verification; never enable plaintext. Neither board needs a clock or a time source for MQTT.
 2. **Verify the hardware.** Check the [pin map](hw/hardware_docs/pin_mapping/README.txt) and [wiring](hw/hardware_docs/wiring_diagram/README.txt). The [custom Tasmota build](hw/tasmota/build.sh) samples smoke on GPIO1 (header A0) unless `FIRE_ADC_GPIO` names another free ADC1 pin. Follow the [Node 1 guide](docs/t01-tasmota-sensor-node.md) for the AM2301B, SEN0570 and provisioning.

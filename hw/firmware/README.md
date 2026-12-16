@@ -17,8 +17,9 @@ A lost gateway falls back to the local smoke rule, which still depends on Node 1
   them it raises its own alarm from the smoke rule. The status page reports gateway and peer faults.
 - Serves a self-contained page on port 80 (status, mute, 2 s self-test, Reconfigure (AP mode)). No
   external assets, because the hotspot may have no internet. The production page cannot change the
-  broker host or credentials; those are accepted only over the open setup AP described in [Setup](#setup),
-  so a hotspot user can never redirect the node's login to another host.
+  broker host or credentials; those are accepted only over the setup Wi-Fi or a physical USB
+  connection ([FireProvision contract](#fireprovision-contract)), so a hotspot user cannot redirect
+  the node's login from the page.
 
 ### Tasks
 
@@ -75,7 +76,8 @@ fresh board has no config and starts in setup mode. Build-time defaults never ov
    `LOCAL_SMOKE_THRESHOLD_MV`. TCP connect and socket timeouts and the MQTT buffer
    size are there too.
 3. Changing Wi-Fi, the broker host, or the MQTT credentials needs no reflash: reboot into setup mode
-   from the production page (**Reconfigure (AP mode)**) and re-enter them.
+   from the production page (**Reconfigure (AP mode)**) and re-enter them, or send `FireProvision`
+   over USB ([FireProvision contract](#fireprovision-contract)).
 
 ### Modes and boot decision
 
@@ -106,7 +108,35 @@ present and valid, else setup mode.
    `force` and reboots into setup mode. Join the setup AP and repeat.
 
 Both setup APs are open. Anyone in radio range can provision an unprovisioned board or
-one rebooted into setup mode. Production never accepts config changes from the hotspot LAN.
+one rebooted into setup mode. Production never accepts config changes from the hotspot LAN;
+settings come only over the setup Wi-Fi or a physical USB connection.
+
+## FireProvision contract
+
+Both firmwares accept a settings line over USB. It uses the same settings form as the setup portal: a
+JSON object with `ssid`, `wpass`, `host`, `user` and `mpass`. Node 1 accepts it only when typed
+directly on the USB or serial console; commands from MQTT, the HTTP web console, rules or `Backlog`
+are refused on Node 1. Node 2 listens on its USB serial port in both setup and production mode. Its
+production page still accepts no settings from the hotspot.
+
+Send settings over USB, because with `SerialSend` enabled earlier Tasmota can publish UART input.
+Send the line as ASCII; JSON escapes other characters as `\uXXXX`.
+
+| Host sends | Board answers | Effect |
+|---|---|---|
+| `FireProvision` | `{"FireProvision":"node1"}` or `{"FireProvision":"node2"}` | Reports the role. No change. |
+| `FireProvision {json}` | `{"FireProvision":"ok"}` | Saves the settings, then restarts in production mode. |
+| `FireProvision {bad json}` | `{"FireProvision":"<reason>"}` | Nothing is saved and the board does not restart. |
+| Any form from a source other than the USB or serial console on Node 1 | `{"FireProvision":"refused"}` | Nothing is saved and the board does not restart. |
+
+A rejected or refused command changes nothing. The maximum line length is 800 characters over USB
+on both boards and 799 on Node 1's UART fallback; `gateway/deploy_boards.py` keeps its line at
+799 characters or fewer. On Node 1 the reply arrives inside a Tasmota log line (`RSL: RESULT = {...}`);
+on Node 2 it is the reply line itself. Node 1 redacts `FireProvision` input in its console logs.
+
+The setup Wi-Fi portal stays the manual fallback, used by `gateway/setup_boards.py` and
+[setup guide step 10a](../../docs/03-setup-guide.md#10a-ap-setup-no-serial). The automated
+`./deploy.sh` script sends this command over USB.
 
 ## TLS
 
@@ -118,8 +148,9 @@ There is no plaintext fallback or time synchronization requirement for MQTT.
 
 Create the broker identity and listener using [`gateway/README.md`](../../gateway/README.md).
 Set the MQTT host to a reachable numeric IPv4 address of the laptop on the hotspot (build-time
-default or setup AP); a new address requires a listener update and re-provisioning through
-**Reconfigure (AP mode)**, but no certificate regeneration or reflash.
+default, setup AP, or the USB [`FireProvision` command](#fireprovision-contract)); a new address
+requires a listener update and re-provisioning through **Reconfigure (AP mode)** or `FireProvision`,
+but no certificate regeneration or reflash.
 
 Time and stall limits: Wi-Fi association is asynchronous; a TCP connect or a later socket read/write
 uses `MQTT_CONNECT_TIMEOUT_MS` (1 s), and the TLS handshake uses `MQTT_TLS_HANDSHAKE_TIMEOUT_S`
@@ -369,8 +400,9 @@ Fallback tests:
    page, join the setup AP, enter the new credentials, **Save & Test Wi-Fi**, then **Switch to
    Production**. No reflash.
 3. If the laptop's address changed, update the broker listener (`gateway/README.md`) and enter the
-   new MQTT host the same way (Reconfigure (AP mode) → setup AP). The production page has no broker
-   field, so nothing reachable over the hotspot can redirect the node's login.
+   new MQTT host the same way (Reconfigure (AP mode) → setup AP, or `FireProvision` over USB). The
+   production page has no broker field, so nothing reachable over the hotspot can redirect the
+   node's login.
 4. Check the page: peer health is good, the gateway is online, the broker is connected, and the alarm LED is off.
 5. Start the heartbeat simulator if the gateway is not running; otherwise the node is in local mode
    and can alarm from fresh Node 1 smoke readings.
@@ -388,8 +420,9 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
 
 - The production HTTP API has **no authentication**. Anyone on the hotspot can mute, run the self-test
   and read the status. Accepted for an isolated classroom demo. It cannot change the broker host or
-  the credentials; those are accepted only over the open setup AP. Anyone in radio range can
-  provision an unprovisioned board or one rebooted into setup mode.
+  the credentials; those are accepted only over the setup Wi-Fi or a physical USB connection
+  ([FireProvision contract](#fireprovision-contract)). Anyone in radio range can provision an
+  unprovisioned board or one rebooted into setup mode.
 - Run it on the hotspot only, never on a shared or campus network.
 - The `Content-Type: application/json` guard on every POST blocks drive-by form posts from a page a
   hotspot user opens; it is not a substitute for authentication. The page renders every value with
@@ -416,7 +449,8 @@ If the serial log reports `mqtt: connect ... failed`, check the CONNACK state:
   returns or someone explicitly selects **Reconfigure (AP mode)**.
 - The broker host and credentials live in NVS (or build-time `secrets.h` defaults) and are immutable
   until reboot; pointing the board at a new laptop needs an updated broker listener and
-  re-provisioning through the setup AP (**Reconfigure (AP mode)**), not a reflash.
+  re-provisioning through the setup AP (**Reconfigure (AP mode)**) or the USB `FireProvision`
+  command, not a reflash.
 - TLS needs roughly 40 KB of heap during the handshake, allocated when the MQTT task connects and
   released after `stop()`. If the handshake fails for lack of memory the node logs the failure and
   keeps retrying; the alarm path is unchanged.

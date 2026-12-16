@@ -70,6 +70,7 @@ class LocalMqttClient:
         self, client: mqtt.Client, userdata: Any, flags: mqtt.ConnectFlags,
         reason_code: mqtt.ReasonCode, properties: Any,
     ) -> None:
+        self._state.set_local_mqtt_connected(not reason_code.is_failure)
         if reason_code.is_failure:
             logger.error("Local MQTT connection failed: %s", reason_code)
             return
@@ -83,6 +84,7 @@ class LocalMqttClient:
         self, client: mqtt.Client, userdata: Any, disconnect_flags: mqtt.DisconnectFlags,
         reason_code: mqtt.ReasonCode, properties: Any,
     ) -> None:
+        self._state.set_local_mqtt_connected(False)
         logger.warning("Disconnected from local Mosquitto: %s", reason_code)
         self._on_node2_status(False)
         self._on_node1_status(False)

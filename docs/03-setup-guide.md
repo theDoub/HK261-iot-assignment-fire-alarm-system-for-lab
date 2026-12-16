@@ -12,6 +12,35 @@ Node 1 reads temperature, humidity and smoke, sends encrypted ESP-NOW snapshots 
 
 Clone this repository and open a terminal at its root. Commands start there unless a step says otherwise. Keep each long-running process in a separate terminal.
 
+## 2a. Automated setup
+
+`./deploy.sh` at the repository root opens an interactive menu that performs steps 3–11 for you. Run it again at any time; every step checks before it changes anything, and stopping at any point leaves the previous installation restorable. Wiring (step 8), calibration (step 11), the CoreIOT rule chain and dashboard import (step 6) and the acceptance checklist (steps 11–12) stay manual. Steps 3–11 below remain the manual path.
+
+**Prerequisites:** macOS or Linux, Bash, Git, Python 3.11 or newer (or run with `PYTHON=python3.13 ./deploy.sh`), OpenSSL 3+, Node.js and npm, PlatformIO (the script offers to install it), Mosquitto 2.x with `mosquitto_passwd` (the script offers `brew install mosquitto` on macOS), and two YoloUNO boards on USB data cables. Run it from the repository root. Internet is needed before joining the hotspot: `deploy.sh` creates `gateway/.venv` and installs its packages, dashboard packages are installed with pnpm from the lockfile, and the first firmware build clones Tasmota and downloads the toolchain. `esptool` is installed into `gateway/.venv`.
+
+```text
+ 1) Fresh all-in-one   rebuild, new TLS certificate, erase + flash + set up both boards, optional pairing
+ 2) Build firmware
+ 3) Deploy local gateway
+ 4) Flash and set up boards
+ 5) Pair boards
+ 6) Status
+ 7) Stop local gateway
+ q) Quit                                  Steps can be combined: "2,4"
+```
+
+Steps can be combined in the menu, for example `2,4`. The same names work as arguments without the menu: `./deploy.sh fresh`, `./deploy.sh status`, `./deploy.sh stop`, `./deploy.sh 2,4`. `fresh` cannot be combined with another step. `status` and `stop` also work when stdin is not a terminal.
+
+The run asks only for what the chosen steps need: the smoke ADC GPIO (1–10), the Node 2 smoke threshold in mV, the CoreIOT gateway token and dashboard access token (hidden), the board logins' broker passwords if you choose not to generate them automatically (default yes), the hotspot SSID and Wi-Fi password, the I2C SDA and SCL GPIOs, and whether to pair the boards at the end. Secrets stay in memory; the summary shows only `set`, `kept`, `generated` or `empty`. Answer `yes` to `Continue? [yes/no] (default no):` to proceed. Dashboard packages and firmware are built next; only then does the script ask you to join the hotspot and enter the laptop's IPv4 address on it.
+
+**Option 1 (fresh all-in-one)** rebuilds both firmware images, erases both boards completely (saved Wi-Fi, broker logins and pairing keys), issues a new TLS key and certificate for the broker, creates new gateway and board broker passwords, and restarts the gateway processes. It keeps unrelated broker logins, every other `gateway/.env` value including the CoreIOT token, and the pairing journal. **Single steps** (options 2–5) never erase a board that already has its role and never replace an existing certificate; settings and pairing survive a non-fresh flash. Option 3 changes the `gateway` broker password on each run. Option 4 changes only the broker login of the board it has just accepted.
+
+**Declining pairing** leaves the deployment working, but Node 2 reports a link fault and cannot raise a local smoke alarm until option 5 is run. Run option 5 later to pair.
+
+**Nothing starts at login or after a reboot.** The gateway processes run in the background and keep running when the terminal closes. They log to `gateway/.run/mosquitto.log`, `gateway/.run/gateway.log` and `gateway/.run/dashboard.log`. Option 6 (`./deploy.sh status`) prints one line per process with PID, address and log path, then broker, node and CoreIOT health. Option 7 (`./deploy.sh stop`) stops only the processes the script started and frees ports 8883, 8000 and 5173. After a reboot, start the hotspot and run option 3 again.
+
+**Node 1's Tasmota web page has no password, by decision.** Anyone on the hotspot can open it and change Node 1's Wi-Fi and broker settings there, and could point it at another broker and capture its login. Keep the hotspot private with a strong password. The USB settings command is described in the [FireProvision contract](../hw/firmware/README.md#fireprovision-contract).
+
 ## 3. Laptop and hotspot
 
 Configure an isolated 2.4 GHz hotspot with a fixed channel from 1 to 13 and a strong WPA2 password. Assign the laptop a static or DHCP-reserved IPv4 on that network. Record the SSID, password, channel and IP privately; use them for the placeholders below. Connect the laptop to the hotspot.
@@ -198,7 +227,9 @@ To check the shipped broker permissions separately, from `gateway/` with Docker 
 
 Start the hotspot on the recorded channel, then Mosquitto from the repository root, the gateway from `gateway/` with its virtual environment active, and the dashboard from `fe/fire-smoke-figma/` using the commands above. Power both paired boards and allow warm-up. Check health, readings and outputs. Stop each process with Ctrl-C and power off the boards when finished.
 
-Before changing Wi-Fi or the laptop IP, select **Reconfigure (AP mode)** on both production pages. For a new laptop IP, stop Mosquitto, run `bash gateway/create-tls.sh <NEW_HOTSPOT_IP>` and restart it. Repeat [step 10a](#10a-ap-setup-no-serial) without reflashing. If the channel changes, rotate to store the new fallback channel and repeat recovery checks. Rotate exposed credentials and restart the broker to disconnect retired clients. For replacement, revoke the retired login, verify both addresses and follow [gateway pairing](../gateway/README.md#esp-now-pairing).
+With the script, start the hotspot and run `./deploy.sh 3` (option 3). `./deploy.sh status` (option 6) shows the three processes and health, and `./deploy.sh stop` (option 7) stops them and frees ports 8883, 8000 and 5173. Nothing starts at login or after a reboot, and closing the terminal does not stop them; logs are in `gateway/.run/`.
+
+Before changing Wi-Fi or the laptop IP, select **Reconfigure (AP mode)** on both production pages, or send `FireProvision` over USB ([contract](../hw/firmware/README.md#fireprovision-contract)). For a new laptop IP, stop Mosquitto, run `bash gateway/create-tls.sh <NEW_HOTSPOT_IP>` and restart it (`./deploy.sh 3` creates the listener for the current laptop address and keeps the existing certificate). Repeat [step 10a](#10a-ap-setup-no-serial) or USB setup without reflashing. If the channel changes, rotate to store the new fallback channel and repeat recovery checks. Rotate exposed credentials and restart the broker to disconnect retired clients. For replacement, revoke the retired login, verify both addresses and follow [gateway pairing](../gateway/README.md#esp-now-pairing).
 
 ## 14. Troubleshooting
 
@@ -206,7 +237,10 @@ Before changing Wi-Fi or the laptop IP, select **Reconfigure (AP mode)** on both
 |---|---|---|
 | Node 1 build stops | `FIRE_ADC_GPIO` outside ADC1 | Unset it for the GPIO1 default or use a free GPIO1–GPIO10, and rebuild using step 9. |
 | Node 2 stays in setup AP | Unprovisioned board (no valid NVS or `secrets.h` config) or `force` flag set | Join `FireAlarm-Node2-xxxxxx`, complete [step 10a](#10a-ap-setup-no-serial), then **Switch to Production**. |
-| Node 1 or 2 cannot reach MQTT | Wrong login, password, host or port | Confirm the `node1`/`node2` broker logins and `<HOTSPOT_IP>`; reconfigure over the setup AP ([step 10a](#10a-ap-setup-no-serial)) or the Tasmota web UI. |
+| Node 1 or 2 cannot reach MQTT | Wrong login, password, host or port | Confirm the `node1`/`node2` broker logins and `<HOTSPOT_IP>`; reconfigure over the setup AP ([step 10a](#10a-ap-setup-no-serial)), the Tasmota web UI, or the USB [FireProvision contract](../hw/firmware/README.md#fireprovision-contract). |
+| Port in use | Another program holds one of ports 8883, 8000 or 5173 (`Port <port> on <host> is busy: PID ...`) | The script never kills it. Stop that program, for example a broker started by hand from step 4, and run again. Check with `lsof -nP -iTCP:<port> -sTCP:LISTEN`; `./deploy.sh stop` stops only script-started processes. |
+| Board not detected | `No Espressif USB board found.`, `did not answer FireProvision`, `Board <MAC> did not return over USB.` or `Cannot safely identify the board on ...` | Use a USB data cable and press reset or replug the board. If the connection fails, unplug it, hold BOOT, plug USB back in, and release BOOT once the port appears; keep holding BOOT through the upload only if the connection drops. For an unknown board or a role conflict, unplug all but one and rescan. |
+| Board cannot reach the broker | `did not reach the broker`, `The local broker is not running or healthy. Add option 3.` or `The board address differs from the running broker configuration. Add option 3.` | Check the macOS firewall and hotspot client isolation. If the laptop address changed, run option 3. Check the broker with `./deploy.sh status`. |
 | MQTT refused | Wrong login, password or listener port | Check private credentials, ACL and port 8883; see the [broker guide](../gateway/README.md#broker-authentication-and-listener). |
 | Smoke unavailable | `smokeFault` is `warming`, `invalid` or `saturated` | Allow warm-up, inspect wiring and supply, or address clipping; follow [calibration](../hw/hardware_docs/calibration/README.txt). |
 | Node 2 stays in local fallback | No token or unhealthy cloud connection means no heartbeat | Set the token privately and check CoreIOT connectivity. |

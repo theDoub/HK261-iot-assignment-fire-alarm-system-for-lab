@@ -180,6 +180,14 @@ Do this where nobody else is watching: the access point is unencrypted, and
 anyone can connect while it is up. The optional private serial route is in
 section 11.
 
+The [`FireProvision` command](../hw/firmware/README.md#fireprovision-contract)
+sets Wi-Fi and MQTT together over USB; `./deploy.sh` uses it.
+
+**Node 1's Tasmota web page has no password, by decision.** Anyone on the
+hotspot can open it and change Node 1's Wi-Fi and broker settings there, and
+could point it at another broker and capture its login. Keep the hotspot
+private with a strong password.
+
 ## 5. Pin assignment: I2C and the smoke ADC
 
 The design candidates are I2C SDA on `GPIO11` and I2C SCL on `GPIO12`; the
@@ -226,7 +234,7 @@ Give the sensor a few seconds after a restart; the first read is slow.
 ## 7. MQTT and the 5 s cadence
 
 Use the TLS listener and `node1` login from [gateway setup](../gateway/README.md).
-If provisioned by the custom AP portal, skip the credential commands below and continue with the rule.
+If provisioned by the custom AP portal or the USB `FireProvision` command, skip the credential commands below and continue with the rule.
 Otherwise follow step 5 in [setup-commands.txt](../hw/tasmota/setup-commands.txt) over
 private USB serial. Disable forwarding, send `MqttUser node1` and
 `MqttPassword2 <NODE1_MQTT_PASSWORD>` separately, then set the numeric laptop
@@ -669,7 +677,13 @@ baud (reconnect the port if it disappeared), and send `Password3`. After
 `Password3` the board restarts and joins the network.
 
 Section 4's open access point is the primary route and works without a serial
-cable. Either route stores the credentials in the device's flash. Never put
+cable. The deploy script instead sends the settings as a single
+`FireProvision {json}` line on the USB or serial console; it writes Wi-Fi,
+broker host, login and password together and restarts into production mode.
+A rejected or refused command changes nothing, and MQTT, the web console and
+rules get `refused`. The maximum line length, replies and the `SerialSend`
+warning are in the [FireProvision contract](../hw/firmware/README.md#fireprovision-contract).
+Either route stores the credentials in the device's flash. Never put
 them in a tracked file, and never commit a Tasmota config backup (`.dmp`),
 which contains credentials. A hotspot that is 2.4 GHz only is fine; the
 ESP32-S3 has no 5 GHz radio.
@@ -688,6 +702,10 @@ ESP32-S3 has no 5 GHz radio.
 
 ## 13. Security notes
 
+- Node 1's Tasmota web page has no password, by decision; anyone on the hotspot
+  can change its Wi-Fi and broker settings there. See
+  [section 4](#4-wi-fi-setup-via-the-ap-portal) and keep the hotspot private
+  with a strong password.
 - TLS encrypts traffic against passive capture. A device on the hotspot can
   impersonate the broker and read the board passwords and ESP-NOW pairing
   keys. Keep the hotspot isolated and use a strong WPA2 password.

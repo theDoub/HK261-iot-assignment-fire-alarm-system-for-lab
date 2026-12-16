@@ -48,19 +48,18 @@ inline void configure() {
   test.start(candidate);
 }
 
-inline void activate() {
-  if (!test.connected()) return error(409, "Wi-Fi test not connected");
-  // Tasmota periodically saves its text pool. Do not touch it until the user activates.
-  if (!setForce(true)) return error(500, "cannot persist setup mode");
-  if (!SettingsUpdateText(SET_MQTT_HOST, candidate.host) ||
-      !SettingsUpdateText(SET_MQTT_USER, candidate.user) ||
-      !SettingsUpdateText(SET_MQTT_PWD, candidate.mpass) ||
+inline const char* apply(const provision::Config& cfg) {
+  // Tasmota periodically saves its text pool. Persist setup mode before touching it.
+  if (!setForce(true)) return "cannot persist setup mode";
+  if (!SettingsUpdateText(SET_MQTT_HOST, cfg.host) ||
+      !SettingsUpdateText(SET_MQTT_USER, cfg.user) ||
+      !SettingsUpdateText(SET_MQTT_PWD, cfg.mpass) ||
       !SettingsUpdateText(SET_MQTT_TOPIC, "lab_node1") ||
       !SettingsUpdateText(SET_MQTT_CLIENT, "lab_node1") ||
       !SettingsUpdateText(SET_APBSSID1, "") ||
-      !SettingsUpdateText(SET_STAPWD1, candidate.wpass) ||
-      !SettingsUpdateText(SET_STASSID1, candidate.ssid)) {
-    return error(500, "cannot save settings");
+      !SettingsUpdateText(SET_STAPWD1, cfg.wpass) ||
+      !SettingsUpdateText(SET_STASSID1, cfg.ssid)) {
+    return "cannot save settings";
   }
   Settings->sta_active = 0;
   Settings->wifi_channel = 0;
@@ -70,10 +69,38 @@ inline void activate() {
   Settings->mqtt_port = 8883;
   Settings->tele_period = 10;
   SettingsSave(0);
-  if (!setForce(false)) return error(500, "cannot activate production");
+  if (!setForce(false)) return "cannot activate production";
+  return nullptr;
+}
+
+inline void activate() {
+  if (!test.connected()) return error(409, "Wi-Fi test not connected");
+  if (const char* reason = apply(candidate)) return error(500, reason);
   portal->send(200, "application/json", "{\"rebooting\":true}");
   delay(300);
   ESP.restart();
+}
+
+inline void provisionCommand() {
+  const bool fromConsole = fireProvisionConsole;
+  fireProvisionConsole = false;
+  if (!fromConsole) return ResponseCmndChar("refused");
+  if (!XdrvMailbox.data_len) return ResponseCmndChar("node1");
+
+  provision::Config cfg;
+  char reason[64];
+  if (!provision::fromJson(XdrvMailbox.data, XdrvMailbox.data_len, cfg, reason, sizeof reason)) {
+    return ResponseCmndChar(reason);
+  }
+  if (const char* failure = apply(cfg)) return ResponseCmndChar(failure);
+  ResponseCmndChar("ok");
+  TasmotaGlobal.restart_flag = 2;
+}
+
+inline bool command() {
+  static const char names[] PROGMEM = "|FireProvision";
+  static void (*const handlers[])() = {provisionCommand};
+  return DecodeCommand(names, handlers);
 }
 
 inline bool begin() {

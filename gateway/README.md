@@ -55,9 +55,15 @@ From the repository root, use Mosquitto 2.x, Python 3, Bash and OpenSSL 3 or new
 
 Local clients do not verify the broker certificate. Someone on the hotspot who impersonates the broker can read board passwords and ESP-NOW pairing keys; passive sniffing sees only TLS. Keep the hotspot isolated with a strong WPA2 password.
 
+## Automated deployment script
+
+From the repository root, `./deploy.sh` opens a menu that builds both firmwares, deploys the local gateway (Mosquitto, the Python gateway and the dashboard on ports 8883, 8000 and 5173), flashes and sets up both boards over USB, and optionally pairs them. `./deploy.sh status` and `./deploy.sh stop` manage the background processes the script started. Logs and process records live in `gateway/.run/`. Nothing starts at login or after a reboot. The menu, what a fresh run erases and keeps, and the manual fallback are in the [setup guide](../docs/03-setup-guide.md#2a-automated-setup).
+
+Each gateway deployment (options 1 and 3) replaces the `gateway` broker password in `gateway/mosquitto.passwd` and `gateway/.env`; a password set by hand in `.env` is overwritten. Unrelated broker logins are kept. Board logins change only when option 4 has set them up.
+
 ## ESP-NOW pairing
 
-Run `python setup_boards.py` from `gateway/` with the virtual environment active for interactive AP provisioning.
+Run `python setup_boards.py` from `gateway/` with the virtual environment active for interactive AP provisioning. `./deploy.sh` option 5 (or `./deploy.sh pair`) runs pairing and confirmation from the menu instead.
 
 Use `node1` for Tasmota and `node2` for the actuator. The shipped ACL grants each board its own pairing topics. [Provision both boards](../docs/03-setup-guide.md#10a-ap-setup-no-serial) and switch them to Production before pairing. The gateway needs no cloud token. The broker and gateway can see the keys; trust both machines and keep debug payload capture off.
 

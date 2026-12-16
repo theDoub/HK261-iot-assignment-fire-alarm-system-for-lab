@@ -78,12 +78,16 @@ else
   verify_checkout
 fi
 
-# Undo only our patches, including the new driver, before inspecting the cache.
-for ((i=${#PATCHES[@]}-1; i>=0; i--)); do
-  patch="${PATCHES[i]}"
-  if git -C "$TASMOTA_SRC" apply --reverse --check "$patch" 2>/dev/null; then
-    git -C "$TASMOTA_SRC" apply --reverse "$patch"
-  fi
+# Reset patch-owned paths to the pin even if the cache has older patch content.
+for patch in "${PATCHES[@]}"; do
+  paths="$(git -C "$TASMOTA_SRC" apply --numstat "$patch")"
+  while IFS=$'\t' read -r added removed file; do
+    if git -C "$TASMOTA_SRC" cat-file -e "$TASMOTA_SHA:$file" 2>/dev/null; then
+      git -C "$TASMOTA_SRC" restore --source="$TASMOTA_SHA" --worktree -- "$file"
+    else
+      rm -f -- "$TASMOTA_SRC/$file"
+    fi
+  done <<<"$paths"
 done
 
 # One-time move of the core directory older runs kept inside the checkout.
@@ -140,8 +144,21 @@ for patch in "${PATCHES[@]}"; do
   git -C "$TASMOTA_SRC" apply "$patch" || die "could not apply $patch to $TASMOTA_TAG"
 done
 
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$@" | cut -d' ' -f1
+  else
+    shasum -a 256 "$@" | cut -d' ' -f1
+  fi
+}
+
+# SCons misses the headers behind the driver's macro includes.
+header_hashes="$(sha256_of "$FIRE_PAIR_HEADER" "$FIRE_SETUP_HEADER" \
+  "$REPO_ROOT/hw/firmware/lib/provision/provision.h" \
+  "$REPO_ROOT/hw/firmware/src/setup_page.h" "$REPO_ROOT/hw/firmware/src/setup_wifi.h")"
 {
   printf '#define FIRE_ADC_GPIO %s\n' "$FIRE_ADC_GPIO"
+  printf '// Firealarm header SHA-256: %s\n' "${header_hashes//$'\n'/ }"
   cat "$KIT_DIR/user_config_override.h"
 } > "$TASMOTA_SRC/tasmota/user_config_override.h"
 cp "$KIT_DIR/platformio_override.ini" "$TASMOTA_SRC/platformio_override.ini"
@@ -153,19 +170,40 @@ run_build() {
   (cd "$TASMOTA_SRC" && PLATFORMIO_CORE_DIR="$PIO_CORE" "$PIO_BIN" run -e tasmota32s3)
 }
 
-if ! run_build; then
-  # Tasmota's own build scripts import colorama. The ESP32 platform creates
-  # $PIO_CORE/penv without it, so add it there and retry once.
-  # Accepted risk: the version is pinned without a hash and comes from pip's
-  # configured index. Fine for a local build; pin a --hash when this has to
-  # reproduce on another machine.
-  CORE_PY="$PIO_CORE/penv/bin/python"
-  if [ ! -x "$CORE_PY" ] || "$CORE_PY" -c 'import colorama' 2>/dev/null; then
-    die "build failed; the log above shows the first failing step"
+SAFEBOOT="$TASMOTA_SRC/variants/tasmota/tasmota32s3-safeboot.bin"
+CORE_PY="$PIO_CORE/penv/bin/python"
+retried_safeboot=false
+retried_colorama=false
+for attempt in 1 2 3; do
+  missing_safeboot=false
+  [ -e "$SAFEBOOT" ] || missing_safeboot=true
+  if run_build; then
+    build_status=0
+    break
+  else
+    build_status=$?
   fi
-  "$CORE_PY" -m ensurepip >/dev/null 2>&1 || true
-  "$CORE_PY" -m pip install --quiet "colorama==0.4.6" || die "could not install colorama into $PIO_CORE/penv"
-  run_build
+  [ "$attempt" -lt 3 ] || break
+
+  # The attempt that downloads safeboot can crash when it starts the size tool.
+  # The next attempt finds the downloaded file.
+  if ! "$retried_safeboot" && "$missing_safeboot" && [ -s "$SAFEBOOT" ]; then
+    retried_safeboot=true
+    echo "retrying the Tasmota build with the newly downloaded safeboot image" >&2
+  elif ! "$retried_colorama" && [ -x "$CORE_PY" ] && ! "$CORE_PY" -c 'import colorama' 2>/dev/null; then
+    # Tasmota imports colorama, which the ESP32 platform's private Python can lack.
+    # This pinned version comes from pip's configured index without a hash.
+    retried_colorama=true
+    echo "retrying the Tasmota build after installing colorama in the private core" >&2
+    "$CORE_PY" -m ensurepip >/dev/null 2>&1 || true
+    "$CORE_PY" -m pip install --quiet "colorama==0.4.6" || die "could not install colorama into $PIO_CORE/penv"
+  else
+    break
+  fi
+done
+if [ "$build_status" -ne 0 ]; then
+  echo "error: build failed; the log above shows the first failing step" >&2
+  exit "$build_status"
 fi
 
 BUILT="$TASMOTA_SRC/build_output/firmware/$FIRMWARE_NAME"
@@ -173,14 +211,6 @@ BUILT="$TASMOTA_SRC/build_output/firmware/$FIRMWARE_NAME"
 
 mkdir -p "$DIST_DIR"
 cp "$BUILT" "$DIST_DIR/$FIRMWARE_NAME"
-
-sha256_of() {
-  if command -v sha256sum >/dev/null 2>&1; then
-    sha256sum "$1" | cut -d' ' -f1
-  else
-    shasum -a 256 "$1" | cut -d' ' -f1
-  fi
-}
 
 echo "firmware: $DIST_DIR/$FIRMWARE_NAME"
 echo "sha256:   $(sha256_of "$DIST_DIR/$FIRMWARE_NAME")"

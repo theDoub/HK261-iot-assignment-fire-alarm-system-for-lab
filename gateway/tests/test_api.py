@@ -34,6 +34,15 @@ def _pairing_http(tmp_path, config, token="fixture-token"):
         create_app(gateway.service.state, gateway.service.config, gateway.service.mute, pairing))
 
 
+def test_health_tracks_local_mqtt_connection(gateway):
+    with _http(gateway) as http:
+        assert http.get("/api/health").json()["localMqttConnected"] is True
+        gateway.local.disconnect()
+        assert http.get("/api/health").json()["localMqttConnected"] is False
+        gateway.local.connect_ok()
+        assert http.get("/api/health").json()["localMqttConnected"] is True
+
+
 def test_post_requires_json_before_dispatch(gateway):
     with _http(gateway) as http:
         result = http.post("/api/mute", content="{}", headers={

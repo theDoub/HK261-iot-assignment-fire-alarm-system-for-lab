@@ -63,14 +63,14 @@ def http(method, url, data=None):
         return status, {}
 
 
-def mqtt_check(host, port, user, password, topic=None, timeout=5):
-    """Return ok, rejected, or unreachable; topic checks require an Online message."""
+def mqtt_check(host, port, user, password, topic=None, timeout=5, *, payload_test=None):
+    """Check login or a topic payload. A custom predicate only sees live messages."""
     state = {'result': None}
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.username_pw_set(user, password)
     client.tls_set(cert_reqs=ssl.CERT_NONE)
     client.tls_insecure_set(True)
-    client.connect_timeout = 3
+    client.connect_timeout = min(3, timeout)
 
     def connected(c, _userdata, _flags, reason, _properties):
         if reason.is_failure:
@@ -81,16 +81,21 @@ def mqtt_check(host, port, user, password, topic=None, timeout=5):
             state['result'] = 'ok'
 
     def message(_client, _userdata, msg):
-        if msg.topic == topic and msg.payload == b'Online':
+        if msg.topic != topic:
+            return
+        matches = (msg.payload == b'Online' if payload_test is None
+                   else not msg.retain and payload_test(msg.payload))
+        if matches:
             state['result'] = 'ok'
 
     client.on_connect = connected
     client.on_message = message
     try:
-        client.connect(host, port, keepalive=10)
         end = time.monotonic() + timeout
-        while state['result'] is None and time.monotonic() < end:
-            if client.loop(timeout=1) != mqtt.MQTT_ERR_SUCCESS:
+        client.connect(host, port, keepalive=10)
+        while state['result'] is None:
+            remaining = end - time.monotonic()
+            if remaining <= 0 or client.loop(timeout=min(1, remaining)) != mqtt.MQTT_ERR_SUCCESS:
                 break
         return state['result'] or 'unreachable'
     except (OSError, ValueError, ssl.SSLError):

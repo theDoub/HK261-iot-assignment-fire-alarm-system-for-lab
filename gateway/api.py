@@ -78,6 +78,7 @@ def create_app(
         snap = state.snapshot()
         return {
             "status": "ok",
+            "localMqttConnected": state.is_local_mqtt_connected(),
             "coreiotConnected": snap["coreiotConnected"],
             "node1Online": snap["node1"]["online"],
             "node2Online": snap["node2"]["online"],

@@ -1,38 +1,149 @@
 diff --git a/tasmota/tasmota.ino b/tasmota/tasmota.ino
 --- a/tasmota/tasmota.ino
 +++ b/tasmota/tasmota.ino
-@@ -419,2 +419,4 @@
+@@ -418,4 +418,11 @@
+ #endif  // ESP32
  
 +bool fireSetupActive = false;
++bool fireProvisionConsole = false;
++
++const char* FireProvisionLog(const char* line) {
++  return strcasestr(line, "fireprovision") ? "FireProvision [redacted]" : line;
++}
 +
  void setup(void) {
-@@ -746,3 +748,3 @@
+ #ifdef ESP32
+@@ -511,5 +518,5 @@
+ 
+   bool is_connected_to_USB = false;
+-  TasConsole.setRxBufferSize(INPUT_BUFFER_SIZE);
++  TasConsole.setRxBufferSize(INPUT_BUFFER_SIZE + 2);  // Leave room for CRLF.
+   TasConsole.begin(115200);           // always start CDC to test plugged cable
+ #if SOC_USB_SERIAL_JTAG_SUPPORTED  // Not S2
+@@ -745,5 +752,5 @@
+ 
    SetPowerOnState();             // FUNC_SET_POWER -> FUNC_SET_DEVICE_POWER
 -  WifiConnect();
 +  if (!fireSetupActive) { WifiConnect(); }
  
+   AddLog(LOG_LEVEL_INFO, PSTR(D_PROJECT " %s - %s " D_VERSION " %s%s-" ARDUINO_CORE_RELEASE "(%s)"),
+diff --git a/tasmota/tasmota_support/support_command.ino b/tasmota/tasmota_support/support_command.ino
+--- a/tasmota/tasmota_support/support_command.ino
++++ b/tasmota/tasmota_support/support_command.ino
+@@ -388,4 +388,7 @@
+ 
+ void CommandHandler(char* topicBuf, char* dataBuf, uint32_t data_len) {
++  // Take the console grant before dispatch. Synchronous rules must not inherit it.
++  const bool fromConsole = fireProvisionConsole;
++  fireProvisionConsole = false;
+   SHOW_FREE_MEM(PSTR("CommandHandler"));
+ 
+@@ -434,4 +437,5 @@
+   }
+ 
++  const bool sensitiveInput = FireProvisionLog(type) != type || FireProvisionLog(dataBuf) != dataBuf;
+   bool binary_data = (index > 299);      // Suppose binary data on topic index > 299
+   if (!binary_data) {
+@@ -450,9 +454,13 @@
+ //  snprintf_P(command_line, sizeof(command_line), PSTR("%s%s%s%s"), 
+   char *command_line = (char*)malloc(64);  // Use heap in favour of stack
+-  snprintf_P(command_line, 64, PSTR("%s%s%s%s"), 
+-    type,
+-    (index != 1) ? itoa(index, stemp1, 10) : "",
+-    (data_len) ? " " : "",
+-    (data_len) ? (binary_data) ? HexToString((uint8_t*)dataBuf, data_len).c_str() : EscapeJSONString(dataBuf).c_str() : "");
++  if (sensitiveInput) {
++    strlcpy(command_line, "FireProvision [redacted]", 64);
++  } else {
++    snprintf_P(command_line, 64, PSTR("%s%s%s%s"),
++      type,
++      (index != 1) ? itoa(index, stemp1, 10) : "",
++      (data_len) ? " " : "",
++      (data_len) ? (binary_data) ? HexToString((uint8_t*)dataBuf, data_len).c_str() : EscapeJSONString(dataBuf).c_str() : "");
++  }
+ 
+   int32_t payload = -99;
+@@ -467,6 +475,10 @@
+   }
+ 
+-  AddLog(LOG_LEVEL_DEBUG, PSTR("CMD: Grp %d, Cmd '%s', Idx %d, Len %d, Pld %d, Data '%s'"),
+-    grpflg, type, index, data_len, payload, (binary_data) ? HexToString((uint8_t*)dataBuf, data_len).c_str() : dataBuf);
++  if (sensitiveInput) {
++    AddLog(LOG_LEVEL_DEBUG, PSTR("CMD: FireProvision [redacted]"));
++  } else {
++    AddLog(LOG_LEVEL_DEBUG, PSTR("CMD: Grp %d, Cmd '%s', Idx %d, Len %d, Pld %d, Data '%s'"),
++      grpflg, type, index, data_len, payload, (binary_data) ? HexToString((uint8_t*)dataBuf, data_len).c_str() : dataBuf);
++  }
+ 
+   if (strlen(type)) {
+@@ -486,4 +498,5 @@
+     XdrvMailbox.data = dataBuf;
+ 
++    fireProvisionConsole = fromConsole && !strcmp(type, "FIREPROVISION");
+ #ifdef USE_SCRIPT_SUB_COMMAND
+     if (!Script_SubCmd()) {              // Allow override tasmota cmds
+@@ -499,4 +512,5 @@
+     }
+ #endif  // USE_SCRIPT_SUB_COMMAND
++    fireProvisionConsole = false;
+   }
+ 
 diff --git a/tasmota/tasmota_support/support_tasmota.ino b/tasmota/tasmota_support/support_tasmota.ino
 --- a/tasmota/tasmota_support/support_tasmota.ino
 +++ b/tasmota/tasmota_support/support_tasmota.ino
-@@ -1645,3 +1645,4 @@
+@@ -1644,4 +1644,5 @@
+     break;
    case 2:                                                 // Every x.5 second
 +    if (fireSetupActive) { break; }
      if (Settings->flag4.network_wifi) {
        WifiCheck(TasmotaGlobal.wifi_state_flag);
-@@ -1653,3 +1654,4 @@
+@@ -1652,4 +1653,5 @@
+     break;
    case 3:
 +    if (fireSetupActive) { break; }
      {
        if (!TasmotaGlobal.global_state.network_down) {
+@@ -1931,6 +1933,8 @@
+         AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "Serial buffer overrun"));
+       } else {
+-        AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "%s"), TasmotaGlobal.serial_in_buffer);
++        AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "%s"), FireProvisionLog(TasmotaGlobal.serial_in_buffer));
++        fireProvisionConsole = true;
+         ExecuteCommand(TasmotaGlobal.serial_in_buffer, SRC_SERIAL);
++        fireProvisionConsole = false;
+       }
+       TasmotaGlobal.serial_in_byte_counter = 0;
+@@ -2020,6 +2024,8 @@
+         AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "USB buffer overrun"));
+       } else {
+-        AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "%s"), console_buffer.c_str());
++        AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "%s"), FireProvisionLog(console_buffer.c_str()));
++        fireProvisionConsole = true;
+         ExecuteCommand(console_buffer.c_str(), SRC_USBCONSOLE);
++        fireProvisionConsole = false;
+       }
+       console_buffer = "";
+diff --git a/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino b/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino
+--- a/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino
++++ b/tasmota/tasmota_xdrv_driver/xdrv_01_9_webserver.ino
+@@ -4011,5 +4011,5 @@
+   String svalue = Webserver->arg(F("c1"));
+   if (svalue.length() && (svalue.length() < MQTT_MAX_PACKET_SIZE)) {
+-    AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "%s"), svalue.c_str());
++    AddLog(LOG_LEVEL_INFO, PSTR(D_LOG_COMMAND "%s"), FireProvisionLog(svalue.c_str()));
+     ExecuteWebCommand((char*)svalue.c_str(), SRC_WEBCONSOLE);
+   }
 diff --git a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
 --- a/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
 +++ b/tasmota/tasmota_xx2c_global/xdrv_98_firealarm.ino
-@@ -275,4 +275,8 @@
+@@ -285,5 +285,10 @@
+ }
  
 +#include FIRE_SETUP_HEADER
 +
  bool Xdrv98(uint32_t function) {
 +  if (function == FUNC_PRE_INIT) { fireSetupActive = fire_setup::begin(); }
++  if (function == FUNC_COMMAND && fire_setup::command()) { return true; }
 +  if (fire_setup::handle(function)) { return function == FUNC_ACTIVE; }
    switch (function) {
      case FUNC_INIT:

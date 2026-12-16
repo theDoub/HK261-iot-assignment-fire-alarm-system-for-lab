@@ -11,6 +11,18 @@ repository root:
   ./hw/tasmota/build.sh
   FIRE_ADC_GPIO=<ADC1_GPIO> ./hw/tasmota/build.sh   (another pin)
 
+To set Wi-Fi and MQTT together in one line, the deploy script uses the
+FireProvision command on the USB or serial console, for example:
+  FireProvision {"ssid":"<SSID>","wpass":"<PASSWORD>","host":"<LAPTOP_IP>","user":"node1","mpass":"<NODE1_MQTT_PASSWORD>"}
+It saves the settings and restarts into production mode; bad or refused input
+changes nothing and answers {"FireProvision":"<reason>"} or
+{"FireProvision":"refused"}. Node 1 accepts it only when typed directly on
+the USB or serial console, not from MQTT, the web console or rules. Maximum
+line length is 800 characters over USB (799 on the UART fallback). Send
+settings over USB, because with SerialSend enabled earlier Tasmota can
+publish UART input. See the FireProvision contract in hw/firmware/README.md.
+The per-field commands in section 1 below remain the manual route.
+
 Smoke stays invalid for five minutes after power-up. Expect
 "smokeFault":"warming" meanwhile; do not record a baseline or tune a threshold
 in that window. After a known sensor power interruption, restore the sensor and
