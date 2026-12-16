@@ -1,9 +1,14 @@
 """Local operator and MQTT enrollment for the two ESP-NOW roles."""
 
 import argparse
-import fcntl
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
 import json
 import os
+if os.name == 'nt':
+    import msvcrt
 import re
 import secrets
 import tempfile
@@ -53,30 +58,48 @@ def _decode(payload, op):
 
 
 @contextmanager
+def _file_lock(lock):
+    if fcntl is not None:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+        return
+    if os.name == 'nt':
+        lock.seek(0)
+        msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+        try:
+            yield
+        finally:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        return
+    yield
+
+
+@contextmanager
 def journal(root):
     root.mkdir(mode=0o700, exist_ok=True)
     info = root.lstat()
-    if root.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o077:
+    if root.is_symlink() or (os.name != 'nt' and (info.st_uid != os.getuid() or info.st_mode & 0o077)):
         raise PermissionError('Pairing directory must be private')
     path = root / 'pair.json'
     # Lock a stable inode: the journal itself is replaced on commit.
-    with (root / 'lock').open('a') as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if path.exists():
-            if path.is_symlink() or path.stat().st_mode & 0o077:
-                raise PermissionError('Pairing journal must be private')
-            data = json.loads(path.read_text())
-        else:
-            data = {'seen': {}, 'pair': None}
-        before = json.dumps(data)
-        yield data
-        after = json.dumps(data)
-        if before != after:
-            with tempfile.NamedTemporaryFile('w', dir=root, delete=False) as tmp:
-                tmp.write(after)
-                tmp.flush()
-                os.fsync(tmp.fileno())
-            os.replace(tmp.name, path)
+    with (root / 'lock').open('a+') as lock:
+        with _file_lock(lock):
+            if path.exists():
+                if path.is_symlink() or (os.name != 'nt' and path.stat().st_mode & 0o077):
+                    raise PermissionError('Pairing journal must be private')
+                data = json.loads(path.read_text())
+            else:
+                data = {'seen': {}, 'pair': None}
+            before = json.dumps(data)
+            yield data
+            after = json.dumps(data)
+            if before != after:
+                with tempfile.NamedTemporaryFile('w', dir=root, delete=False) as tmp:
+                    tmp.write(after)
+                    tmp.flush()
+                    os.fsync(tmp.fileno())
+                os.replace(tmp.name, path)
 
 
 def approve(data, channel, rotate=False):
