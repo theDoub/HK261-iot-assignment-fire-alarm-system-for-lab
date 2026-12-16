@@ -118,6 +118,7 @@ class Console:
         self.stats = self.wifi = self.storage_fault = False
         self.restore_web_log = False
         self.disconnected = False
+        self.download_mode = False
         self.partial = ''
 
     def __enter__(self):
@@ -133,6 +134,8 @@ class Console:
             self.serial.dtr = self.serial.rts = False
             self.serial.port = self.port
             self.serial.open()
+            # Opening USB can reset the S3. Even a blank line during boot can silence later queries.
+            sleep(1)
             self.write('')
         except BaseException as exc:
             self.close()
@@ -157,6 +160,7 @@ class Console:
             raise BoardError('Could not write to the board USB console. ' + USB_HELP) from None
 
     def booted(self):
+        self.download_mode = False
         self.reboots += 1
         self.boot_at = monotonic()
 
@@ -187,6 +191,8 @@ class Console:
         prefix = r'(?:\d\d:\d\d:\d\d(?:\.\d+)?(?:-\d+(?:/\d+)?)? )?'
         if re.match(prefix + r'(?:ESP-ROM:|boot: mode=(?:setup|production)\b|Project )', line):
             self.booted()
+        if line.strip() == 'waiting for download':
+            self.download_mode = True
         if line.startswith('wifi: connected '):
             self.wifi = True
         if re.match(prefix + r'(?:pair: storage fault\b|FIR: pairing storage fault\b)', line):
@@ -215,6 +221,7 @@ class Console:
 
     def wait_role(self, role, timeout=30):
         end = monotonic() + timeout
+        reset_attempted = False
         while monotonic() < end:
             if self.serial is None:
                 self.read()
@@ -224,6 +231,19 @@ class Console:
                 return
             if reply in pairing.ROLES:
                 raise BoardError(f'Opened {reply} while expecting {role}. Check the USB connections.')
+            if self.download_mode:
+                if reset_attempted:
+                    raise BoardError(f'{role} is still in download mode. Press RESET/EN without BOOT.')
+                # USB-JTAG's core reset can leave the ROM in download mode. Reset the whole chip once.
+                print(f'{role} is in download mode. Resetting without erasing flash...')
+                self.close()
+                if self.boards.ports_for(self.mac) != [self.port] or self.boards.read_mac(
+                        self.port, watchdog=True) != self.mac:
+                    raise BoardError(f'Could not verify {role} during reset. Check USB and press RESET/EN.')
+                reset_attempted = True
+                self.partial = ''
+                self.disconnected = True
+                sleep(3)  # Allow the old USB device to disappear before reopening by MAC.
         raise NoRoleReply(f'{role} did not answer FireProvision. ' + USB_HELP)
 
     def restart_ready(self):
@@ -340,9 +360,10 @@ class Boards:
         return [item for item in list_ports.comports()
                 if item.vid == 0x303A and re.fullmatch(r'/dev/[a-zA-Z0-9_.-]+', item.device)]
 
-    def read_mac(self, port):
+    def read_mac(self, port, *, watchdog=False):
+        options = ['--after', 'watchdog-reset'] if watchdog else []
         try:
-            result = subprocess.run(self.esptool(port, 'read-mac'), env=self.tool_env,
+            result = subprocess.run(self.esptool(port, *options, 'read-mac'), env=self.tool_env,
                                     capture_output=True, text=True, timeout=20)
         except (OSError, subprocess.SubprocessError):
             return None

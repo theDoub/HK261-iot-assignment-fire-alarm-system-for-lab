@@ -211,6 +211,47 @@ def hello(role, generation=0, mac=None):
     return dict(v=1, nonce='a' * 32, generation=generation, mac=mac or MACS[role])
 
 
+def test_node2_early_usb_write_silences_role_queries(rig):
+    rig.plug('node2')
+    ready_at = rig.clock + 0.3
+
+    def reply(role, line):
+        if rig.clock < ready_at:
+            rig.reply = lambda *_: []
+            return []
+        return rig.reply_to_console(role, line)
+
+    rig.reply = reply
+    with usb.Console(rig.boards, MACS['node2'], PORTS['node2']) as console:
+        console.wait_role('node2')
+
+
+@pytest.mark.parametrize('outcome', ['recovered', 'stuck', 'wrong mac'])
+def test_node1_download_mode_recovery(rig, monkeypatch, outcome):
+    rig.plug('node1')
+    resets = []
+
+    def reset(command, **kwargs):
+        assert command[-3:] == ['--after', 'watchdog-reset', 'read-mac']
+        resets.append(command)
+        if outcome == 'recovered':
+            rig.reply = rig.reply_to_console
+        mac = MACS['node2' if outcome == 'wrong mac' else 'node1']
+        return SimpleNamespace(returncode=0, stdout=f'MAC: {mac}\n')
+
+    monkeypatch.setattr(usb.subprocess, 'run', reset)
+    rig.reply = lambda role, line: ['waiting for download\r\n'] if not line else []
+    with usb.Console(rig.boards, MACS['node1'], PORTS['node1']) as console:
+        if outcome == 'recovered':
+            console.wait_role('node1')
+            assert console.role() == 'node1'
+        else:
+            with pytest.raises(usb.BoardError, match='RESET/EN'):
+                console.wait_role('node1')
+    assert len(resets) == 1
+    assert not rig.logins
+
+
 def test_no_usb_devices_offers_rescan(rig, capsys):
     rig.answers.extend(('rescan', 'finish'))
     rig.boards.run()
