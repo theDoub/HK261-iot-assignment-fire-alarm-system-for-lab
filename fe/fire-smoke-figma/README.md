@@ -1,6 +1,6 @@
 # fire-smoke — T10 Local LAN UI
 
-React + Vite UI for the laptop Local IoT Gateway (`gateway/`). It shows the two YoloUNO boards, live readings, connectivity and freshness, and drives the real acknowledgement and buzzer-mute paths. There is no mock data, no fake login and no fake action: every reading comes from `GET /api/state` (device names from `GET /api/devices`) and every button calls `POST /api/ack` or `POST /api/mute` on `gateway/api.py`.
+React + Vite UI for the laptop Local IoT Gateway (`gateway/`). It shows the two YoloUNO boards, live readings, connectivity and freshness, and supports acknowledgment, buzzer mute and ESP-NOW pairing.
 
 ## What it shows
 
@@ -16,6 +16,8 @@ React + Vite UI for the laptop Local IoT Gateway (`gateway/`). It shows the two 
 
 Both actions surface HTTP errors, a wrong/expired token (401), and an unreachable gateway as text on the page. Polling is serial every 2 s and single-flight, so a slow gateway never stacks requests; when a poll fails the last snapshot is cleared and the UI stops presenting old values as live. The mute confirmation loop shares that same in-flight request instead of racing it.
 
+**Settings → ESP-NOW pairing** uses the same enrollment journal as the CLI. Set and save the gateway token first. Follow the [pairing runbook](../../gateway/README.md#esp-now-pairing) for address verification, approval, key rotation and receiver checks. An active acknowledgment is not proof of radio delivery.
+
 ## Setup
 
 1. Start the gateway (see `gateway/README.md`), with the local broker and boards running:
@@ -28,7 +30,7 @@ Both actions surface HTTP errors, a wrong/expired token (401), and an unreachabl
    python main.py
    ```
 
-   The API listens on `GATEWAY_API_HOST:GATEWAY_API_PORT` (default `127.0.0.1:8000`). If you set `GATEWAY_API_TOKEN`, clients must send it as `X-Gateway-Token` on POST requests; the GET routes stay open. If you open the UI from another port or host, add that origin to `GATEWAY_API_CORS_ORIGINS` (default `http://localhost:5173,http://127.0.0.1:5173`).
+   The API listens on `GATEWAY_API_HOST:GATEWAY_API_PORT` (default `127.0.0.1:8000`). Pairing requires `GATEWAY_API_TOKEN` for both reads and writes. Setting it also protects Ack and Mute. If you open the UI from another port or host, add that origin to `GATEWAY_API_CORS_ORIGINS` (default `http://localhost:5173,http://127.0.0.1:5173`).
 
 2. Run the UI:
 
@@ -62,4 +64,4 @@ Covers the alarm/freshness derivation (`incidentAlarmActive`) and age formatting
 ## Notes
 
 - The UI loads TypeScript sources; `tests/hooks.mjs` only teaches `node --test` to load them without a bundler.
-- No authentication UI: the optional gateway token is checked only on POST requests (`gateway/api.py`); the GET routes stay open, so reads are limited by the gateway's bind address, not by accounts.
+- Health, readings and device names stay public to anyone who can reach the gateway. Keep the API on loopback whenever possible.

@@ -167,13 +167,13 @@ To change settings later, select **Reconfigure (AP mode)** on the board's produc
 Use the same images from steps 9–10 throughout. Both boards must be in Production with MQTT connected. The shipped ACL lets `node1` and `node2` enroll directly. The gateway must be running; pairing does not require CoreIOT.
 
 1. **Observe Node 2.** From the repository root, open `pio device monitor -d hw/firmware -e yolo_uno -p <NODE2_PORT> -b 115200`. Keep it open and draining: the actuator drops diagnostic output rather than delaying alarms. Each `rx` line records an accepted frame (`at` and `gapMs` in milliseconds). Repeat incomplete captures; never count missing log lines as proof of radio loss. Do not capture credentials or pairing payloads.
-2. **Pair.** In another terminal, from `gateway/` with the virtual environment active, run `python pairing.py status`. Verify both station MACs against the physical boards. Both hellos must be at most 90 seconds old. Substitute the fixed hotspot channel (1–13). Type `yes` only after checking both addresses in the prompt.
+2. **Pair.** Use [Settings → ESP-NOW pairing](../gateway/README.md#esp-now-pairing) with `GATEWAY_API_TOKEN` configured, or run `python pairing.py status` from `gateway/` with the virtual environment active. Verify both station MACs against the physical boards. Both hellos must be at most 90 seconds old. Use the fixed hotspot channel (1–13). For the CLI, type `yes` only after checking both addresses in the prompt.
 
    - New pair: `python pairing.py approve --channel <CHANNEL>`
    - Existing pair migrating from the retired receiver or replacing a board: `python pairing.py rotate --channel <CHANNEL>`
 
    Keep the owner-only `~/.firealarm-pairing/` journal. Do not rotate to retry an interrupted exchange; follow [pairing recovery](../gateway/README.md#esp-now-pairing).
-3. **Confirm delivery.** Use `python pairing.py status` to check both staged and active acknowledgments and fresh hellos with the same generation. Check fresh, distinct `rx` records on Node 2; ACKs alone are insufficient. Only then run:
+3. **Confirm delivery.** Use the dashboard or `python pairing.py status` to check both staged and active acknowledgments and fresh hellos with the same generation. Check fresh, distinct `rx` records on Node 2; ACKs alone are insufficient. Only then confirm in the dashboard or run:
 
    ```sh
    python pairing.py confirm

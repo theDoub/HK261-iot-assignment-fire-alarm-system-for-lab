@@ -51,6 +51,7 @@ class GatewayService:
         self._next_heartbeat = now
         self._next_telemetry = now + config.telemetry_interval_sec
         self._next_reconcile = now + config.reconcile_interval_sec
+        self.pairing = Pairing()
         self.coreiot = CoreIotGatewayClient(config, self.state, self._handle_coreiot_rpc, self._on_cloud_ready)
         self.local = LocalMqttClient(
             config=config,
@@ -59,7 +60,7 @@ class GatewayService:
             on_node1_status=self._handle_node1_status,
             on_node2_status=self._handle_node2_status,
             on_rpc_ack=self._handle_rpc_ack,
-            pairing=Pairing(),
+            pairing=self.pairing,
         )
         self.bridge = BackendBridge.from_env(self.state.snapshot, self.mute)
 
@@ -276,7 +277,7 @@ def main() -> None:
     load_dotenv()
     config = GatewayConfig.from_env()
     service = GatewayService(config)
-    app = create_app(service.state, config, service.mute)
+    app = create_app(service.state, config, service.mute, service.pairing)
     service.start()
     try:
         uvicorn.run(app, host=config.api_host, port=config.api_port, log_level="info")

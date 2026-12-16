@@ -2,6 +2,7 @@
 
 import argparse
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -16,6 +17,14 @@ PREFIX = 'lab/pair/v1/'
 ROLES = ('node1', 'node2')
 TOPICS = {f'{PREFIX}{role}/{op}': (role, op) for role in ROLES for op in ('hello', 'ack')}
 MAX_GENERATION = 2**32 - 1
+
+
+class PairingConflict(ValueError):
+    pass
+
+
+class JournalError(OSError):
+    pass
 
 
 def _unique(fields):
@@ -65,7 +74,15 @@ def journal(root):
         if path.exists():
             if path.is_symlink() or path.stat().st_mode & 0o077:
                 raise PermissionError('Pairing journal must be private')
-            data = json.loads(path.read_text())
+            try:
+                data = json.loads(path.read_text())
+            except OSError:
+                raise
+            except ValueError as exc:
+                raise JournalError('Malformed pairing journal') from exc
+            if (not isinstance(data, dict) or not isinstance(data.get('seen'), dict)
+                    or not (data.get('pair') is None or isinstance(data.get('pair'), dict))):
+                raise JournalError('Malformed pairing journal')
         else:
             data = {'seen': {}, 'pair': None}
         before = json.dumps(data)
@@ -82,16 +99,16 @@ def journal(root):
 def approve(data, channel, rotate=False):
     old = data['pair']
     if bool(old) != rotate:
-        raise ValueError('Use approve for first enrollment and rotate for an existing pair')
+        raise PairingConflict('Use approve for first enrollment and rotate for an existing pair')
     seen = data['seen']
     if any(r not in seen or not 0 <= time.time() - seen[r]['time'] <= 90 for r in ROLES):
-        raise ValueError('Wait for recent hellos from both roles')
+        raise PairingConflict('Wait for recent hellos from both roles')
     macs = {r: seen[r]['mac'] for r in ROLES}
     if len(set(macs.values())) != 2 or not 1 <= channel <= 13:
-        raise ValueError('Require distinct stations and a channel from 1 to 13')
+        raise PairingConflict('Require distinct stations and a channel from 1 to 13')
     generation = max(old['generation'] if old else 0, *(seen[r]['generation'] for r in ROLES)) + 1
     if generation > MAX_GENERATION:
-        raise ValueError('Generation exhausted')
+        raise PairingConflict('Generation exhausted')
     if old and macs == old['macs']:
         data['previous'] = old
     else:
@@ -99,6 +116,18 @@ def approve(data, channel, rotate=False):
     data['pair'] = dict(macs=macs, channel=channel, generation=generation,
                         pmk=secrets.token_hex(16), lmk=secrets.token_hex(16),
                         states=dict.fromkeys(ROLES, 'pending'), confirmed=False)
+
+
+def confirm(data, now=None):
+    now = time.time() if now is None else now
+    pair = data['pair']
+    seen = data['seen']
+    if (not pair or any(r not in seen or pair['states'][r] != 'active'
+                        or seen[r]['mac'] != pair['macs'][r]
+                        or seen[r]['generation'] != pair['generation']
+                        or not 0 <= now - seen[r]['time'] <= 90 for r in ROLES)):
+        raise PairingConflict('Wait for both active ACKs and matching post-activation hellos')
+    pair['confirmed'] = True
 
 
 class Pairing:
@@ -177,6 +206,51 @@ def status(data):
         k: pair[k] for k in ('generation', 'macs', 'channel', 'states', 'confirmed')}}
 
 
+def _stable_status(data):
+    return {
+        'seen': {r: {'mac': data['seen'][r]['mac'], 'generation': data['seen'][r]['generation']}
+                 for r in ROLES if r in data['seen']},
+        'approved': status(data)['approved'],
+    }
+
+
+def revision(data):
+    encoded = json.dumps(_stable_status(data), sort_keys=True, separators=(',', ':')).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def public_status(data, now=None):
+    now = time.time() if now is None else now
+    seen = {}
+    for role in ROLES:
+        entry = data['seen'].get(role)
+        if not entry:
+            continue
+        age = now - entry['time']
+        seen[role] = dict(mac=entry['mac'], generation=entry['generation'],
+                          ageSec=max(0.0, age), fresh=0 <= age <= 90)
+    return {'seen': seen, 'approved': status(data)['approved'], 'revision': revision(data)}
+
+
+def snapshot(root, now=None):
+    with journal(root) as data:
+        return public_status(data, now)
+
+
+def update(root, expected_revision, action, channel=None, now=None):
+    with journal(root) as data:
+        now = time.time() if now is None else now
+        if revision(data) != expected_revision:
+            raise PairingConflict('Pair changed; review again')
+        if action == 'confirm':
+            confirm(data, now)
+        elif action in ('approve', 'rotate'):
+            approve(data, channel, action == 'rotate')
+        else:
+            raise PairingConflict('Unknown pairing action')
+        return public_status(data, now)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -187,29 +261,16 @@ def main():
     args = parser.parse_args()
     try:
         with journal(ROOT) as data:
-            snapshot = status(data)
-            print(json.dumps(snapshot, indent=2))
+            snapshot_data = status(data)
+            expected_revision = revision(data)
+            print(json.dumps(snapshot_data, indent=2))
         if args.command == 'status':
             return
         prompt = ('Observed fresh encrypted frames on the receiver for this generation?' if args.command == 'confirm'
                   else 'Verified both station addresses and revoked any replaced login?')
         if input(prompt + ' Type yes: ') != 'yes':
             return
-        with journal(ROOT) as data:
-            current = status(data)
-            if current['approved'] != snapshot['approved'] or any(
-                    current['seen'].get(r, {}).get(k) != snapshot['seen'].get(r, {}).get(k)
-                    for r in ROLES for k in ('mac', 'generation')):
-                raise ValueError('Pair changed; review again')
-            if args.command == 'confirm':
-                pair = data['pair']
-                if not pair or any(pair['states'][r] != 'active' or data['seen'][r]['mac'] != pair['macs'][r]
-                                   or data['seen'][r]['generation'] != pair['generation']
-                                   or not 0 <= time.time() - data['seen'][r]['time'] <= 90 for r in ROLES):
-                    raise ValueError('Wait for both active ACKs and matching post-activation hellos')
-                pair['confirmed'] = True
-            else:
-                approve(data, args.channel, args.command == 'rotate')
+        update(ROOT, expected_revision, args.command, getattr(args, 'channel', None))
         print('Recorded. Run pairing.py status to inspect progress.')
     except (ValueError, OSError) as exc:
         parser.error(str(exc))

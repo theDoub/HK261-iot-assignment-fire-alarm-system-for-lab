@@ -72,7 +72,7 @@ The board serves status, mute and a two-second self-test on port `80` via `GET /
 | `lab/gateway/heartbeat` | Gateway → Node 2 | Every five seconds while the cloud connection is healthy. |
 | `lab/pair/v1/{node1,node2}/{hello,config,ack}` | Boards ↔ gateway | Role-specific enrollment only. Each board publishes `hello` and `ack` and receives its own `config`. |
 
-[Pairing](../gateway/pairing.py) requires local operator approval of both station addresses and the radio channel. Both devices stage the same key generation before activation. Confirm delivery at the receiver, not just from acknowledgments. The broker and gateway are trusted with the keys. Keep pairing data out of logs, HTTP, monitoring, simulation and cloud traffic.
+[Pairing](../gateway/README.md#esp-now-pairing) requires local operator approval of both station addresses and the radio channel via the CLI or token-protected dashboard. Both devices stage the same key generation before activation. Confirm delivery at the receiver, not just from acknowledgments. The broker and gateway are trusted with the keys. Keep keys, challenges and raw pairing payloads out of logs, HTTP, monitoring, simulation and cloud traffic.
 
 The [parser](../gateway/parsers.py) and [state store](../gateway/state.py) track smoke and AHT freshness separately. The gateway forwards fresh measurements with `sampleTs` and reports `smokeValid` and `tempValid`. It persists desired actuator state and reconciles it after reconnects without undoing a mute for the same alarm revision.
 

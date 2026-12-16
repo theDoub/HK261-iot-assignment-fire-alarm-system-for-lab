@@ -8,11 +8,30 @@ from fastapi.testclient import TestClient
 import desired_state
 from api import create_app
 from conftest import Harness
+from pairing import PREFIX, Pairing, journal, status
 
 
-def _http(gateway):
+def _http(gateway, pairing=None):
     service = gateway.service
-    return TestClient(create_app(service.state, service.config, service.mute))
+    return TestClient(create_app(service.state, service.config, service.mute, pairing or service.pairing))
+
+
+def _hello(i, generation=0, **changes):
+    return dict({"v": 1, "mac": f"02000000000{i}", "generation": generation,
+                 "nonce": str(i) * 32}, **changes)
+
+
+def _send(pairing, i, body):
+    op = "ack" if "state" in body else "hello"
+    return {topic: json.loads(data) for topic, data in
+            pairing.receive(f"{PREFIX}node{i}/{op}", json.dumps(body).encode())}
+
+
+def _pairing_http(tmp_path, config, token="fixture-token"):
+    pairing = Pairing(tmp_path / "private")
+    gateway = Harness(replace(config, api_token=token))
+    return gateway, pairing, TestClient(
+        create_app(gateway.service.state, gateway.service.config, gateway.service.mute, pairing))
 
 
 def test_post_requires_json_before_dispatch(gateway):
@@ -25,6 +44,197 @@ def test_post_requires_json_before_dispatch(gateway):
         assert http.post("/api/ack").status_code == 415
         assert http.post("/api/mute", content=b"{", headers={"Content-Type": "application/json"}).status_code == 422
         assert gateway.commands == []
+
+
+def test_pairing_requires_configured_token(tmp_path, config, fake_mqtt):
+    for token in ("", "   "):
+        gateway, pairing, http = _pairing_http(tmp_path, config, token=token)
+        with http:
+            for method, path, body in (
+                ("get", "/api/pairing", None),
+                ("post", "/api/pairing/approve", {"revision": "x", "verified": True, "channel": 6}),
+            ):
+                result = getattr(http, method)(path, **({"json": body} if body else {}))
+                assert result.status_code == 403
+                assert result.headers["cache-control"] == "no-store"
+        assert not pairing.root.exists()
+
+
+def test_pairing_rejects_missing_or_wrong_token(tmp_path, config, fake_mqtt):
+    gateway, pairing, http = _pairing_http(tmp_path, config)
+    with http:
+        for headers in ({}, {"X-Gateway-Token": "wrong"}):
+            assert http.get("/api/pairing", headers=headers).status_code == 401
+            result = http.post("/api/pairing/confirm", json={"revision": "x", "verified": True}, headers=headers)
+            assert result.status_code == 401
+            assert result.headers["cache-control"] == "no-store"
+        assert not pairing.root.exists()
+        ok = http.get("/api/pairing", headers={"X-Gateway-Token": "fixture-token"})
+        assert ok.status_code == 200
+        assert ok.headers["cache-control"] == "no-store"
+
+
+def test_pairing_rejects_invalid_requests(tmp_path, config, fake_mqtt):
+    gateway, pairing, http = _pairing_http(tmp_path, config)
+    headers = {"X-Gateway-Token": "fixture-token"}
+    with http:
+        assert http.post("/api/pairing/nope", json={}, headers=headers).status_code == 404
+        assert http.post("/api/pairing/approve", content="{}", headers={
+            "X-Gateway-Token": "fixture-token", "Content-Type": "text/plain",
+        }).status_code == 415
+        bad_bodies = [
+            (b"{", "approve"),
+            (json.dumps([1]).encode(), "approve"),
+            (json.dumps({"revision": "x", "verified": True}).encode(), "approve"),
+            (json.dumps({"revision": "x", "verified": True, "channel": True}).encode(), "approve"),
+            (json.dumps({"revision": "x", "verified": True, "channel": 6.0}).encode(), "approve"),
+            (json.dumps({"revision": "x", "verified": True, "channel": 0}).encode(), "approve"),
+            (json.dumps({"revision": "x", "verified": True, "channel": 14}).encode(), "approve"),
+            (json.dumps({"revision": "x", "verified": 1, "channel": 6}).encode(), "approve"),
+            (json.dumps({"revision": 1, "verified": True, "channel": 6}).encode(), "approve"),
+            (json.dumps({"revision": " ", "verified": True, "channel": 6}).encode(), "approve"),
+            (json.dumps({"revision": "x", "verified": True, "channel": 6, "extra": 1}).encode(), "approve"),
+            (json.dumps({"revision": "x", "verified": True, "channel": 6}).encode(), "confirm"),
+            (json.dumps({"revision": "x", "verified": False}).encode(), "confirm"),
+        ]
+        for payload, action in bad_bodies:
+            result = http.post(f"/api/pairing/{action}", content=payload,
+                               headers={**headers, "Content-Type": "application/json"})
+            assert result.status_code == 422, (payload, action, result.text)
+            assert isinstance(result.json()["detail"], str)
+            assert result.headers["cache-control"] == "no-store"
+    assert not pairing.root.exists()
+
+
+def test_pairing_redacts_status_and_revision_is_stable_across_ages(tmp_path, config, fake_mqtt):
+    gateway, pairing, http = _pairing_http(tmp_path, config)
+    headers = {"X-Gateway-Token": "fixture-token"}
+    _send(pairing, 1, _hello(1))
+    _send(pairing, 2, _hello(2))
+    with http:
+        first = http.get("/api/pairing", headers=headers)
+        assert first.status_code == 200
+        data = first.json()
+        assert set(data) == {"seen", "approved", "revision"}
+        assert data["approved"] is None
+        assert set(data["seen"]) == {"node1", "node2"}
+        for role, entry in data["seen"].items():
+            assert set(entry) == {"mac", "generation", "ageSec", "fresh"}
+            assert entry["fresh"] is True and entry["ageSec"] >= 0
+        assert str(1) * 32 not in first.text and str(2) * 32 not in first.text
+        with journal(pairing.root) as journal_data:
+            journal_data["seen"]["node1"]["time"] -= 1
+        second = http.get("/api/pairing", headers=headers).json()
+        assert second["revision"] == data["revision"]
+        assert second["seen"]["node1"]["ageSec"] > data["seen"]["node1"]["ageSec"]
+        with journal(pairing.root) as journal_data:
+            journal_data["seen"]["node1"]["time"] -= 100
+        aged = http.get("/api/pairing", headers=headers).json()
+        assert aged["seen"]["node1"]["fresh"] is False and aged["seen"]["node1"]["ageSec"] > 90
+        assert aged["revision"] == data["revision"]
+
+
+def test_pairing_stale_review_and_full_flow(tmp_path, config, fake_mqtt):
+    gateway, pairing, http = _pairing_http(tmp_path, config)
+    headers = {"X-Gateway-Token": "fixture-token"}
+    _send(pairing, 1, _hello(1))
+    _send(pairing, 2, _hello(2))
+    with http:
+        initial = http.get("/api/pairing", headers=headers).json()
+        approve = http.post("/api/pairing/approve", headers=headers, json={
+            "revision": initial["revision"], "verified": True, "channel": 6,
+        })
+        assert approve.status_code == 200
+        approved = approve.json()
+        assert approved["approved"]["generation"] == 1
+        assert approved["approved"]["channel"] == 6
+        assert approved["approved"]["states"] == {"node1": "pending", "node2": "pending"}
+        assert approved["approved"]["confirmed"] is False
+        assert approved["revision"] != initial["revision"]
+        assert all(secret not in approve.text for secret in ("pmk", "lmk", "nonce", str(1) * 32, str(2) * 32))
+
+        stale = http.post("/api/pairing/rotate", headers=headers, json={
+            "revision": initial["revision"], "verified": True, "channel": 7,
+        })
+        assert stale.status_code == 409 and isinstance(stale.json()["detail"], str)
+        assert http.get("/api/pairing", headers=headers).json()["approved"]["generation"] == 1
+
+        a = _send(pairing, 1, _hello(1))[f"{PREFIX}node1/config"]
+        b = _send(pairing, 2, _hello(2))[f"{PREFIX}node2/config"]
+        stage = {"v": 1, "generation": 1, "state": "staged"}
+        _send(pairing, 1, dict(stage, nonce=a["nonce"]))
+        assert set(_send(pairing, 2, dict(stage, nonce=b["nonce"]))) == {
+            f"{PREFIX}node1/config", f"{PREFIX}node2/config"}
+        _send(pairing, 1, dict(stage, state="active", nonce=a["nonce"]))
+        _send(pairing, 2, dict(stage, state="active", nonce=b["nonce"]))
+        _send(pairing, 1, _hello(1, 1, nonce="a" * 32))
+        _send(pairing, 2, _hello(2, 1, nonce="b" * 32))
+        active = http.get("/api/pairing", headers=headers).json()
+        assert active["approved"]["states"] == {"node1": "active", "node2": "active"}
+        assert active["approved"]["confirmed"] is False
+
+        stale = http.post("/api/pairing/confirm", headers=headers, json={
+            "revision": approved["revision"], "verified": True,
+        })
+        assert stale.status_code == 409 and isinstance(stale.json()["detail"], str)
+        assert http.get("/api/pairing", headers=headers).json()["approved"]["confirmed"] is False
+
+        confirm = http.post("/api/pairing/confirm", headers=headers, json={
+            "revision": active["revision"], "verified": True,
+        })
+        assert confirm.status_code == 200
+        confirmed = confirm.json()
+        assert confirmed["approved"]["confirmed"] is True
+        assert confirm.headers["cache-control"] == "no-store"
+        assert all(word not in confirm.text for word in ("pmk", "lmk"))
+
+        rotate = http.post("/api/pairing/rotate", headers=headers, json={
+            "revision": confirmed["revision"], "verified": True, "channel": 13,
+        })
+        assert rotate.status_code == 200
+        rotated = rotate.json()
+        assert rotated["approved"]["generation"] == 2
+        assert rotated["approved"]["channel"] == 13
+        assert rotated["approved"]["states"] == {"node1": "pending", "node2": "pending"}
+        assert rotated["approved"]["confirmed"] is False
+        precondition = http.post("/api/pairing/confirm", headers=headers, json={
+            "revision": rotated["revision"], "verified": True,
+        })
+        assert precondition.status_code == 409 and isinstance(precondition.json()["detail"], str)
+        with journal(pairing.root) as journal_data:
+            assert status(journal_data)["approved"]["generation"] == 2
+
+
+def test_pairing_root_path_prefix_requires_auth(tmp_path, config, fake_mqtt):
+    gateway, pairing, http = _pairing_http(tmp_path, config)
+    prefixed = TestClient(http.app, root_path="/prefix")
+    with prefixed:
+        for headers in ({}, {"X-Gateway-Token": "wrong"}):
+            assert prefixed.get("/prefix/api/pairing", headers=headers).status_code == 401
+            result = prefixed.post("/prefix/api/pairing/confirm", headers=headers,
+                                   json={"revision": "x", "verified": True})
+            assert result.status_code == 401
+            assert result.headers["cache-control"] == "no-store"
+        assert not pairing.root.exists()
+        ok = prefixed.get("/prefix/api/pairing", headers={"X-Gateway-Token": "fixture-token"})
+        assert ok.status_code == 200 and ok.headers["cache-control"] == "no-store"
+
+
+def test_pairing_storage_errors_are_opaque(tmp_path, config, fake_mqtt):
+    gateway, pairing, http = _pairing_http(tmp_path, config)
+    headers = {"X-Gateway-Token": "fixture-token"}
+    pairing.root.mkdir()
+    pairing.root.chmod(0o755)
+    with http:
+        for result in (
+            http.get("/api/pairing", headers=headers),
+            http.post("/api/pairing/approve", headers=headers,
+                      json={"revision": "x", "verified": True, "channel": 6}),
+        ):
+            assert result.status_code == 500
+            assert result.json() == {"detail": "Pairing journal unavailable"}
+            assert str(pairing.root) not in result.text
+            assert result.headers["cache-control"] == "no-store"
 
 
 def test_token_is_enforced_and_local_mute_supersedes_cloud_rpc(fake_mqtt, config):

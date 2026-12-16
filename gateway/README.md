@@ -29,7 +29,7 @@ Env settings, defaults and the bridge switches are all listed in `.env.example`;
 | `GATEWAY_STATE_FILE` | `gateway/.gateway_state.json` | Desired alarm and mute latch; its directory must be writable |
 | `GATEWAY_API_HOST`, `GATEWAY_API_PORT` | `127.0.0.1`, `8000` | HTTP bind address |
 | `GATEWAY_API_CORS_ORIGINS` | `http://localhost:5173,http://127.0.0.1:5173` | Comma-separated browser origins; `*` and credentials are not accepted |
-| `GATEWAY_API_TOKEN` | empty | When set, every POST must carry `X-Gateway-Token`; set it before serving anything but the T10 dev UI |
+| `GATEWAY_API_TOKEN` | empty | Required for dashboard pairing. When set, also protects Ack and Mute. Set it before serving LAN clients. |
 | `ENABLE_BACKEND_BRIDGE` | `false` | Start the N05 `be/` bridge |
 | `BACKEND_URL`, `BACKEND_EMAIL`, `BACKEND_PASSWORD` | empty | Spring Boot base URL and the account it logs in with |
 | `BACKEND_DEVICE_ID`, `BACKEND_DEVICE_LABEL` | empty | Device the bridge files alerts and suppressions against |
@@ -61,7 +61,11 @@ Run `python setup_boards.py` from `gateway/` with the virtual environment active
 
 Use `node1` for Tasmota and `node2` for the actuator. The shipped ACL grants each board its own pairing topics. [Provision both boards](../docs/03-setup-guide.md#10a-ap-setup-no-serial) and switch them to Production before pairing. The gateway needs no cloud token. The broker and gateway can see the keys; trust both machines and keep debug payload capture off.
 
-From `gateway/` with `python main.py` running under the same macOS/Linux account:
+**Dashboard:** Set a strong `GATEWAY_API_TOKEN`, restart the gateway and save the same value in **Settings → X-Gateway-Token** on the gateway laptop. Use loopback: HTTP does not encrypt the token. Anyone with this token can rotate the boards' keys. Leave it unset to disable pairing over HTTP.
+
+In **Settings → ESP-NOW pairing**, verify both station MACs against the boards and enter the fixed hotspot channel (1–13). Approve only when both hellos are fresh. Wait for both active ACKs and matching generations, then confirm **only after observing fresh encrypted frames on Node 2**. For replacement, revoke the old login as described below before rotating. Never rotate just to retry delivery.
+
+**CLI alternative:** From `gateway/` with `python main.py` running under the same macOS/Linux account:
 
 1. Run `python pairing.py status`. Verify the two reported station MACs against the physical boards. A hello alone cannot grant access. Do not use the simulator for enrollment.
 2. Run `python pairing.py approve --channel 6` with the actual fixed AP channel (1-13). Review the addresses and type `yes`. Both boards must have reported within 90 seconds. The next hellos receive the same generation and keys, with opposite peers. Delivery is non-retained, with no persistent sessions.
@@ -72,7 +76,7 @@ From `gateway/` with `python main.py` running under the same macOS/Linux account
 
 **Lost gateway journal:** restore a current, trusted backup if it contains the same non-revoked generation. Otherwise verify both recent hellos and use `approve --channel N` with the new empty journal. The hellos report only active generations, so a board may already have staged that generation with different keys (`conflict` on the receiver) or have a higher stage (`older`). Wait for fresh hellos and approve `rotate --channel N` to advance beyond the stranded stage; do not resend different keys at the conflicting generation, edit generations downward, or silently clear NVS. If the last issued generation is unknown and an approved rotation does not resolve the conflict, stop for supervised re-provisioning. Do not confirm until both boards report the new generation and the receiver proves delivery.
 
-The gateway does not expose pairing through HTTP, CoreIOT, monitor or simulator topics. If MQTT fails, keep the last valid radio record and pause deployment. [Verify delivery and recovery](../docs/03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance) with the actual actuator. Smoke comes only from Node 1's `Fire.smoke`.
+The dashboard shows station identities and enrollment progress, never keys or MQTT challenges. Pairing stays off CoreIOT, monitor and simulator topics. If MQTT fails, keep the last valid radio record and pause deployment. [Verify delivery and recovery](../docs/03-setup-guide.md#11-esp-now-pairing-and-hardware-acceptance) with the actual actuator. Smoke comes only from Node 1's `Fire.smoke`.
 
 ## Shared wire contract
 
@@ -94,7 +98,7 @@ Cloud (T15), over `v1/gateway/*`:
 
 ## Local HTTP API
 
-Five endpoints, for the T10 dev UI only:
+Local dashboard endpoints:
 
 - `GET /api/health` — CoreIOT and node online summary.
 - `GET /api/state` — latest readings and outputs, plus `acknowledged`/`ackAgoSec`.
@@ -102,7 +106,9 @@ Five endpoints, for the T10 dev UI only:
 - `POST /api/ack` — acknowledge the current alarm episode without changing outputs.
 - `POST /api/mute` — `setBuzzer(false)` to Node 2 and remember the mute while the alarm is active. `queued: false` means nothing was sent.
 
-POSTs must be `Content-Type: application/json`; anything else is `415`. `{}` is enough a body. The T10 UI polls `GET /api/state` and `/api/devices` no faster than its own 2 s refresh, sends POSTs with the same `X-Gateway-Token` it keeps in browser storage, and there is no WebSocket endpoint. With `GATEWAY_API_TOKEN` set, a mismatched or missing `X-Gateway-Token` is `401`. CORS only allows the configured origins; it is not authentication, so set the token before serving LAN clients, keep `GATEWAY_API_HOST` on loopback unless T10 needs LAN access, and never expose the API on another network.
+- `GET /api/pairing` and `POST /api/pairing/{approve,rotate,confirm}` — [operator pairing](#esp-now-pairing). These require a configured token even for reads. If the reviewed pair changes, refresh and verify the new details before resubmitting.
+
+POSTs must be `Content-Type: application/json`; anything else is `415`. `{}` is sufficient for Ack and Mute only. With `GATEWAY_API_TOKEN` set, a mismatched or missing `X-Gateway-Token` on protected requests is `401`. CORS only allows the configured origins; it is not authentication, so set the token before serving LAN clients, keep `GATEWAY_API_HOST` on loopback unless T10 needs LAN access, and never expose the API on another network.
 
 ## Simulator without hardware
 

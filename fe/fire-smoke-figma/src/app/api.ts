@@ -77,16 +77,25 @@ export class GatewayError extends Error {
   }
 }
 
-async function call<T>(path: string, method: 'GET' | 'POST', timeoutMs: number): Promise<T> {
+async function call<T>(path: string, method: 'GET' | 'POST', timeoutMs: number, body?: unknown): Promise<T> {
   const token = gatewayToken();
   try {
     const response = await fetch(`${gatewayOrigin()}${path}`, {
       method,
       headers: { 'Content-Type': 'application/json', ...(token ? { 'X-Gateway-Token': token } : {}) },
-      body: method === 'POST' ? '{}' : undefined,
+      body: method === 'POST' ? JSON.stringify(body ?? {}) : undefined,
       signal: AbortSignal.timeout(timeoutMs),
     });
-    if (!response.ok) throw new GatewayError(`Gateway ${path} failed (HTTP ${response.status})`, response.status);
+    if (!response.ok) {
+      let detail = '';
+      try {
+        const payload = await response.json() as { detail?: unknown };
+        if (typeof payload?.detail === 'string') detail = payload.detail;
+      } catch {
+        // Non-JSON error body: fall back to the status message.
+      }
+      throw new GatewayError(detail || `Gateway ${path} failed (HTTP ${response.status})`, response.status);
+    }
     return await response.json() as T;
   } catch (error) {
     if (error instanceof GatewayError) throw error;
@@ -111,4 +120,42 @@ export function acknowledge(): Promise<{ acknowledged: boolean; ackAgoSec: numbe
 
 export function muteBuzzer(): Promise<MuteResult> {
   return call('/api/mute', 'POST', 10000);
+}
+
+export type PairingStation = 'node1' | 'node2';
+export type PairingAction = 'approve' | 'rotate' | 'confirm';
+
+export interface PairingHello {
+  mac: string;
+  generation: number;
+  ageSec: number;
+  fresh: boolean;
+}
+
+export interface PairingApproved {
+  macs: Record<PairingStation, string>;
+  states: Record<PairingStation, string>;
+  generation: number;
+  channel: number;
+  confirmed: boolean;
+}
+
+export interface PairingSnapshot {
+  seen: Partial<Record<PairingStation, PairingHello>>;
+  approved: PairingApproved | null;
+  revision: string;
+}
+
+export interface PairingRequest {
+  revision: string;
+  verified: true;
+  channel?: number;
+}
+
+export function fetchPairing(): Promise<PairingSnapshot> {
+  return call<PairingSnapshot>('/api/pairing', 'GET', 5000);
+}
+
+export function postPairing(action: PairingAction, body: PairingRequest): Promise<PairingSnapshot> {
+  return call<PairingSnapshot>(`/api/pairing/${action}`, 'POST', 10000, body);
 }
