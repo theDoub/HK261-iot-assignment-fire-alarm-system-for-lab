@@ -5,8 +5,8 @@
 // Compile-time settings for the actuator node. Header-only and Arduino-free for native tests.
 // GPIO driving the MKE-M03 buzzer; confirm against hw/hardware_docs/pin_mapping.
 constexpr int BUZZER_PIN = 5;
-// GPIO driving the WS2812 ring data line; confirm against hw/hardware_docs/pin_mapping.
-constexpr int LED_RING_PIN = 7;
+// GPIO driving the LED module on Grove D4-D3 (White/SIG wire = D3 = GPIO6).
+constexpr int LED_RING_PIN = 6;
 
 // Number of pixels on the WS2812 ring.
 constexpr int NUM_LEDS = 12;

@@ -1,38 +1,17 @@
 #include "hardware_io.h"
 
-#include <Adafruit_NeoPixel.h>
 #include <Arduino.h>
 
 #include "config.h"
 
 namespace {
 
-// Colour intensity for the idle ring. Full-scale red alarms at LED_BRIGHTNESS;
-// green and yellow stay at roughly an eighth of a channel so they read as status.
-constexpr uint8_t DIM_CHANNEL = 255 / 8;
-
 // Buzzer level that actually drives the buzzer, inverted for active-low modules.
 constexpr uint8_t BUZZER_ACTIVE_LEVEL = BUZZER_ACTIVE_HIGH ? HIGH : LOW;
 constexpr uint8_t BUZZER_IDLE_LEVEL = BUZZER_ACTIVE_HIGH ? LOW : HIGH;
 
-Adafruit_NeoPixel ring(NUM_LEDS, LED_RING_PIN, NEO_GRB + NEO_KHZ800);
-
 int buzzerLevel = -1;
 RingColor shownColor = RingColor::Off;
-
-uint32_t packedColor(RingColor color) {
-  switch (color) {
-    case RingColor::Red:
-      return ring.Color(255, 0, 0);
-    case RingColor::Green:
-      return ring.Color(0, DIM_CHANNEL, 0);
-    case RingColor::Yellow:
-      return ring.Color(DIM_CHANNEL, DIM_CHANNEL, 0);
-    case RingColor::Off:
-    default:
-      return ring.Color(0, 0, 0);
-  }
-}
 
 }  // namespace
 
@@ -43,10 +22,8 @@ void buzzerBegin() {
 }
 
 void ringBegin() {
-  ring.begin();
-  ring.setBrightness(LED_BRIGHTNESS);
-  ring.clear();
-  ring.show();  // a strip keeps its last colours across a reset, so push the cleared buffer once
+  pinMode(LED_RING_PIN, OUTPUT);
+  digitalWrite(LED_RING_PIN, LOW);
   shownColor = RingColor::Off;
 }
 
@@ -63,7 +40,7 @@ void setRing(RingColor color) {
   if (color == shownColor) {
     return;
   }
-  ring.fill(packedColor(color));
-  ring.show();
+  // Single red LED module: turn ON on Red alarm/self-test, OFF otherwise.
+  digitalWrite(LED_RING_PIN, color == RingColor::Red ? HIGH : LOW);
   shownColor = color;
 }
