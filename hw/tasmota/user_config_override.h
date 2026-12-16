@@ -71,6 +71,16 @@
 #define USE_AHT2x
 #endif
 
+// Node 1 I2C bus for the AM2301B: GPIO11 = I2C SDA, GPIO12 = I2C SCL.
+// Tasmota runs USER_BACKLOG only when it creates default settings: the first
+// boot after an erased flash, or Reset 1/2. A wiped board therefore gets the
+// pins back without the console, and settings that already hold a pin map are
+// never overwritten. 640 and 608 are this pinned Tasmota tag's component IDs
+// for "I2C SDA" and "I2C SCL" (bus 1), as listed by the GPIOs command. Each
+// Gpio command restarts the board once.
+#undef USER_BACKLOG
+#define USER_BACKLOG "Gpio11 640; Gpio12 608"
+
 // Shown in the web UI and in MQTT status, so the running image is identifiable.
 #undef CODE_IMAGE_STR
 #define CODE_IMAGE_STR  "firealarm"
